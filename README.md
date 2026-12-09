@@ -39,9 +39,20 @@ previous Live-only product and its modified OpenCode client. They do not contain
 this launcher. The [roadmap](docs/oblivion1.0-roadmap.md) records implementation
 progress, open issues and release acceptance gates.
 
-The first Mac distribution uses a [command-line bootstrap](docs/MACOS-DISTRIBUTION.md)
-for Apple Silicon. Its `curl | bash` installation path is implemented on `dev`;
-the public 1.0 installer and qualified release assets are not published yet.
+### Desktop setup
+
+From a checkout, use the script for your host:
+
+| Host | Setup command |
+| --- | --- |
+| Debian-based Linux (amd64 or arm64, nested KVM) | `sh setup_linux.sh` |
+| Apple Silicon (macOS 15+ with nested virtualization) | `sh setup_mac_os.sh` |
+
+These commands default to the latest public stable 1.x release. Until one is
+available, use `--asset FILE` with a trusted build and its matching
+`FILE.sha256`, or `--version TAG` for an explicitly published RC.
+Use `--check` to verify the asset without installing. See
+[desktop setup and requirements](docs/DESKTOP.md#install-and-update-on-macos-and-linux).
 
 On a prepared installation, the first new-Safe launch guides you through
 encrypted-storage setup and unlock. `--ephemeral` starts in RAM without opening

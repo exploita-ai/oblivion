@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download a published bundle; its native installer owns installation and state.
+# Verify desktop delivery assets; the native installer or APT owns installation.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -11,15 +11,17 @@ fail() {
 
 usage() {
   cat <<'USAGE'
-Usage: bash install.sh [--version v1.X.Y[-rc.N]]
+Usage:
+  sh setup_mac_os.sh [--version TAG | --asset FILE.tar] [--check]
+  sh setup_linux.sh  [--version TAG | --asset FILE.deb] [--check]
 
-Install Oblivion for macOS Apple Silicon from its published GitHub release.
-Without --version, select the latest stable 1.x release. Older beta releases
-and unpublished/draft releases are refused. An RC requires its explicit tag.
-
-The native installer verifies the bundle and platform prerequisites. It owns
-the per-user installation and preserves existing encrypted runtime data.
-No sudo, Python, Bun or package manager is required by this bootstrap.
+Run as your normal user. macOS requires Apple Silicon and macOS 15+.
+Linux requires a compatible Debian-based host (amd64 or arm64) and uses
+sudo only for APT installation. --check verifies the asset without installing.
+Local assets need their matching FILE.sha256 in the same directory.
+Without an asset or tag, select the latest published stable 1.x release.
+An RC requires its exact public tag, e.g. --version v1.0.0-rc.2.
+The standalone bootstrap (bash install.sh) defaults to macOS.
 USAGE
 }
 
@@ -47,8 +49,21 @@ checksum_digest() {
 
 verify_digest() {
   local actual
-  actual=$(/usr/bin/shasum -a 256 "$1") || fail "Cannot hash $1."
+  case "$3" in
+    macos) actual=$(/usr/bin/shasum -a 256 < "$1") || fail "Cannot hash $1." ;;
+    linux) actual=$(/usr/bin/sha256sum < "$1") || fail "Cannot hash $1." ;;
+    *) fail 'Unsupported checksum platform.' ;;
+  esac
   [[ ${actual:0:64} == "$2" ]] || fail "SHA-256 mismatch for ${1##*/}."
+}
+
+verify_asset() {
+  local directory=$1 asset=$2 platform=$3 line expected
+  [[ $(/usr/bin/wc -c < "$directory/checksum") -eq $((67 + ${#asset})) ]] \
+    || fail 'Expected exactly one checksum record.'
+  IFS= read -r line < "$directory/checksum" || fail 'Cannot read checksum.'
+  expected=$(checksum_digest "$line" "$asset")
+  verify_digest "$directory/$asset" "$expected" "$platform"
 }
 
 validate_archive() {
@@ -76,82 +91,163 @@ cleanup() {
   [[ -z ${oblivion_install_work:-} ]] || /bin/rm -rf -- "$oblivion_install_work"
 }
 
-main() {
-  local tag='' product latest base archive root code expected line part count=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --help|-h) usage; return ;;
-      --version)
-        [[ $# -ge 2 && -z $tag ]] || fail 'Provide --version once, followed by a release tag.'
-        tag=$2
-        shift 2
-        ;;
-      *) fail "Unknown argument: $1" ;;
-    esac
-  done
-  [[ $(/usr/bin/uname -s) == Darwin && $(/usr/bin/uname -m) == arm64 ]] \
-    || fail 'This installer currently supports native macOS Apple Silicon only.'
-  local macos
-  macos=$(/usr/bin/sw_vers -productVersion)
-  [[ ${macos%%.*} =~ ^[0-9]+$ && ${macos%%.*} -ge 15 ]] || fail 'macOS 15 or newer is required.'
-  [[ $EUID -ne 0 ]] || fail 'Run as your normal user, without sudo.'
-  if [[ -z $tag ]]; then
-    printf 'Finding the latest published stable release…\n' >&2
-    latest=$(/usr/bin/curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      --location --fail --silent --show-error --retry 2 --connect-timeout 15 \
-      --output /dev/null --write-out '%{url_effective}' https://github.com/exploita-ai/oblivion/releases/latest) \
-      || fail 'Cannot resolve the latest published release.'
-    [[ $latest != https://github.com/exploita-ai/oblivion/releases ]] \
-      || fail 'No stable release is published yet. A public RC requires --version with its exact tag.'
-    [[ $latest == https://github.com/exploita-ai/oblivion/releases/tag/* ]] || fail 'Unexpected latest release URL.'
-    tag=${latest##*/}
-    [[ $tag != *-rc.* ]] || fail 'The latest stable release must not be an RC.'
-  fi
-  product=$(release_version "$tag")
-  archive="oblivion-${product/\~/-}-darwin-arm64.tar"
-  root="oblivion-$product-darwin-arm64"
-  base="https://github.com/exploita-ai/oblivion/releases/download/$tag"
-  oblivion_install_work=$(/usr/bin/mktemp -d /tmp/oblivion-install.XXXXXXXX)
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' HUP TERM
-  printf 'Downloading Oblivion %s for macOS Apple Silicon…\n' "$tag" >&2
-  code=$(fetch "$base/$archive.sha256" "$oblivion_install_work/checksum" 1024) || fail 'Checksum download failed.'
-  [[ $code == 200 ]] || fail "Release $tag has no public macOS checksum (HTTP $code). Draft releases are not downloadable here."
-  [[ $(/usr/bin/wc -l < "$oblivion_install_work/checksum") -eq 1 ]] || fail 'Expected exactly one checksum record.'
-  IFS= read -r line < "$oblivion_install_work/checksum"
-  expected=$(checksum_digest "$line" "$archive")
-  code=$(fetch "$base/$archive" "$oblivion_install_work/$archive" 1992294400) || fail 'Bundle download failed.'
+latest_release() {
+  local latest tag
+  printf 'Finding the latest published stable release…\n' >&2
+  latest=$(/usr/bin/curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --location --fail --silent --show-error --retry 2 --connect-timeout 15 \
+    --output /dev/null --write-out '%{url_effective}' https://github.com/exploita-ai/oblivion/releases/latest) \
+    || fail 'Cannot resolve the latest published release.'
+  [[ $latest != https://github.com/exploita-ai/oblivion/releases ]] \
+    || fail 'No stable release is published yet. Use a verified local asset or an exact public RC tag.'
+  [[ $latest == https://github.com/exploita-ai/oblivion/releases/tag/* ]] || fail 'Unexpected latest release URL.'
+  tag=${latest##*/}
+  [[ $tag != *-rc.* ]] || fail 'The latest stable release must not be an RC.'
+  printf '%s' "$tag"
+}
+
+release_asset() {
+  local tag=$1 asset=$2 directory=$3 platform=$4 code line part part_digest count=0
+  local base="https://github.com/exploita-ai/oblivion/releases/download/$tag"
+  printf 'Downloading %s from %s…\n' "$asset" "$tag" >&2
+  code=$(fetch "$base/$asset.sha256" "$directory/checksum" 1024) || fail 'Checksum download failed.'
+  [[ $code == 200 ]] || fail "Release $tag has no public checksum for $asset (HTTP $code). Use a verified local asset for a draft or development build."
+  code=$(fetch "$base/$asset" "$directory/$asset" 1992294400) || fail 'Bundle download failed.'
   if [[ $code == 404 ]]; then
-    /bin/rm "$oblivion_install_work/$archive"
-    code=$(fetch "$base/$archive.parts.sha256" "$oblivion_install_work/parts" 16384) || fail 'Part inventory download failed.'
+    code=$(fetch "$base/$asset.parts.sha256" "$directory/parts" 16384) || fail 'Part inventory download failed.'
     [[ $code == 200 ]] || fail "No complete or split bundle is published for $tag (HTTP $code)."
-    : > "$oblivion_install_work/$archive"
+    : > "$directory/$asset"
     while IFS= read -r line || [[ -n $line ]]; do
       count=$((count + 1))
       [[ $count -le 99 ]] || fail 'Too many bundle parts.'
-      printf -v part '%s.part%02d' "$archive" "$count"
-      local part_digest
+      printf -v part '%s.part%02d' "$asset" "$count"
       part_digest=$(checksum_digest "$line" "$part")
-      code=$(fetch "$base/$part" "$oblivion_install_work/$part" 1992294400) || fail "Download failed: $part."
+      code=$(fetch "$base/$part" "$directory/$part" 1992294400) || fail "Download failed: $part."
       [[ $code == 200 ]] || fail "Missing bundle part $part (HTTP $code)."
-      verify_digest "$oblivion_install_work/$part" "$part_digest"
-      /bin/cat "$oblivion_install_work/$part" >> "$oblivion_install_work/$archive"
-      /bin/rm "$oblivion_install_work/$part"
-    done < "$oblivion_install_work/parts"
+      verify_digest "$directory/$part" "$part_digest" "$platform"
+      /bin/cat "$directory/$part" >> "$directory/$asset"
+      /bin/rm "$directory/$part"
+    done < "$directory/parts"
     [[ $count -ge 2 ]] || fail 'A split bundle requires at least two ordered parts.'
   elif [[ $code != 200 ]]; then
     fail "Bundle download failed (HTTP $code)."
   fi
-  verify_digest "$oblivion_install_work/$archive" "$expected"
-  validate_archive "$oblivion_install_work/$archive" "$root" "$oblivion_install_work"
-  /bin/mkdir "$oblivion_install_work/extracted"
-  /usr/bin/tar --no-same-owner --no-same-permissions -xf "$oblivion_install_work/$archive" -C "$oblivion_install_work/extracted"
-  local bundle="$oblivion_install_work/extracted/$root"
+}
+
+install_macos() {
+  local directory=$1 asset=$2 product=$3 check=$4 root="oblivion-$3-darwin-arm64"
+  validate_archive "$directory/$asset" "$root" "$directory"
+  /bin/mkdir "$directory/extracted"
+  /usr/bin/tar --no-same-owner --no-same-permissions -xf "$directory/$asset" -C "$directory/extracted"
+  local bundle="$directory/extracted/$root"
   [[ -f $bundle/install.sh && -x $bundle/bin/oblivion ]] || fail 'The bundle is missing its native installer.'
+  if [[ $check == yes ]]; then
+    printf 'Verified macOS asset: %s (%s). No installation performed.\n' "$asset" "$product"
+    return
+  fi
   printf 'Checksum verified. Running the native installer…\n' >&2
   /bin/sh "$bundle/install.sh"
   printf 'Oblivion installed. Run ~/.local/bin/oblivion to start.\n'
+}
+
+install_linux() {
+  local package=$1 arch=$2 product=$3 check=$4
+  [[ $(/usr/bin/dpkg-deb -f "$package" Package) == oblivion-desktop \
+    && $(/usr/bin/dpkg-deb -f "$package" Architecture) == "$arch" \
+    && $(/usr/bin/dpkg-deb -f "$package" Version) == "$product" ]] \
+    || fail 'Unexpected desktop package name, architecture or version.'
+  if [[ $check == yes ]]; then
+    printf 'Verified Debian asset: %s (%s). No installation performed.\n' "${package##*/}" "$product"
+    return
+  fi
+  [[ -x /usr/bin/sudo ]] || fail 'Install sudo or ask an administrator to install the verified package with APT.'
+  printf 'Checksum verified. APT requires administrator approval to install the package and its dependencies.\n' >&2
+  /usr/bin/sudo /usr/bin/apt-get install -- "$package"
+  printf 'Oblivion installed. Run oblivion as your normal user.\n'
+  if [[ ! -c /dev/vhost-vsock ]]; then
+    printf 'Missing /dev/vhost-vsock. Ask an administrator to load vhost_vsock (sudo modprobe vhost_vsock).\n' >&2
+  fi
+  if [[ ! -c /dev/kvm ]]; then
+    printf 'Missing /dev/kvm. Enable hardware virtualization and boot a KVM-capable kernel.\n' >&2
+  fi
+}
+
+main() {
+  local platform=macos tag='' local_asset='' check=no arch=arm64 prefix suffix
+  local asset product version tmp=${TMPDIR:-/tmp}
+  local pattern='^(1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))([-~](rc[1-9][0-9]*|dev[1-9][0-9]*\.[0-9a-f]{12}))?$'
+  case "${1:-}" in
+    --macos) shift ;;
+    --linux) platform=linux; shift ;;
+  esac
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --help|-h) usage; return ;;
+      --version|--asset)
+        [[ $# -ge 2 && -n $2 && $2 != --* && -z $tag && -z $local_asset ]] \
+          || fail 'Specify either --version TAG or --asset FILE once.'
+        if [[ $1 == --version ]]; then tag=$2; else local_asset=$2; fi
+        shift 2
+        ;;
+      --check) check=yes; shift ;;
+      *) fail "Unknown argument: $1" ;;
+    esac
+  done
+  [[ $EUID -ne 0 ]] || fail 'Run as your normal user, without sudo.'
+  case "$platform" in
+    macos)
+      [[ $(/usr/bin/uname -s) == Darwin && $(/usr/bin/uname -m) == arm64 ]] \
+        || fail 'This installer requires native macOS Apple Silicon.'
+      version=$(/usr/bin/sw_vers -productVersion)
+      [[ ${version%%.*} =~ ^[0-9]+$ && ${version%%.*} -ge 15 ]] || fail 'macOS 15 or newer is required.'
+      prefix=oblivion-
+      suffix=-darwin-arm64.tar
+      ;;
+    linux)
+      [[ $(/usr/bin/uname -s) == Linux && -x /usr/bin/apt-get && -x /usr/bin/dpkg && -x /usr/bin/dpkg-deb ]] \
+        || fail 'This installer requires Debian-based Linux with APT.'
+      arch=$(/usr/bin/dpkg --print-architecture)
+      case "$arch:$(/usr/bin/uname -m)" in
+        amd64:x86_64|arm64:aarch64) ;;
+        *) fail 'This installer requires native amd64 or arm64 Linux.' ;;
+      esac
+      prefix=oblivion-desktop_
+      suffix="_$arch.deb"
+      ;;
+  esac
+  if [[ -n $local_asset ]]; then
+    [[ $local_asset == /* ]] || local_asset="$PWD/$local_asset"
+    asset=${local_asset##*/}
+    [[ $asset == "$prefix"*"$suffix" && -f $local_asset && -f $local_asset.sha256 ]] \
+      || fail "Expected a local ${prefix}VERSION$suffix file and its .sha256 sidecar."
+    version=${asset#"$prefix"}
+    version=${version%"$suffix"}
+    [[ ${#version} -le 64 && $version =~ $pattern ]] || fail 'Invalid local asset version.'
+    product=${version/-/\~}
+    [[ $(/usr/bin/wc -c < "$local_asset.sha256") -le 1024 ]] || fail 'Checksum file is too large.'
+  else
+    [[ -x /usr/bin/curl ]] || fail 'Install curl to download release assets, or use --asset FILE.'
+    [[ -n $tag ]] || tag=$(latest_release)
+    product=$(release_version "$tag")
+    asset="$prefix${product/\~/-}$suffix"
+  fi
+  [[ $tmp == /* ]] || fail 'TMPDIR must be an absolute path.'
+  oblivion_install_work=$(/usr/bin/mktemp -d "${tmp%/}/oblivion-install.XXXXXXXX")
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' HUP TERM
+  if [[ -n $local_asset ]]; then
+    /bin/cp "$local_asset" "$oblivion_install_work/$asset"
+    /bin/cp "$local_asset.sha256" "$oblivion_install_work/checksum"
+  else
+    release_asset "$tag" "$asset" "$oblivion_install_work" "$platform"
+  fi
+  verify_asset "$oblivion_install_work" "$asset" "$platform"
+  if [[ $platform == macos ]]; then
+    install_macos "$oblivion_install_work" "$asset" "$product" "$check"
+  else
+    install_linux "$oblivion_install_work/$asset" "$arch" "$product" "$check"
+  fi
 }
 
 if [[ -z ${BASH_SOURCE[0]:-} || ${BASH_SOURCE[0]} == "$0" ]]; then

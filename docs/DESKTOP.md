@@ -198,6 +198,36 @@ below. Reconstruction preserves the original payload bytes.
 Use a bundle produced from trusted source. A checksum identifies contents;
 it is not a publisher signature.
 
+From a source checkout, run the setup script as your regular user:
+
+```sh
+sh setup_mac_os.sh   # Apple Silicon, macOS 15 or newer
+sh setup_linux.sh    # Debian-based Linux, amd64 or arm64
+```
+
+By default the scripts use the latest published stable 1.x release. For a public
+RC pass its exact tag with `--version v1.0.0-rc.2` (example). For a trusted local
+development build or a reassembled download, keep its matching `.sha256`
+sidecar next to the file and pass `--asset FILE`. For example:
+
+```sh
+sh setup_mac_os.sh --asset ./oblivion-1.0.0-rc2-darwin-arm64.tar
+sh setup_linux.sh --asset ./oblivion-desktop_1.0.0-rc2_amd64.deb
+```
+
+Add `--check` to verify the checksum and archive layout or Debian metadata
+without installing. The bootstrap assembles published split assets automatically;
+for local assets, use the complete file. It stages the asset in private temporary
+storage and may need several GiB free under `TMPDIR` (defaults to `/tmp`).
+If your temporary filesystem is too small, select an absolute path on a
+filesystem with enough space. On macOS, the native installer does not use sudo.
+On Linux, only the APT step requests administrative privileges. The Debian
+package configures `vhost_vsock` and attempts to load it at installation on
+systemd hosts when the device is missing. Neither script edits shell startup
+files or changes user groups.
+
+### Manual macOS installation
+
 For an Apple Silicon delivery, first reassemble it if split, verify the sidecar
 next to the tar file, then extract it with its executable modes intact. The
 archive's root directory retains the internal product version. For example:
@@ -259,6 +289,9 @@ group, Oblivion asks for consent and opens a Polkit administrator prompt. After
 enrollment, sign out and back in, or reconnect the SSH session, if the current
 login still holds the old groups. The VM runs as the ordinary user. Firmware,
 nested KVM, missing device nodes and device permissions are reported separately.
+If the host has KVM but lacks `/dev/vhost-vsock`, an administrator can load
+the kernel module with `sudo modprobe vhost_vsock`. Missing nested
+virtualization cannot be fixed by reinstalling the package.
 
 The ARM64 package needs a booted kernel with nested EL2 support and QEMU
 10.1 or newer. On Debian trixie these require the appropriate backports

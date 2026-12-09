@@ -34,6 +34,9 @@ missing asset produces an error before installation. The script does not read
 GitHub credentials or attempt to access draft releases. For source review or
 local development, run `bash install.sh --help`; a downloaded script can also
 be inspected before running it with `bash install.sh --version TAG`.
+From a checkout, use `sh setup_mac_os.sh --asset FILE.tar` with a trusted local
+build and its `.sha256` sidecar, or add `--check` to verify the delivery without
+installing. The checkout script calls the same bootstrap.
 
 ## What the bootstrap does
 
