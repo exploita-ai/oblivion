@@ -316,8 +316,8 @@ FROM guest AS session-tools
 COPY --from=session-analysis /opt/oblivion-analysis/ /opt/oblivion-analysis/
 COPY --from=session-analysis /etc/pwn.conf /etc/pwn.conf
 COPY --from=session-analysis /usr/local/lib/python3.13/dist-packages/oblivion-analysis.pth /usr/local/lib/python3.13/dist-packages/oblivion-analysis.pth
-COPY script/oblivion/session-packages.txt /usr/lib/oblivion/session-packages.txt
-COPY script/oblivion/session-node.json /usr/lib/oblivion/session-node.json
+COPY --chmod=0644 script/oblivion/session-packages.txt /usr/lib/oblivion/session-packages.txt
+COPY --chmod=0644 script/oblivion/session-node.json /usr/lib/oblivion/session-node.json
 COPY --from=session-node /node/ /usr/lib/oblivion/node/
 RUN apt-get update && apt-get install -y --no-install-recommends $(cat /usr/lib/oblivion/session-packages.txt) \
     && rm -rf /var/lib/apt/lists/* \
@@ -329,7 +329,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends $(cat /usr/lib/
     && python3 -B /usr/lib/oblivion/guest/session-tools.py --build \
     && ln -s /usr/lib/oblivion/guest/session-tools.py /usr/bin/oblivion-tools \
     && chmod 0755 /usr/lib/oblivion/guest/session-tools.py
-COPY packages/oblivion-host/guest/gdbinit /etc/gdb/gdbinit
+COPY --chmod=0644 packages/oblivion-host/guest/gdbinit /etc/gdb/gdbinit
 
 # Fast analysis qualification uses the same locked bundle and Debian package list.
 FROM session-analysis AS session-analysis-test
@@ -337,8 +337,8 @@ COPY script/oblivion/session-packages.txt /build/session-packages.txt
 RUN apt-get update && apt-get install -y --no-install-recommends $(cat /build/session-packages.txt) \
     && rm -rf /var/lib/apt/lists/* && groupadd --gid 1000 oblivion \
     && useradd --uid 1000 --gid 1000 --no-create-home oblivion
-COPY packages/oblivion-host/guest/gdbinit /etc/gdb/gdbinit
-COPY packages/oblivion-host/guest/session-environment.sh /usr/lib/oblivion/guest/session-environment.sh
+COPY --chmod=0644 packages/oblivion-host/guest/gdbinit /etc/gdb/gdbinit
+COPY --chmod=0644 packages/oblivion-host/guest/session-environment.sh /usr/lib/oblivion/guest/session-environment.sh
 COPY script/oblivion/test-session-tools.py /usr/lib/oblivion/test-session-tools.py
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/python3", "-B", "/usr/lib/oblivion/test-session-tools.py", "SessionToolsTest.test_binary_analysis", "SessionToolsTest.test_python_analysis", "SessionToolsTest.test_debugger_configuration", "SessionToolsTest.test_debuggers"]
@@ -478,7 +478,8 @@ COPY --from=compiler /bundle/oblivion-storage /bundle/oblivion-control /bundle/o
 COPY ${MANAGER_BINARY} /usr/bin/oblivion-manager
 COPY ${MANAGER_ASSETS} /usr/lib/oblivion/manager/
 COPY packages/oblivion-host/host/*.service /etc/systemd/system/
-COPY packages/oblivion-host/host/control-relay.py /usr/lib/oblivion/control-relay.py
+# The relay runs as UID 1000, even when the build checkout is private.
+COPY --chmod=0644 packages/oblivion-host/host/control-relay.py /usr/lib/oblivion/control-relay.py
 COPY packages/oblivion-host/host/runtime-prepare.py /usr/lib/oblivion/host/runtime-prepare.py
 COPY packages/oblivion-host/host/runtime-auth.py /usr/lib/oblivion/host/runtime-auth.py
 COPY packages/oblivion-host/host/runtime-network.py /usr/lib/oblivion/host/runtime-network.py
@@ -501,8 +502,9 @@ ARG TARGETARCH
 ARG OBLIVION_AGENTS="codex claude opencode2"
 COPY packages/oblivion-history/prepare.py /usr/lib/oblivion/history/prepare.py
 COPY packages/oblivion-history/oblivion_history/ /usr/lib/oblivion/history/oblivion_history/
-COPY packages/oblivion-tools/dist/server.mjs /usr/lib/oblivion/tools/server.mjs
-COPY packages/oblivion-host/guest/native-tools/codex.toml /etc/codex/config.toml
+RUN chmod -R u=rwX,go=rX /usr/lib/oblivion/history
+COPY --chmod=0644 packages/oblivion-tools/dist/server.mjs /usr/lib/oblivion/tools/server.mjs
+COPY --chmod=0644 packages/oblivion-host/guest/native-tools/codex.toml /etc/codex/config.toml
 COPY script/oblivion/install-agents.py script/oblivion/install-agents.json /build/agents/
 COPY script/oblivion/agent-notices/ /build/agents/agent-notices/
 RUN python3 /build/agents/install-agents.py "$TARGETARCH" / $OBLIVION_AGENTS --verify \

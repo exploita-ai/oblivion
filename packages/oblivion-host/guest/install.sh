@@ -1,5 +1,12 @@
 #!/bin/sh
 set -eu
+# The immutable guest payload is read by unprivileged services. A private
+# build checkout must not turn its scripts, profiles or directories root-only.
+chmod -R u=rwX,go=rX /usr/lib/oblivion/guest
+setpriv --reuid=1000 --regid=1000 --clear-groups sh -eu -c '
+    test -r /usr/lib/oblivion/guest/agent-channel.py
+    test -r /usr/lib/oblivion/guest/agent-profiles/codex.toml
+'
 cp /usr/lib/oblivion/guest/oblivion-vault.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-documents-ready.service /etc/systemd/system/
 ln -sf /usr/lib/oblivion/guest/agent.sh /usr/bin/oblivion-agent

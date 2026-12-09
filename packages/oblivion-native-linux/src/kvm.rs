@@ -328,7 +328,7 @@ fn probe() -> crate::Result<bool> {
     let (_kvm, vm) = create_vm()?;
     // Linux UAPI KVM_CAP_ARM_EL2=240. Older kernels deliberately fail the
     // capability check; there is no emulation or single-level fallback.
-    Ok(unsafe { libc::ioctl(vm.as_raw_fd(), 0xae03, 240) } > 0)
+    Ok(unsafe { libc::ioctl(vm.as_raw_fd(), 0xae03, 240 as libc::c_ulong) } > 0)
 }
 
 #[cfg(all(
@@ -338,10 +338,11 @@ fn probe() -> crate::Result<bool> {
 fn create_vm() -> crate::Result<(std::fs::File, std::os::fd::OwnedFd)> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let kvm = open_device(Device::Kvm)?;
-    if unsafe { libc::ioctl(kvm.as_raw_fd(), 0xae00) } != 12 {
+    // KVM_GET_API_VERSION fails with EINVAL unless its argument is zero.
+    if unsafe { libc::ioctl(kvm.as_raw_fd(), 0xae00, 0 as libc::c_ulong) } != 12 {
         return Err(crate::Error("usable_kvm_required"));
     }
-    let vm = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xae01, 0) };
+    let vm = unsafe { libc::ioctl(kvm.as_raw_fd(), 0xae01, 0 as libc::c_ulong) };
     if vm < 0 {
         return Err(crate::Error("usable_kvm_required"));
     }

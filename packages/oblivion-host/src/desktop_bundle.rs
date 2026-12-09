@@ -281,7 +281,7 @@ pub(crate) mod tests {
     use super::*;
     use oblivion_bundle::{Channel, relative};
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     pub(crate) struct Fixture {
         pub root: PathBuf,
@@ -327,7 +327,11 @@ pub(crate) mod tests {
             .enumerate()
             {
                 let path = root.join(name);
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o755)
+                    .create(path.parent().unwrap())
+                    .unwrap();
                 let bytes = format!("Nonbootable current-source packaging fixture {index}\n");
                 fs::write(&path, bytes.as_bytes()).unwrap();
                 let executable = name.starts_with("bin/");
@@ -379,11 +383,9 @@ pub(crate) mod tests {
             value.as_object_mut().unwrap().remove("bundle_id");
             manifest.bundle_id =
                 format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()));
-            fs::write(
-                self.root.join("bundle.json"),
-                serde_json::to_vec_pretty(&manifest).unwrap(),
-            )
-            .unwrap();
+            let path = self.root.join("bundle.json");
+            fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
         }
         pub fn bundle(&self) -> Bundle {
             Bundle::verified(&self.root, Some(&self.source), test_platform(), true).unwrap()

@@ -1753,7 +1753,10 @@ fn publish_release(desktop: &DesktopPaths, bundle: &Bundle) -> Result<Bundle> {
         let staged = (|| -> Result<()> {
             for file in bundle.files() {
                 let target = pending.join(&file.path);
-                fs::create_dir_all(target.parent().ok_or("invalid_desktop_bundle_path")?)?;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o755)
+                    .create(target.parent().ok_or("invalid_desktop_bundle_path")?)?;
                 let mut source = OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -2546,6 +2549,33 @@ mod tests {
 
     #[test]
     fn packaged_enrollment_publishes_private_release_without_claiming_user_command() {
+        use std::os::unix::process::CommandExt;
+
+        const CHILD: &str = "OBLIVION_TEST_PACKAGED_ENROLLMENT_UMASK";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "native_runtime::tests::packaged_enrollment_publishes_private_release_without_claiming_user_command",
+                ])
+                .env(CHILD, "1");
+            // A process-wide umask must not affect other tests running in parallel.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::umask(0o002);
+                    Ok(())
+                });
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let fixture = Fixture::new();
         let source = desktop_bundle::tests::Fixture::new();
         let bundle = source.bundle();
