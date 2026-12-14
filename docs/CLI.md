@@ -38,7 +38,7 @@ Close the Safes in the affected family before changing its password. Use
 `oblivion safe password preview SAFE --json` to review the members, then
 `oblivion safe password SAFE` to apply the change. After interruption, inspect
 `oblivion safe password status --json` before choosing `oblivion safe password
-recover TRANSACTION --complete` or `--rollback`. [Family passwords and recovery](PASSWORDS.md)
+recover TRANSACTION --complete` or `--rollback`. [Passwords and recovery](PASSWORDS.md)
 
 ## Run an agent
 

@@ -1,23 +1,36 @@
-# Safe family passwords
+# Safe passwords
 
-A Safe created by an agent inherits its mother's password through a family
-credential. Every member still has a separate encrypted volume and data key.
-Changing that password updates the current local family's password wrappers;
-it does not rewrite files or replace those data keys.
-
-Unlock writable Oblivion storage and close every Safe in the affected family.
-Unrelated Safes can stay open. Preview the exact local members before changing:
+Each Safe has its own password. To change it, unlock Oblivion, close the Safe,
+and choose **Settings → Change password**, or run:
 
 ```sh
-oblivion safe password preview GB --json
-oblivion safe password GB
+oblivion safe password research
 ```
 
-The CLI lists the affected Safes, requests `CHANGE`, then reads the current and
-new passwords privately. Passwords never enter process arguments. The manager
-uses the preview's digest with `--confirmed-plan SHA`; a changed family or
-header requires a fresh review. The controller also binds the operation to the
-current unlocked Oblivion opening.
+Oblivion lists the Safes that use this password, asks you to type `CHANGE`, then
+asks for the current password and the new one. Nobody can recover a forgotten
+password: without it, the Safe stays encrypted.
+
+Two things keep the old password: backups you already exported, and any old copy
+of the archive.
+
+## Safes created by an agent
+
+A Safe created by an agent uses the password of the Safe that created it. They
+form a family: a change applies to all of them, and all of them must be closed.
+Other Safes can stay open. Every Safe still has a separate encrypted volume and
+data key. The change replaces the wrappers that the password opens; it does not
+rewrite files or replace those data keys.
+
+To see the list before a change:
+
+```sh
+oblivion safe password preview research --json
+```
+
+Passwords never enter process arguments. The manager uses the preview's digest
+with `--confirmed-plan SHA`; a changed family or header requires a fresh review.
+The controller also binds the operation to the current unlocked Oblivion opening.
 
 Before writing, the controller checks each real volume keyslot. It journals
 the old and new encrypted wrappers inside the encrypted general archive, then
