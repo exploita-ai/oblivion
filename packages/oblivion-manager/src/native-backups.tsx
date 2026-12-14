@@ -110,7 +110,9 @@ export function NativeBackups(props: {
     const clock = setInterval(() => setNow(performance.now()), 1000)
     onCleanup(() => { clearInterval(timer); clearInterval(clock) })
   })
-  createEffect(on(() => props.opening, () => {
+  // The status is read again every few seconds. Only a different opening of the
+  // archive may end a flow, not a new answer that names the same one.
+  createEffect(on(createMemo(() => props.opening), () => {
     setObserved(undefined); setSelection(undefined); setTransaction(undefined); setResult(undefined)
     setSource(""); setFilename(""); setError(""); setSelected(0); setPage("menu")
   }, { defer: true }))

@@ -55,6 +55,23 @@ test.each([[80, 24], [160, 50]])("personal backup reviews full contents and the 
   } finally { await app.dispose(); await rm(directory, { recursive: true }) }
 })
 
+test("a status refresh keeps the backup flow and a new opening ends it", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "oblivion-backup-ui-"))
+  const [state, setState] = createSignal({ opening })
+  const app = await testRender(() => <NativeBackups runtime={nativePreview(() => {})} writable opening={state().opening} safe={{ id: safe, name: "Research", persistent: true, closed: true }} initialDirectory={directory}
+    run={async () => 0} back={() => {}} />, { width: 110, height: 34, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await visible(app, "Choose backup destination")
+    setState({ opening })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Choose backup destination")
+    setState({ opening: "c".repeat(32) })
+    await visible(app, "Create personal backup")
+  } finally { await app.dispose(); await rm(directory, { recursive: true }) }
+})
+
 test("restore selects a file and treats interruption as unknown until actual transaction status", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "oblivion-backup-ui-"))
   await mkdir(path.join(directory, "folder"))

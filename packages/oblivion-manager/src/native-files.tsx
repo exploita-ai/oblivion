@@ -651,7 +651,8 @@ export function LocalChooser(props: { directoryOnly: boolean; filesOnly?: boolea
   }
   onMount(() => { void load(current()) })
   onCleanup(() => { stopped = true; picker()?.abort() })
-  createEffect(on(() => props.pickerScope, () => {
+  // A new status that names the same opening must not close a chooser in use.
+  createEffect(on(createMemo(() => props.pickerScope), () => {
     picker()?.abort()
     if (view() === "review") cancelPath()
   }, { defer: true }))
