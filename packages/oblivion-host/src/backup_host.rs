@@ -325,10 +325,22 @@ pub(crate) fn status() -> Result<backup::Status> {
     Ok(backup::Status { transactions })
 }
 
+/// Unfinished work that closing Oblivion would lose.
 pub(crate) fn pending() -> Result<bool> {
-    Ok(records()?.iter().any(|record| matches!(record.entry.outcome, backup::Outcome::Prepared | backup::Outcome::Copying | backup::Outcome::Copied)
-        && (record.entry.kind == backup::Kind::Import || record.entry.outcome == backup::Outcome::Copying
-            || record.entry.outcome == backup::Outcome::Prepared && now().saturating_sub(record.created) < 120)))
+    let host = crate::storage::backup_host_nonce()?;
+    Ok(records()?.iter().any(|record| unfinished(record, host.as_deref(), now())))
+}
+
+fn unfinished(record: &Record, host: Option<&str>, now: u64) -> bool {
+    match (record.entry.kind, record.entry.outcome) {
+        // Only the opening that received an import can publish it. After a lock
+        // it can just be discarded, so it must not keep the archive open.
+        (backup::Kind::Import, backup::Outcome::Prepared | backup::Outcome::Copying | backup::Outcome::Copied) =>
+            host == Some(record.host_opening.as_str()),
+        (backup::Kind::Export, backup::Outcome::Copying) => true,
+        (backup::Kind::Export, backup::Outcome::Prepared) => now.saturating_sub(record.created) < 120,
+        _ => false,
+    }
 }
 
 pub(crate) fn ready_import(id: &str) -> Result<()> {
@@ -441,6 +453,26 @@ mod tests {
         assert!(authorize_generation(&record, Default::default(), &record.host_opening).is_ok());
         assert!(matches!(authorize_generation(&record, Default::default(), &"4".repeat(32)), Err(Error("backup_authority_expired"))));
         assert!(matches!(authorize_generation(&record, 1.try_into().unwrap(), &record.host_opening), Err(Error("backup_authority_expired"))));
+    }
+
+    #[test]
+    fn an_import_left_by_an_earlier_opening_does_not_keep_the_archive_open() {
+        let mut record = record();
+        let opening = record.host_opening.clone();
+        record.entry.kind = backup::Kind::Import;
+        for outcome in [backup::Outcome::Prepared, backup::Outcome::Copying, backup::Outcome::Copied] {
+            record.entry.outcome = outcome;
+            assert!(unfinished(&record, Some(&opening), record.created));
+            assert!(!unfinished(&record, Some(&"4".repeat(32)), record.created));
+            assert!(!unfinished(&record, None, record.created));
+        }
+        record.entry.kind = backup::Kind::Export;
+        record.entry.outcome = backup::Outcome::Copying;
+        assert!(unfinished(&record, None, record.created));
+        record.entry.outcome = backup::Outcome::Prepared;
+        assert!(unfinished(&record, None, record.created) && !unfinished(&record, None, record.created + 120));
+        record.entry.outcome = backup::Outcome::Copied;
+        assert!(!unfinished(&record, None, record.created));
     }
 
     #[test]

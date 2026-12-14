@@ -50,7 +50,8 @@ oblivion backup discard TRANSACTION
 `finish` is for an already verified import in the same unlocked Oblivion opening,
 for example after an incorrect password; it does not recopy the volume. A lost
 reply is reconciled through status rather than automatically restoring again.
-After lock or restart, old authority cannot publish a pending import. Discard
+After lock or restart, old authority cannot publish a pending import, and it
+no longer keeps Oblivion open when you leave the last Safe. Discard
 removes only an identifiable incomplete transaction after its owners stop;
 committed Safes are never discarded through this command.
 
