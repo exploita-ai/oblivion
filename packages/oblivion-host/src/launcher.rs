@@ -198,7 +198,12 @@ fn run(terminal: Option<&Arc<ManagerTerminal>>) -> control::Result<i32> {
             &mut std::io::stdout().lock(),
         ),
         command::Command::Storage(command) => {
-            oblivion_cli::storage::execute(&mut UnixRuntime::new(), command)
+            let mut runtime = UnixRuntime::new();
+            if oblivion_host::native_runtime::from_manager() {
+                oblivion_cli::storage::execute(&mut runtime, command)
+            } else {
+                oblivion_cli::storage::execute_standalone(&mut runtime, command)
+            }
         }
         command::Command::Run(options) => {
             let mut runtime = UnixRuntime::new();

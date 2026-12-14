@@ -93,7 +93,7 @@ about 130 MB and occupies about 290 MB in the Safe. It passes through the Safe's
 Tor or SOCKS5 gateway, must match the SHA-512 recorded in the image, and stays in
 the Safe's encrypted system layer until the Safe is deleted. A RAM-only Safe
 downloads it again each time. An offline Safe reports that it needs a network
-connection, and a Strict policy needs a rule for `registry.npmjs.org`.
+connection, and so does a Safe with the Strict policy.
 
 [install-agents.json](../script/oblivion/install-agents.json) records package
 identity, official download URL, SHA-512 integrity and a separate distribution

@@ -170,12 +170,12 @@ pub fn help(profile: HelpProfile) -> String {
     format!("{OVERVIEW}{runtime}{COMMANDS}")
 }
 
-const OVERVIEW: &str = "Oblivion — isolated, encrypted workspaces for coding agents
+const OVERVIEW: &str = "Oblivion — encrypted Safes for coding agents, online through Tor
 
   oblivion                         Open the manager
   oblivion init                    Create encrypted storage
   oblivion init --reset-incomplete Review and reset unfinished app storage
-  oblivion unlock                  Unlock encrypted storage
+  oblivion unlock                  Unlock and stay open until a lock
   oblivion unlock --read-only      Read the encrypted archive without saving
   oblivion ephemeral               Enter RAM-only mode
   oblivion safes                   List Safes

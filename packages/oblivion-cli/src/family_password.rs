@@ -86,7 +86,7 @@ pub fn execute<R: Runtime>(
     let state = controller::status(runtime)?;
     if !state.app_open || state.app_mode != AppMode::Persistent {
         return Err(
-            "Unlock writable encrypted storage before changing a Safe family's password".into(),
+            "Run oblivion unlock before changing a Safe family's password".into(),
         );
     }
     match command.action {

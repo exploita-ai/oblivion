@@ -157,8 +157,9 @@ All processes in a Safe, including shells, package managers and programs run
 with sudo, pass through its gateway. DNS for requested destinations is resolved
 through the selected transport. UDP is blocked; Tor and this SOCKS5 integration
 provide TCP connectivity. Open Internet permits public TCP destinations while
-retaining explicit blocks and address restrictions. Strict requires allow
-rules. Offline denies provider and tool traffic.
+retaining explicit blocks and address restrictions. Strict permits only
+destinations with an allow rule; this release has no command to add one, so
+Strict currently blocks every destination. Offline denies provider and tool traffic.
 
 Changing transport or rotating Tor interrupts the selected Safe's existing
 connections. The application route stays blocked until verification succeeds;

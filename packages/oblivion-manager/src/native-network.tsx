@@ -25,8 +25,8 @@ export function scopedNetworkObservation(observation: NetworkObservation | undef
   return observation.state
 }
 const policies = [
-  { id: "open-internet", value: "open", name: "Open Internet", description: "Allow TCP to public destinations through this Safe's Tor or SOCKS5 route. Explicit deny rules still apply." },
-  { id: "strict", value: "strict", name: "Strict", description: "Restrict this Safe to destinations permitted by its gateway rules, through its protected route." },
+  { id: "open-internet", value: "open", name: "Open Internet", description: "Allow TCP to public destinations through this Safe's Tor or SOCKS5 route. Private and local addresses stay blocked." },
+  { id: "strict", value: "strict", name: "Strict", description: "Only destinations with an allow rule. This version cannot add one yet, so every destination is blocked, provider requests included." },
   { id: "offline", value: "offline", name: "Offline", description: "Block this Safe's network access, including provider requests. Local file operations remain available." },
 ] as const
 

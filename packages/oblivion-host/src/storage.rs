@@ -901,6 +901,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             | "unlock"
             | "unlock-read-only"
             | "enter-ram"
+            | "keep-open"
             | "share-export-source-open"
             | "backup-export-begin" | "backup-import-begin" | "backup-import-finish"
             | "share-import-begin" | "share-import-open" | "share-import-commit"
@@ -1406,18 +1407,26 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             }
             write_session_info(id, "documents")
         }
+        // Observe first, without any effect. Only a runtime that has nothing
+        // left to keep open receives a shutdown, whose outcome must be known.
+        "idle-check" => require(open_sessions()?.is_empty() && !crate::backup_host::pending()? && !kept_open()?, "runtime_busy"),
         "shutdown-runtime" | "shutdown-idle" => {
             require(fs::read_to_string("/proc/cmdline").map_err(|_| Error("runtime_unavailable"))?
                 .split_whitespace().any(|arg| arg == "oblivion.runtime=1"), "native_runtime_required")?;
             require(open_sessions()?.is_empty(), "runtime_busy")?;
             if op == "shutdown-idle" {
-                require(!crate::backup_host::pending()?, "runtime_busy")?;
+                require(!crate::backup_host::pending()? && !kept_open()?, "runtime_busy")?;
                 mark_recovery()?;
                 config.close_all()?;
             }
             require(mount_mode()? == MountMode::Closed, "runtime_busy")?;
             config.require_backing_fenced()?;
             run("/usr/bin/systemctl", &["poweroff", "--no-block"], None)
+        }
+        "keep-open" => {
+            let nonce = read_nonce(&Path::new(RUN).join("host-opening"))?;
+            require(mount_mode()? != MountMode::Closed, "general_not_open")?;
+            write_key_file("kept-open", nonce.ok_or(Error("idle_opening_unknown"))?.as_bytes())
         }
         "pin-safe" => {
             require(!recovery_required()?, "recovery_required")?;
@@ -3688,8 +3697,16 @@ fn format_device(device: &str) -> Result<()> {
     )
 }
 
+/// Someone unlocked Oblivion as an action of its own. This opening then stays
+/// until a lock, instead of ending with the last connected client.
+fn kept_open() -> Result<bool> {
+    let kept = read_nonce(&Path::new(RUN).join("kept-open"))?;
+    Ok(kept.is_some() && kept == read_nonce(&Path::new(RUN).join("host-opening"))?)
+}
+
 fn close_general() -> Result<()> {
     close_session()?;
+    clear_key_file("kept-open")?;
     if mount_mode()? == MountMode::RamOnly {
         require(!mapping_open("oblivion-general")? && physical_safe_owners_stopped()?, "runtime_busy")?;
         // Every Safe owner is gone before application metadata or its mode
@@ -5036,7 +5053,7 @@ fn open_sessions() -> Result<Vec<OpenSession>> {
 pub(crate) fn runtime_record(name: &str) -> PathBuf {
     // Proxy profiles and application-opening markers belong to the host.
     // Per-opening selections and gateway records belong to the explicit slot.
-    let base = if matches!(name.trim_end_matches(".pending"), "proxy-profiles.json" | "host-opening" | "ram-only") {
+    let base = if matches!(name.trim_end_matches(".pending"), "proxy-profiles.json" | "host-opening" | "kept-open" | "ram-only") {
         RUN.to_owned()
     } else { scope::current().runtime() };
     Path::new(&base).join(name)

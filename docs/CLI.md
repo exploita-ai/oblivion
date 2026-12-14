@@ -11,8 +11,8 @@ Safe also accept its full ID from `oblivion safes`.
 | --- | --- |
 | `oblivion init` | Create the encrypted archive and leave it locked. |
 | `oblivion init --reset-incomplete` | Review and discard an unfinished archive setup. Published storage is preserved. |
-| `oblivion unlock` or `oblivion unlock --read-only` | Open an existing encrypted archive in the chosen mode. |
-| `oblivion ephemeral` | Enter RAM-only mode. Closing an ephemeral Safe discards its contents. |
+| `oblivion unlock` or `oblivion unlock --read-only` | Open an existing encrypted archive in the chosen mode, until `oblivion lock` or the automatic lock. |
+| `oblivion ephemeral` | Enter RAM-only mode, until `oblivion lock` or the automatic lock. Closing an ephemeral Safe discards its contents. |
 | `oblivion safes` | List Safe names, full IDs and current modes. |
 | `oblivion status --json` | Read the controller's current state. |
 | `oblivion safe open research` | Open the Safe offline for Files. |
@@ -21,6 +21,11 @@ Safe also accept its full ID from `oblivion safes`.
 | `oblivion safe grow research 4096` | Increase a closed persistent Safe to 4096 MiB. |
 | `oblivion close research` | Close and lock one Safe. |
 | `oblivion lock` | Close all Safes and lock the archive. |
+
+Renaming, growing, backing up, sharing and changing a password need an open
+archive: run `oblivion unlock` first. Without it, `oblivion run`, `safe open` and
+the manager ask for the archive password themselves, and the archive locks again
+when the last Safe and the manager are closed.
 
 An agent-created Safe can hold a saved task. Open the Safe, then use
 `oblivion safe task status SAFE` or `oblivion safe task review SAFE`. Replace
@@ -72,8 +77,10 @@ oblivion settings idle --json
 oblivion settings idle --safe-minutes 15 --host-minutes 30
 ```
 
-Each Safe defaults to Tor and the `open-internet` policy. `strict` requires
-allow rules and `offline` blocks agent network access. To choose a transport
+Each Safe defaults to Tor and the `open-internet` policy. `offline` blocks
+agent network access. `strict` permits only destinations with an allow rule.
+This release has no command to add one, so `strict` currently blocks every
+destination, provider requests included. To choose a transport
 or policy on launch, put `--tor`, `-x socks5h://HOST:PORT`,
 `--proxy-profile NAME`, or `--policy MODE` before the agent. Use `network set`
 to change one setting at a time on an already open Safe. Tor and SOCKS5 carry

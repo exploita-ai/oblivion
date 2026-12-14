@@ -352,6 +352,31 @@ fn unlock_is_idempotent_only_in_the_requested_mode_and_never_creates_storage() {
 }
 
 #[test]
+fn a_typed_unlock_outlives_its_command_until_a_lock() {
+    for (args, mode, opening) in [
+        (&["unlock"][..], "persistent", Operation::Unlock),
+        (&["unlock", "--read-only"], "read-only", Operation::UnlockReadOnly),
+        (&["ephemeral"], "ram-only", Operation::EnterRam),
+    ] {
+        for already in [false, true] {
+            let mut replies = vec![status(&state(if already { mode } else { "locked" }))];
+            if !already {
+                replies.push(response(opening, ""));
+            }
+            replies.push(response(Operation::KeepOpen, ""));
+            let mut runtime = Runtime::new(replies);
+            storage::execute_standalone(&mut runtime, command(args)).unwrap();
+            runtime.finished();
+            global(&runtime);
+            assert_eq!(runtime.events.last().unwrap(), "kept-open");
+        }
+    }
+    let mut runtime = Runtime::new(vec![response(Operation::Lock, "")]);
+    storage::execute_standalone(&mut runtime, command(&["lock"])).unwrap();
+    runtime.finished();
+}
+
+#[test]
 fn ephemeral_refuses_live_mode_changes_and_global_lock_needs_no_unlock() {
     let mut already = Runtime::new(vec![status(&state("ram-only"))]);
     storage::execute(&mut already, command(&["ephemeral"])).unwrap();

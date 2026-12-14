@@ -502,6 +502,11 @@ impl Drop for Handoff {
     }
 }
 
+/// The manager runs its own commands and locks on quit; its openings end with it.
+pub(super) fn from_manager() -> bool {
+    std::env::var_os(MANAGER).is_some()
+}
+
 pub(super) fn release() -> Result<()> {
     let Some(intent) = INTENT.get() else {
         return Ok(());
@@ -696,7 +701,9 @@ fn supervise_backend(
         }
         Backend::start(command)?
     };
+    let mut idle = false;
     loop {
+        let mut pause = Duration::from_millis(250);
         if backend.child.try_wait()?.is_some() {
             break;
         }
@@ -723,6 +730,9 @@ fn supervise_backend(
                 registry.save(&generation)?;
                 return Ok(Decision::Stop);
             }
+            if !idle {
+                return Ok(Decision::Check);
+            }
             // Fence admission before dropping the registry lock. A slow guest
             // RPC cannot hold up other clients or race a newly admitted one.
             generation.phase = Phase::Quiescing;
@@ -732,6 +742,24 @@ fn supervise_backend(
         if matches!(decision, Ok(Decision::Stop)) {
             backend.stop()?;
             break;
+        }
+        idle = false;
+        if matches!(decision, Ok(Decision::Check)) {
+            // Work can stay open for hours without a client. Ask about it
+            // without a fence, so a slow answer never requires a recovery.
+            idle = crate::remote_control::request_with_budget(
+                &registry.socket,
+                "idle-check",
+                None,
+                &[],
+                None,
+                Duration::from_secs(2),
+            )
+            .is_ok();
+            if idle {
+                continue;
+            }
+            pause = Duration::from_secs(1);
         }
         if matches!(decision, Ok(Decision::Quiesce)) {
             // Open/pinned Safes, jobs and transfers remain work. No reply or
@@ -769,7 +797,7 @@ fn supervise_backend(
         }
         // Observation errors retain the owned runtime for recovery; they do
         // not reinterpret unknown ownership or work as idle.
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(pause);
     }
     let _lock = registry.lock()?;
     if let Some(mut generation) = registry.generation()? {
@@ -821,6 +849,7 @@ pub(super) fn supervise(settings: &Settings, generation_id: &str) -> Result<()> 
 
 enum Decision {
     Wait,
+    Check,
     Quiesce,
     Stop,
 }
@@ -1157,6 +1186,59 @@ mod tests {
         assert!(fixture.phase() == Phase::Stopping);
     }
 
+    /// Accept one controller request and check its operation.
+    fn expect(listener: &UnixListener, operation: &str) -> UnixStream {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut prefix = [0; 4];
+        stream.read_exact(&mut prefix).unwrap();
+        let mut header = vec![0; u32::from_be_bytes(prefix) as usize];
+        stream.read_exact(&mut header).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&header).unwrap()["operation"],
+            operation
+        );
+        stream
+    }
+
+    fn reply(stream: &mut UnixStream, error: Option<&str>) {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "ok": error.is_none(), "output": "", "error": error,
+        }))
+        .unwrap();
+        // The budget of a deliberately late reply can already be over.
+        let _ = stream.write_all(&(bytes.len() as u32).to_be_bytes());
+        let _ = stream.write_all(&bytes);
+    }
+
+    #[test]
+    fn open_work_keeps_the_backend_without_ever_fencing_a_new_client() {
+        let fixture = Fixture::new(Phase::Ready);
+        let mut client = Client::new();
+        fixture.owner(client.identity(), None, false);
+        let listener = UnixListener::bind(&fixture.registry.socket).unwrap();
+        fs::set_permissions(&fixture.registry.socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let remote = thread::spawn(move || {
+            reply(&mut expect(&listener, "idle-check"), Some("runtime_busy"));
+            // A suspended computer can answer after the budget.
+            let mut late = expect(&listener, "idle-check");
+            thread::sleep(Duration::from_millis(2300));
+            reply(&mut late, None);
+            reply(&mut expect(&listener, "idle-check"), None);
+            reply(&mut expect(&listener, "shutdown-idle"), None);
+        });
+        let supervisor = fixture.start();
+        fixture.wait_for(|| fixture.root.join("backend-started").exists());
+        client.close();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(3) {
+            assert!(fixture.phase() == Phase::Ready);
+            thread::sleep(Duration::from_millis(50));
+        }
+        remote.join().unwrap();
+        supervisor.join().unwrap().unwrap();
+        assert!(fixture.phase() == Phase::Stopping);
+    }
+
     #[test]
     fn quiescing_rpc_releases_registry_lock_and_unknown_result_stays_fenced() {
         let fixture = Fixture::new(Phase::Ready);
@@ -1167,21 +1249,12 @@ mod tests {
         let (arrived, received) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let remote = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut prefix = [0; 4];
-            stream.read_exact(&mut prefix).unwrap();
-            let mut header = vec![0; u32::from_be_bytes(prefix) as usize];
-            stream.read_exact(&mut header).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&header).unwrap()["operation"],
-                "shutdown-idle"
-            );
+            reply(&mut expect(&listener, "idle-check"), None);
+            let mut stream = expect(&listener, "shutdown-idle");
             arrived.send(()).unwrap();
             wait.recv().unwrap();
             // This deliberately late busy response must not reopen admission.
-            let bytes = br#"{"ok":false,"output":"","error":"controller_busy"}"#;
-            let _ = stream.write_all(&(bytes.len() as u32).to_be_bytes());
-            let _ = stream.write_all(bytes);
+            reply(&mut stream, Some("controller_busy"));
         });
         let supervisor = fixture.start();
         fixture.wait_for(|| fixture.root.join("backend-started").exists());
@@ -1264,18 +1337,11 @@ mod tests {
         let (arrived, received) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let remote = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut prefix = [0; 4];
-            stream.read_exact(&mut prefix).unwrap();
-            let mut header = vec![0; u32::from_be_bytes(prefix) as usize];
-            stream.read_exact(&mut header).unwrap();
+            reply(&mut expect(&listener, "idle-check"), None);
+            let mut stream = expect(&listener, "shutdown-idle");
             arrived.send(()).unwrap();
             wait.recv().unwrap();
-            let bytes = br#"{"ok":false,"output":"","error":"runtime_busy"}"#;
-            stream
-                .write_all(&(bytes.len() as u32).to_be_bytes())
-                .unwrap();
-            stream.write_all(bytes).unwrap();
+            reply(&mut stream, Some("runtime_busy"));
         });
         let supervisor = fixture.start();
         fixture.wait_for(|| fixture.root.join("backend-started").exists());
@@ -1359,25 +1425,15 @@ mod tests {
         let (lock_sent, lock_received) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let remote = thread::spawn(move || {
-            let request = |expected| {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut prefix = [0; 4];
-                stream.read_exact(&mut prefix).unwrap();
-                let mut header = vec![0; u32::from_be_bytes(prefix) as usize];
-                stream.read_exact(&mut header).unwrap();
-                assert_eq!(serde_json::from_slice::<serde_json::Value>(&header).unwrap()["operation"], expected);
-                stream
-            };
-            let mut idle = request("shutdown-idle");
+            reply(&mut expect(&listener, "idle-check"), None);
+            let mut idle = expect(&listener, "shutdown-idle");
             idle_sent.send(()).unwrap();
             // The guest has accepted idle shutdown and closes the explicit
             // stop's lock request before returning any lock acknowledgement.
-            drop(request("lock"));
+            drop(expect(&listener, "lock"));
             lock_sent.send(()).unwrap();
             wait.recv().unwrap();
-            let bytes = br#"{"ok":true,"output":"","error":null}"#;
-            idle.write_all(&(bytes.len() as u32).to_be_bytes()).unwrap();
-            idle.write_all(bytes).unwrap();
+            reply(&mut idle, None);
         });
         let registry = Registry {
             root: fixture.registry.root.clone(),

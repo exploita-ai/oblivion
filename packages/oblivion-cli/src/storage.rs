@@ -67,6 +67,18 @@ impl Command {
     }
 }
 
+/// Run a storage command typed by a person. Opening Oblivion is then the whole
+/// point of the command, so it outlives it. An opening made on the way to
+/// another command, or by the manager, still ends with its last client.
+pub fn execute_standalone<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
+    let code = execute(runtime, command)?;
+    if matches!(command, Command::Unlock { .. } | Command::Ephemeral) {
+        global(runtime, Operation::KeepOpen, &[])?;
+        runtime.notice(Notice::KeptOpen)?;
+    }
+    Ok(code)
+}
+
 pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
     match command {
         Command::Init {

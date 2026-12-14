@@ -220,7 +220,7 @@ where
 {
     let state = controller::status_at(controller, Some(Default::default()))?;
     if !state.app_open || state.app_mode != controller::AppMode::Persistent {
-        return Err("Unlock writable encrypted storage before using personal backups".into());
+        return Err("Run oblivion unlock before using personal backups".into());
     }
     Ok(state)
 }

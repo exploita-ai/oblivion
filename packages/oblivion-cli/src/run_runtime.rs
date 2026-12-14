@@ -22,6 +22,7 @@ pub enum Notice<'a> {
     SafeCreated { id: &'a str, title: &'a str },
     StorageCapacity(u64),
     StorageCreated,
+    KeptOpen,
     IncompleteStorageReview,
     IncompleteStorageDiscarded,
     BackingRepairReview,
@@ -50,6 +51,10 @@ impl Notice<'_> {
                     "Encrypted archive created. Oblivion asks for its password whenever it is locked."
                 )?
             }
+            Self::KeptOpen => writeln!(
+                output,
+                "Oblivion is open. It stays open until you run oblivion lock or the automatic lock closes it."
+            )?,
             Self::IncompleteStorageReview => writeln!(
                 output,
                 "Only the unfinished app archive is removed. Published encrypted storage is preserved."

@@ -211,7 +211,7 @@ where
 {
     let state = controller::status_at(runtime, Some(Default::default()))?;
     if !state.app_open || state.app_mode != AppMode::Persistent {
-        return Err("Unlock writable encrypted storage before sharing Safes".into());
+        return Err("Run oblivion unlock before sharing Safes".into());
     }
     if state.recovery_required {
         return Err("Complete recovery before sharing Safes".into());

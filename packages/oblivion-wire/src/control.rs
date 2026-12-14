@@ -57,6 +57,8 @@ pub enum Operation {
     ShareImportStatus,
     ShutdownRuntime,
     ShutdownIdle,
+    IdleCheck,
+    KeepOpen,
     Browse,
     Diagnostics,
     DiscardGeneralPending,

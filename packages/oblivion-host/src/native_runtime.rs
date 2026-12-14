@@ -2320,6 +2320,10 @@ pub fn supervise(generation: &str) -> Result<()> {
     lifecycle::supervise(&settings, generation)
 }
 
+pub fn from_manager() -> bool {
+    lifecycle::from_manager()
+}
+
 pub fn release_owner() -> Result<()> {
     lifecycle::release()
 }
