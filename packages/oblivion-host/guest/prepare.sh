@@ -2,6 +2,18 @@
 set -eu
 umask 077
 mountpoint -q /vault
+# Package managers and builds need more temporary space than a small RAM disk.
+# Keep /tmp in this Safe's encrypted volume and empty it at every opening.
+rm -rf /vault/.oblivion-tmp
+install -d -m 1777 /vault/.oblivion-tmp
+mount --bind /vault/.oblivion-tmp /tmp
+systemd-tmpfiles --create --prefix=/tmp
+# There is no swap. Without this, a build that needs more memory than the Safe
+# has freezes every terminal; with it, the kernel ends the largest process.
+if [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ]; then
+    printf 'y' > /sys/kernel/mm/lru_gen/enabled
+    printf '1000' > /sys/kernel/mm/lru_gen/min_ttl_ms
+fi
 mkdir -p /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chown 1000:1000 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chmod 0700 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache

@@ -20,8 +20,9 @@ mounts the unlocked block device at `/vault`.
 
 A Safe contains the workspace, imports, home, native client profiles and
 histories, and the writable system layer used by sudo installations.
-Its Debian base remains immutable. Temporary paths use RAM; swap, hibernation,
-core dumps and persistent journals are disabled in the managed image.
+Its Debian base remains immutable. `/tmp` is on this encrypted volume and is
+emptied at each opening; runtime paths use RAM. Swap, hibernation, core dumps
+and persistent journals are disabled in the managed image.
 
 Multiple Safes can run concurrently, subject to resource admission and a fixed
 slot limit. Multiple agents in the same Safe reuse its VM and gateway. Each

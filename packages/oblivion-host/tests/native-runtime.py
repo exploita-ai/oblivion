@@ -75,6 +75,13 @@ class NativeRuntime(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     relay.runtime_token(["oblivion.runtime=1", f"oblivion.runtime-backend={backend}"], token)
 
+    def test_safe_memory_lets_two_online_safes_fit_in_the_controller(self):
+        for total, expected in ((2048, 1024), (5900, 1152), (7950, 2176), (11950, 4096), (64000, 4096)):
+            memory = prepare.safe_memory(total, 768, 512)
+            self.assertEqual(memory, expected)
+            if total >= 5900:
+                self.assertLessEqual(2 * (memory + 128 + 768 + 128 + 512) + 512, total)
+
     def test_unknown_or_ambiguous_backend_is_rejected(self):
         for arguments in [
             [], ["oblivion.runtime=1"],

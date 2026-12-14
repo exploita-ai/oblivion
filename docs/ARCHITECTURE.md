@@ -34,7 +34,9 @@ boundary and gateways. Resource admission occurs before allocation.
 
 RAM-only application mode does not unlock the general archive. It creates new
 volatile Safes and keeps credentials/settings in RAM. Read-only archive access
-is a distinct mode. Temporary runtime paths use tmpfs; the managed image disables
+is a distinct mode. Runtime paths use tmpfs. `/tmp` is on the Safe's encrypted
+volume, because builds and package managers need more room than a RAM disk, and
+is emptied at each opening. The managed image disables
 swap, hibernation and core dumps. These controls do not govern the outer desktop's
 swap or backups.
 

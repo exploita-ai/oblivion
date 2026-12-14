@@ -16,6 +16,8 @@ UMask=0077
 NoNewPrivileges=no
 LimitCORE=0
 MemorySwapMax=0
+# One process that runs out of memory must not end the whole terminal.
+OOMPolicy=continue
 KillMode=control-group
 TimeoutStopSec=5
 StandardInput=null

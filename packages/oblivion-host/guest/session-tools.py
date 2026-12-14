@@ -40,7 +40,7 @@ Home and application state are under /vault/home, /vault/config and /vault/state
 Durable data and the writable system layer belong to this session's encrypted
 volume. They survive closing and reopening a persistent session; an ephemeral
 session's data is discarded when it is destroyed. /tmp and configured caches
-use RAM and are not durable. Encryption protects data at rest: files are
+are on the same volume and are emptied each time the session opens. Encryption protects data at rest: files are
 readable by authorized processes while the volume is unlocked. Do not describe
 a running session as having no plaintext in RAM or as a physically air-gapped
 machine merely because external traffic is disabled.

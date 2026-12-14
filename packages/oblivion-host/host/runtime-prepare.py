@@ -354,6 +354,23 @@ class Backing:
         return self.fence()
 
 
+def safe_memory(total_mib, gateway_mib, ephemeral_mib):
+    """Share this VM between two online Safes, from 1 to 4 GiB each.
+
+    The controller keeps 512 MiB and reserves 128 MiB beside every guest, as in
+    storage.rs. A RAM-only Safe also needs room for its volume.
+    """
+    share = (total_mib - 512) // 2 - (gateway_mib + 128) - 128 - ephemeral_mib
+    return max(1024, min(4096, share // 128 * 128))
+
+
+def total_memory():
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemTotal:'):
+            return int(line.split()[1]) // 1024
+    raise RuntimeError('memory_unavailable')
+
+
 def prepare(fd, backend, identity, size, *, live):
     DESTINATION.mkdir(mode=0o700, parents=True, exist_ok=True)
     RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -382,6 +399,7 @@ def prepare(fd, backend, identity, size, *, live):
     config.update(general_image=str(DESTINATION / 'general.luks'),
                   general_mib=min(1024 * 1024, size // (1024 * 1024) - 512),
                   session_mib=2048, ephemeral_mib=512)
+    config['vm']['memory_mib'] = safe_memory(total_memory(), config['gateway']['memory_mib'], config['ephemeral_mib'])
     if not live:
         config['backing_fence'] = True
     config_fd = os.open(RUNTIME / 'controller.json', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)

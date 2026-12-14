@@ -834,6 +834,7 @@ fn change_bundle(
                 serial_stdio: false,
             }
         };
+        settings.memory_mi_b = runtime_memory(physical_memory()?);
         settings.kernel = assets.join("kernel");
         settings.initrd = assets.join("initrd");
         settings.disks[0].path = assets.join("controller.iso");
@@ -858,6 +859,21 @@ fn change_bundle(
         let _ = fs::remove_dir_all(assets);
     }
     result
+}
+
+/// Half of the computer's memory, from 6 to 12 GiB. The controller divides it
+/// between its Safes; a guest only takes pages from the host as it uses them.
+fn runtime_memory(physical_mib: u64) -> u64 {
+    (physical_mib / 2).clamp(6144, 12288)
+}
+
+fn physical_memory() -> Result<u64> {
+    let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if pages <= 0 || size <= 0 {
+        return Err("host_memory_unavailable".into());
+    }
+    Ok(pages as u64 * size as u64 / 1024 / 1024)
 }
 
 struct DesktopPaths {
@@ -2457,6 +2473,15 @@ mod tests {
         let mut disk = OpenOptions::new().write(true).truncate(true).open(&settings.disks[1].path).unwrap();
         writeln!(disk, "OBLIVION-RUNTIME-1\n{}", settings.runtime_id).unwrap();
         disk.set_len(4096).unwrap();
+    }
+
+    #[test]
+    fn the_runtime_takes_half_of_the_computer_memory_within_fixed_bounds() {
+        assert_eq!(runtime_memory(8 * 1024), 6144);
+        assert_eq!(runtime_memory(16 * 1024), 8192);
+        assert_eq!(runtime_memory(24 * 1024), 12288);
+        assert_eq!(runtime_memory(128 * 1024), 12288);
+        assert!(physical_memory().unwrap() > 1024);
     }
 
     #[test]

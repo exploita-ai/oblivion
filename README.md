@@ -55,7 +55,8 @@ Oblivion 1.0 is a **public preview for Apple Silicon Macs**. You need:
 
 - a Mac with an M3 chip or newer, on macOS 15 or newer (Oblivion runs virtual
   machines inside a virtual machine, which older chips do not support);
-- 16 GB of memory or more: the virtual machine that holds your Safes uses 6 GB;
+- 16 GB of memory or more: the virtual machine that holds your Safes can use half
+  of it, up to 12 GB;
 - about 10 GB of free disk space. The download is about 1.8 GB.
 
 ```sh
@@ -227,7 +228,8 @@ Oblivion protects storage boundaries and controls a Safe's network path. It is
 - On desktop systems, the outer OS and hypervisor can observe terminal content,
   input and VM memory. Oblivion cannot neutralize a compromised host or control
   its swap, crash captures, terminal history and backups.
-- The managed guest uses RAM-backed temporary paths and disables swap and core
+- Inside a Safe, `/tmp` is on its encrypted volume and is emptied at each opening;
+  other runtime paths use RAM. The managed guest disables swap and core
   dumps. Persistent Safe writes stay inside its encrypted volume.
 - A closed Safe's disk is not mounted by the controller or desktop. Cleanup
   failures remain visible as recovery states rather than successful locks.
