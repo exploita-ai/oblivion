@@ -4,11 +4,8 @@
 /// still be matched with the source. An unknown code is returned unchanged.
 pub fn explain(error: &str) -> String {
     let text = match error {
-        "volume_unlock_failed" => {
+        "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
-        }
-        "family_unlock_failed" => {
-            "Wrong password, or a damaged encrypted volume. Nothing was restored."
         }
         "safe_already_exists" => {
             "This Safe is already in the archive. Nothing was replaced."
@@ -24,7 +21,7 @@ pub fn explain(error: &str) -> String {
         }
         "gateway_not_ready" => "The protected connection timed out. The Safe stayed offline.",
         "safe_closed_before_agent_exit" => {
-            "The Safe closed before the agent could report its exit."
+            "This Safe was closed or locked, so the agent in it stopped."
         }
         "insufficient_ephemeral_storage" => {
             "The controller has insufficient RAM-only storage for another Safe. Close an unused RAM-only Safe and retry."
