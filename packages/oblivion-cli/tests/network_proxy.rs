@@ -145,6 +145,20 @@ fn full_pure_parsing_rejects_invalid_changes_and_private_proxy_options() {
 }
 
 #[test]
+fn a_change_that_leaves_a_safe_without_a_connection_is_not_a_success() {
+    for (label, access, code) in [("OFFLINE", "open", 1), ("OFFLINE", "offline", 0),
+        ("OFFLINE · NO NETWORK DEVICE", "open", 0), ("TOR READY", "open", 0)] {
+        let after = json!({"network_status":{"label":label},"safe_access":{"current":access}}).to_string();
+        let mut runtime = Runtime::new(vec![state("persistent", true), String::new(), after]);
+        let mut diagnostics = vec![];
+        let command = network::parse(&args(&["set", "--safe", "GB", "--tor"])).unwrap();
+        assert_eq!(network::execute(&mut runtime, command, &mut vec![], &mut diagnostics).unwrap(), code);
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert_eq!(diagnostics.contains("open it again"), code == 1);
+    }
+}
+
+#[test]
 fn network_scopes_transport_and_raw_status_and_chooses_persistence_from_app_mode() {
     for mode in ["persistent", "read-only", "ram-only"] {
         let mut runtime = Runtime::new(vec![state(mode, true), String::new(), observation()]);

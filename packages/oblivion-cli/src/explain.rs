@@ -25,6 +25,12 @@ pub fn explain(error: &str) -> String {
         "gateway_start_failed" => {
             "The protected gateway failed to start. The Safe stayed offline."
         }
+        "transport_change_blocked" => {
+            "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
+        }
+        "invalid_proxy_endpoint" => {
+            "A Safe cannot use this address as a proxy. Choose a SOCKS5 server that other computers can reach; 127.0.0.1 would be the Safe's own gateway, not this computer."
+        }
         "gateway_not_ready" => "The protected connection timed out. The Safe stayed offline.",
         "safe_closed_before_agent_exit" => {
             "This Safe was closed or locked, so the agent in it stopped. The automatic lock is set with oblivion settings idle --safe-minutes MINUTES."

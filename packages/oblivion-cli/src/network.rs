@@ -97,6 +97,7 @@ pub fn execute<R: run::Runtime>(
     if !oblivion_wire::control::valid_id(&id) {
         return Err("invalid_safe_id".into());
     }
+    let changed = command.change.is_some();
     if let Some(change) = command.change {
         let (operation, body) = match change {
             Change::Transport(request) => {
@@ -171,6 +172,16 @@ pub fn execute<R: run::Runtime>(
             Access::Offline => "offline",
         }
     )?;
+    if changed
+        && status.network_status.label == "OFFLINE"
+        && !matches!(status.safe_access.current, Access::Offline)
+    {
+        writeln!(
+            diagnostics,
+            "The connection of this Safe has stopped. Close the Safe and open it again to connect with the new setting."
+        )?;
+        return Ok(1);
+    }
     Ok(0)
 }
 
