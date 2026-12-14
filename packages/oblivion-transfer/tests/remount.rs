@@ -1,8 +1,9 @@
 #![cfg(target_os = "linux")]
 mod support;
 use oblivion_transfer::channel::Channel;
+use oblivion_transfer::endpoint::{Approval, ReceiveRequest, write_message};
 use oblivion_transfer::native_files::{Action, Context, Direction, State, TransfersQuery};
-use oblivion_transfer::stream;
+use oblivion_transfer::{Limits, Selection, stream};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -15,6 +16,10 @@ use std::process::Command;
 use std::time::Duration;
 use support::Tree;
 
+const LIMITS: Limits = Limits {
+    entries: 16,
+    bytes: 4096,
+};
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const SAFE: &str = "11111111111111111111111111111111";
 const OPENING: &str = "22222222222222222222222222222222";
@@ -188,8 +193,6 @@ fn verified_transfer_recovers_after_the_same_filesystem_gets_a_different_device_
         fs::create_dir(volume.path().join(name)).unwrap();
         fs::set_permissions(volume.path().join(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::create_dir(volume.path().join("target/project")).unwrap();
-    fs::write(volume.path().join("target/project/keep.txt"), b"existing").unwrap();
     let context = Context {
         id: ID.into(),
         safe_id: SAFE.into(),
@@ -229,19 +232,29 @@ fn verified_transfer_recovers_after_the_same_filesystem_gets_a_different_device_
     )
     .unwrap();
     let (sender, receiver) = UnixStream::pair().unwrap();
-    let send_context = context.clone();
+    let occupied = volume.path().join("target/project");
     let sender = std::thread::spawn(move || {
-        let prepared = stream::PreparedUpload::prepare(
-            &[source.0.join("project")],
-            send_context,
-            &mut || Ok(()),
-        )?;
-        let summary = prepared.summary()?;
-        prepared.send(
-            &mut channel(sender),
-            &summary.manifest_sha256,
-            &mut |_, _| Ok(()),
+        let mut selection = Selection::prepare(&source.0, &["project".into()], LIMITS).unwrap();
+        let mut channel = channel(sender);
+        write_message(
+            &mut channel,
+            &ReceiveRequest {
+                approval: Approval {
+                    id: ID.into(),
+                    manifest_sha256: selection.manifest().sha256(),
+                },
+                limits: LIMITS,
+            },
         )
+        .unwrap();
+        selection.manifest().write(&mut channel).unwrap();
+        let mut accepted = [0; 8];
+        channel.read_exact(&mut accepted).unwrap();
+        // The name was free when the copy started and is taken before it ends.
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("keep.txt"), b"existing").unwrap();
+        selection.send_data(&mut channel).unwrap();
+        channel
     });
     let mut receiver = channel(receiver);
     assert!(
@@ -254,7 +267,7 @@ fn verified_transfer_recovers_after_the_same_filesystem_gets_a_different_device_
         .is_err()
     );
     drop(receiver);
-    assert!(sender.join().unwrap().is_err());
+    drop(sender.join().unwrap());
     assert_eq!(
         manage(&volume.path(), Action::Status).unwrap().state,
         State::Ready
