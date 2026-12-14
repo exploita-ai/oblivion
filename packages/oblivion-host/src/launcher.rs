@@ -56,6 +56,11 @@ fn main() {
                 (Some(terminal), "gateway_not_ready") => { let _ = terminal.event(b'T'); }
                 (Some(terminal), "insufficient_ephemeral_storage") => { let _ = terminal.event(b'S'); }
                 (Some(terminal), "safe_closed_before_agent_exit") => { let _ = terminal.event(b'D'); }
+                // Only the controller's own socket is contacted from here.
+                _ if error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused) => {
+                    eprintln!("Oblivion: Oblivion stopped unexpectedly. Run oblivion unlock to open it again.");
+                }
                 // The manager captures this line and shows it on its own screen.
                 (_, code) => eprintln!("Oblivion: {}", oblivion_cli::explain::explain(code)),
             }

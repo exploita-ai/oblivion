@@ -231,7 +231,6 @@ fn moved_before_marker_recovery_keeps_the_now_edited_output_and_refuses_discard(
 #[test]
 fn existing_empty_directory_is_never_replaced_and_only_private_receive_is_discarded() {
     let area = Area::new();
-    fs::create_dir(area.0.join("result")).unwrap();
     let context = context();
     let manifest = Manifest::new(
         vec![Entry::Directory {
@@ -244,6 +243,8 @@ fn existing_empty_directory_is_never_replaced_and_only_private_receive_is_discar
     )
     .unwrap();
     let prepared = prepared(&area.0, context.clone(), &manifest, b"", true).unwrap();
+    // Taken after the review: an occupied name never reaches it.
+    fs::create_dir(area.0.join("result")).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     assert!(area.0.join("result").is_dir());
@@ -325,10 +326,11 @@ fn missing_lock_cannot_be_recreated_by_status_or_inventory() {
 #[test]
 fn modified_private_bytes_cannot_be_published_by_recovery() {
     let area = Area::new();
-    fs::create_dir(area.0.join("result")).unwrap();
     let context = context();
     let manifest = manifest(b"original");
     let prepared = prepared(&area.0, context.clone(), &manifest, b"original", true).unwrap();
+    // Taken after the review: an occupied name never reaches it.
+    fs::create_dir(area.0.join("result")).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     fs::remove_dir(area.0.join("result")).unwrap();
