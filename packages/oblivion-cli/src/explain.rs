@@ -27,7 +27,7 @@ pub fn explain(error: &str) -> String {
         }
         "gateway_not_ready" => "The protected connection timed out. The Safe stayed offline.",
         "safe_closed_before_agent_exit" => {
-            "This Safe was closed or locked, so the agent in it stopped."
+            "This Safe was closed or locked, so the agent in it stopped. The automatic lock is set with oblivion settings idle --safe-minutes MINUTES."
         }
         "insufficient_ephemeral_storage" => {
             "The controller has insufficient RAM-only storage for another Safe. Close an unused RAM-only Safe and retry."

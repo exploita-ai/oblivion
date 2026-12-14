@@ -18,15 +18,25 @@ newer. It is published so people can try Oblivion and report problems before
 
 ## Tested on a real Mac
 
-These checks ran on an M4 Pro with macOS 15.7.3, using the previous release
-candidate:
+These checks ran on an M4 Pro with macOS 15.7.3, as a person would do them, on
+builds of this preview:
 
-- starting the controller and a Safe inside it, and opening the three official
-  clients up to their version check;
-- creating, unlocking, locking, renaming and growing encrypted storage;
-- keeping files unchanged through three cold restarts;
-- importing and exporting a file with matching contents;
-- backing up a Safe and restoring it in a second, independent archive.
+- installing, updating over an earlier build and keeping the Safes;
+- creating, unlocking, locking, renaming, growing and deleting encrypted storage,
+  with wrong, short and mismatched passwords;
+- opening Codex, Claude Code and OpenCode 2 up to their sign-in screen, and two
+  Safes at the same time with different Tor exits;
+- cloning a project, installing its packages and running its tests in a Safe;
+- leaving Tor only through the gateway: direct TCP, UDP, DNS and home network
+  addresses were unreachable from a Safe, also for root, and an unreachable proxy
+  left the Safe offline;
+- copying files and a project with its installed packages in both directions;
+- backing up a Safe and restoring it, and sharing a Safe without its logins;
+- RAM-only mode: after a lock, a marker written in a Safe was not found in
+  Oblivion's disk image;
+- killing every Oblivion process while two agents were open: the archive asked
+  for a repair and the files were intact;
+- a program that uses up all memory stops, and its Safe stays open.
 
 ## Not tested enough yet
 
@@ -40,6 +50,23 @@ candidate:
 - Sharing Safes between two separate installations.
 - Child Safes created by an agent with a real provider account.
 - Memory use over long sessions.
+
+## Known limits
+
+- **The automatic lock stops agents.** A Safe locks after 15 minutes without
+  keyboard, mouse or paste input, even while an agent works. Change it in
+  Settings or with `oblivion settings idle`.
+- **The first connection can be slow.** A Safe usually connects through Tor in
+  less than a minute; we also saw almost three. Some sites and providers refuse or
+  limit Tor exits, including the free models of OpenCode.
+- **Strict has no screen for its allow rules.** With no rules it blocks every
+  destination.
+- **Copies leave out symbolic links and the executable bit**, and stop at 16,384
+  files and folders. Pack a larger project in an archive first.
+- **The disk image does not shrink** when you delete files or Safes. The space is
+  reused inside Oblivion.
+- **Claude Code may wait after Ctrl+C on its first screens.** Press Ctrl+C again,
+  or close the Safe.
 
 ## Not in the preview
 

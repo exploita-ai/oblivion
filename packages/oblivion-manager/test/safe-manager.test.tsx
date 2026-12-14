@@ -86,7 +86,7 @@ test("agent startup stays in a progress modal and reports the protected connecti
 })
 
 test.each([
-  ["confirmed closure", true, undefined, "This Safe was closed or locked, so the agent in it stopped."],
+  ["confirmed closure", true, undefined, "This Safe was closed or locked, so the agent in it stopped. Automatic lock times are in Settings."],
   ["guest exit", false, undefined, "The command ended with status 1."],
   ["a launcher error", false, "Wrong password.", "Wrong password."],
 ] as const)("the manager reports %s separately after returning from an agent", async (_name, closed, reason, notice) => {
