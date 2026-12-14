@@ -342,7 +342,7 @@ other existing launcher commands. Agent `run`, storage lifecycle and tmux `shell
 shared orchestration too: Safe creation/reopening, storage-mode checks, protected
 startup and idle cleanup are consumed by the actual Unix launcher. OS adapters
 retain private prompts, human confirmation, monotonic clocks and terminal leases.
-The shared `init` creates but leaves the archive locked; incomplete-setup reset
+The shared `init` creates the archive and opens it; incomplete-setup reset
 does not recreate it, and first-run `run` uses those same Init/Unlock operations.
 Storage, run, Workspace, network and proxy syntax are checked before runtime startup.
 Network changes after

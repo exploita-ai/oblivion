@@ -300,7 +300,7 @@ fn shared_workspace_rejects_pipes_before_any_controller_or_password_request() {
 }
 
 #[test]
-fn common_storage_setup_creates_the_archive_without_unlocking_or_entering_a_mode() {
+fn common_storage_setup_creates_the_archive_and_opens_it_with_the_same_password() {
     let (fixture, listener) = Fixture::new();
     let server = std::thread::spawn(move || {
         loop {
@@ -311,6 +311,10 @@ fn common_storage_setup_creates_the_archive_without_unlocking_or_entering_a_mode
             match request.operation {
                 Operation::Status => reply(&mut stream, &missing_storage(false).to_string(), None),
                 Operation::InitGeneral => {
+                    assert_eq!(secret.as_slice(), b"SYNTHETIC_PASSWORD_CANARY");
+                    reply(&mut stream, "", None);
+                }
+                Operation::Unlock => {
                     assert_eq!(secret.as_slice(), b"SYNTHETIC_PASSWORD_CANARY");
                     reply(&mut stream, "", None);
                     break;

@@ -9,7 +9,7 @@ Safe also accept its full ID from `oblivion safes`.
 
 | Command | What it does |
 | --- | --- |
-| `oblivion init` | Create the encrypted archive and leave it locked. |
+| `oblivion init` | Create the encrypted archive and open it, until `oblivion lock` or the automatic lock. |
 | `oblivion init --reset-incomplete` | Review and discard an unfinished archive setup. Published storage is preserved. |
 | `oblivion unlock` or `oblivion unlock --read-only` | Open an existing encrypted archive in the chosen mode, until `oblivion lock` or the automatic lock. |
 | `oblivion ephemeral` | Enter RAM-only mode, until `oblivion lock` or the automatic lock. Closing an ephemeral Safe discards its contents. |

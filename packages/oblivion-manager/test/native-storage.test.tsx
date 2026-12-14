@@ -3,7 +3,7 @@ import { testRender } from "@opentui/solid"
 import { SafeManager } from "../src/safe-manager"
 import { nativePreview } from "../src/native-control"
 
-test.each([[80, 24], [160, 50]])("archive creation reviews managed capacity and returns locked at %ix%i", async (width, height) => {
+test.each([[80, 24], [160, 50]])("archive creation reviews managed capacity and opens the archive at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {}, { general_present: false, general_bytes: 2 * 1024 ** 3 })
   const initial = await fixture.status()
   const commands: string[][] = []
@@ -24,9 +24,9 @@ test.each([[80, 24], [160, 50]])("archive creation reviews managed capacity and 
     await app.mockInput.pressEnter()
     await app.renderOnce()
     expect(commands).toEqual([["init"]])
-    expect(app.captureCharFrame()).toContain("Unlock Oblivion")
-    expect(app.captureCharFrame()).toContain("Ephemeral mode")
-    expect((await fixture.status()).app_open).toBe(false)
+    expect(app.captureCharFrame()).toContain("Storage created and unlocked.")
+    expect(app.captureCharFrame()).not.toContain("Unlock Oblivion")
+    expect(await fixture.status()).toMatchObject({ app_open: true, app_mode: "persistent", general_present: true })
   } finally { await app.dispose() }
 })
 

@@ -72,7 +72,10 @@ impl Command {
 /// another command, or by the manager, still ends with its last client.
 pub fn execute_standalone<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
     let code = execute(runtime, command)?;
-    if matches!(command, Command::Unlock { .. } | Command::Ephemeral) {
+    if matches!(
+        command,
+        Command::Init { reset_incomplete: false, .. } | Command::Unlock { .. } | Command::Ephemeral
+    ) {
         global(runtime, Operation::KeepOpen, &[])?;
         runtime.notice(Notice::KeptOpen)?;
     }
@@ -88,7 +91,7 @@ pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
             if confirmed_reset && !reset_incomplete {
                 return Err("--confirmed-reset requires --reset-incomplete".into());
             }
-            initialize(runtime, reset_incomplete, confirmed_reset)?;
+            create(runtime, reset_incomplete, confirmed_reset)?;
         }
         Command::Unlock { read_only } => {
             let current = controller::status(runtime)?;
@@ -160,7 +163,7 @@ pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
     Ok(0)
 }
 
-/// Create the archive, or discard an unfinished one. A new archive stays locked.
+/// Create the archive, or discard an unfinished one. `create` then opens it.
 fn initialize<R: Runtime>(
     runtime: &mut R,
     reset_incomplete: bool,
@@ -197,10 +200,19 @@ fn initialize<R: Runtime>(
     Ok(Some(secret))
 }
 
-/// The first run already holds the password that was just chosen and confirmed.
 pub(crate) fn create_and_unlock<R: Runtime>(runtime: &mut R) -> Result<()> {
-    let secret = initialize(runtime, false, false)?.ok_or("Encrypted storage is missing")?;
-    global(runtime, Operation::Unlock, &secret)?;
+    create(runtime, false, false)
+}
+
+/// The password was just chosen and confirmed: a new archive opens with it.
+fn create<R: Runtime>(
+    runtime: &mut R,
+    reset_incomplete: bool,
+    confirmed_reset: bool,
+) -> Result<()> {
+    if let Some(secret) = initialize(runtime, reset_incomplete, confirmed_reset)? {
+        global(runtime, Operation::Unlock, &secret)?;
+    }
     Ok(())
 }
 

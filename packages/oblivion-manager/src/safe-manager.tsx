@@ -283,7 +283,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       void execute(["init", "--reset-incomplete", "--confirmed-reset"], "Incomplete setup removed. Review storage to create a new archive.")
       return
     }
-    void execute(["init"], "Storage created. Unlock Oblivion to begin.")
+    void execute(["init"], "Storage created and unlocked.")
   }
 
   async function leave() {

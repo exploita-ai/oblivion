@@ -131,10 +131,11 @@ fn a_direct_invalid_init_command_cannot_bypass_its_reset_requirement() {
 }
 
 #[test]
-fn initialization_creates_once_with_reviewed_capacity_and_stays_locked() {
+fn initialization_creates_once_with_reviewed_capacity_and_opens_with_the_same_password() {
     let mut runtime = Runtime::new(vec![
         status(&absent()),
         response(Operation::InitGeneral, ""),
+        response(Operation::Unlock, ""),
     ]);
     assert_eq!(
         storage::execute(&mut runtime, command(&["init"])).unwrap(),
@@ -150,7 +151,9 @@ fn initialization_creates_once_with_reviewed_capacity_and_stays_locked() {
             "storage-created"
         ]
     );
-    assert_eq!(&*runtime.sent[1].body, b"synthetic new password");
+    for request in &runtime.sent[1..] {
+        assert_eq!(&*request.body, b"synthetic new password");
+    }
     assert!(runtime.attached.is_none());
 }
 
@@ -371,6 +374,15 @@ fn a_typed_unlock_outlives_its_command_until_a_lock() {
             assert_eq!(runtime.events.last().unwrap(), "kept-open");
         }
     }
+    let mut runtime = Runtime::new(vec![
+        status(&absent()),
+        response(Operation::InitGeneral, ""),
+        response(Operation::Unlock, ""),
+        response(Operation::KeepOpen, ""),
+    ]);
+    storage::execute_standalone(&mut runtime, command(&["init"])).unwrap();
+    runtime.finished();
+    assert_eq!(runtime.events.last().unwrap(), "kept-open");
     let mut runtime = Runtime::new(vec![response(Operation::Lock, "")]);
     storage::execute_standalone(&mut runtime, command(&["lock"])).unwrap();
     runtime.finished();
