@@ -194,6 +194,30 @@ impl Registry {
         Ok(owners)
     }
 
+    /// A closing backend normally exits within seconds. Wait for that exit, so
+    /// a command typed right after the previous one starts instead of failing.
+    /// Waiting never lifts a fence: active() still decides what is admitted.
+    fn settled(&self, budget: Duration) -> Result<PrivateLock> {
+        let deadline = Instant::now() + budget;
+        loop {
+            let lock = self.lock()?;
+            let closing = match self.generation()? {
+                Some(current) if current.phase.admitting().is_err() => current
+                    .supervisor
+                    .as_ref()
+                    .map(identity::Identity::alive)
+                    .transpose()?
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if !closing || Instant::now() >= deadline {
+                return Ok(lock);
+            }
+            drop(lock);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn active(&self) -> Result<Generation> {
         let previous = self.generation()?;
         if let Some(current) = &previous {
@@ -311,7 +335,9 @@ pub(super) fn register(settings: &Settings, kind: Kind) -> Result<()> {
     }
     let registry = Registry::new(settings)?;
     let parent = manager(&registry)?;
-    let _lock = registry.lock()?;
+    // Status polling reports a closing runtime; only real work waits for it.
+    let budget = if matches!(kind, Kind::Observation) { 0 } else { 15 };
+    let _lock = registry.settled(Duration::from_secs(budget))?;
     let generation = registry.active()?;
     let process = identity::current()?;
     let directory = registry.root.join(&generation.id);
@@ -1202,6 +1228,30 @@ mod tests {
         assert!(!supervisor.is_finished());
         stopped(&fixture.settings(), &generation).unwrap();
         supervisor.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn new_work_waits_for_a_closing_backend_but_never_lifts_its_fence() {
+        for phase in [Phase::Quiescing, Phase::Recovery, Phase::Stopping] {
+            let fixture = Fixture::new(phase);
+            let lock = fixture.registry.settled(Duration::from_millis(200)).unwrap();
+            assert!(fixture.registry.active().is_err(), "a live backend stays fenced");
+            drop(lock);
+            let registry = Registry::new(&fixture.settings()).unwrap();
+            let mut exited = fixture.generation.clone();
+            let supervisor = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                let _lock = registry.lock().unwrap();
+                exited.phase = Phase::Stopping;
+                exited.supervisor = None;
+                registry.save(&exited).unwrap();
+            });
+            let began = Instant::now();
+            let _lock = fixture.registry.settled(Duration::from_secs(10)).unwrap();
+            assert!(began.elapsed() < Duration::from_secs(5));
+            assert!(fixture.registry.active().unwrap().id != fixture.generation.id);
+            supervisor.join().unwrap();
+        }
     }
 
     #[test]
