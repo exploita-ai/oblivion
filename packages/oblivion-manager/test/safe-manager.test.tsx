@@ -125,7 +125,8 @@ test("welcome describes both modes and enters ephemeral mode through the CLI", a
   try {
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Unlock Oblivion")
-    expect(app.captureCharFrame()).toContain("encrypted storage")
+    expect(app.captureCharFrame()).toContain("encrypted on this computer")
+    expect(app.captureCharFrame()).toContain("through Tor")
     await app.mockInput.pressArrow("down")
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Work in RAM")
