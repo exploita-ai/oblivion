@@ -15,7 +15,7 @@ Usage:
   sh setup_mac_os.sh [--version TAG | --asset FILE.tar] [--check]
   sh setup_linux.sh  [--version TAG | --asset FILE.deb] [--check]
 
-Run as your normal user. macOS requires Apple Silicon and macOS 15+.
+Run as your normal user. macOS requires an M3 chip or newer and macOS 15+.
 Linux requires a compatible Debian-based host (amd64 or arm64) and uses
 sudo only for APT installation. --check verifies the asset without installing.
 Local assets need their matching FILE.sha256 in the same directory.
@@ -35,9 +35,20 @@ release_version() {
 fetch() {
   # Ignore user curl configuration; only the fixed GitHub release endpoint and
   # its HTTPS asset redirects participate in this download.
+  local progress=(--silent --show-error)
+  # A bundle takes minutes: show its progress to a person at a terminal.
+  if [[ $3 -gt 1048576 && -t 2 ]]; then progress=(--progress-bar); fi
   /usr/bin/curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --location --silent --show-error --retry 2 --connect-timeout 15 \
+    --location "${progress[@]}" --retry 2 --connect-timeout 15 \
     --max-filesize "$3" --output "$2" --write-out '%{http_code}' "$1"
+}
+
+supported_mac() {
+  # Nested virtualization starts with M3. Say so before a download of almost 2 GB.
+  case "$1" in
+    'Apple M1'|'Apple M1 '*|'Apple M2'|'Apple M2 '*)
+      fail "Oblivion needs a Mac with an M3 chip or newer. This Mac has an ${1% (Virtual)} chip." ;;
+  esac
 }
 
 checksum_digest() {
@@ -200,6 +211,7 @@ main() {
         || fail 'This installer requires native macOS Apple Silicon.'
       version=$(/usr/bin/sw_vers -productVersion)
       [[ ${version%%.*} =~ ^[0-9]+$ && ${version%%.*} -ge 15 ]] || fail 'macOS 15 or newer is required.'
+      [[ $check == yes ]] || supported_mac "$(/usr/sbin/sysctl -n machdep.cpu.brand_string)"
       prefix=oblivion-
       suffix=-darwin-arm64.tar
       ;;

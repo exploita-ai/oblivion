@@ -78,6 +78,16 @@ class Bootstrap(unittest.TestCase):
             with self.subTest(tag=tag):
                 self.assertNotEqual(self.shell("release_version", tag).returncode, 0)
 
+    def test_macs_without_nested_virtualization_stop_before_the_download(self):
+        for chip in ("Apple M1", "Apple M1 Pro", "Apple M2 Ultra", "Apple M1 (Virtual)"):
+            with self.subTest(chip=chip):
+                result = self.shell("supported_mac", chip)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("M3 chip or newer", result.stderr)
+        for chip in ("Apple M3", "Apple M4 Pro", "Apple M5 Max", "Apple M10", "Apple M20 Pro"):
+            with self.subTest(chip=chip):
+                self.assertEqual(self.shell("supported_mac", chip).returncode, 0)
+
     def test_release_packer_checksums_are_accepted_with_exact_names(self):
         source = self.root / "oblivion-1.0.0~rc2-darwin-arm64.tar"
         source.write_bytes(bytes(range(256)) * 9)
