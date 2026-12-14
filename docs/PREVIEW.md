@@ -28,14 +28,21 @@ builds of this preview:
   Safes at the same time with different Tor exits;
 - cloning a project, installing its packages and running its tests in a Safe;
 - leaving Tor only through the gateway: direct TCP, UDP, DNS and home network
-  addresses were unreachable from a Safe, also for root, and an unreachable proxy
-  left the Safe offline;
+  addresses were unreachable from a Safe, also for root. With a proxy that was
+  wrong, silent or switched off the Safe stayed offline, and it connected again
+  when the proxy came back;
 - copying files and a project with its installed packages in both directions;
-- backing up a Safe and restoring it, and sharing a Safe without its logins;
+- backing up a Safe, deleting it and restoring it, and sharing a Safe without its
+  logins with a second, separate installation;
 - RAM-only mode: after a lock, a marker written in a Safe was not found in
   Oblivion's disk image;
+- locking, the automatic lock and a simulated Mac shutdown right after writing
+  thousands of files: all of them were there at the next opening;
+- pausing the virtual machine for minutes, as a sleeping Mac does, while an agent is
+  open: the agent and its connection continued;
 - killing every Oblivion process while two agents were open: the archive asked
-  for a repair and the files were intact;
+  for a repair, and everything but the last seconds of work was intact;
+- removing Oblivion with and without its Safes;
 - a program that uses up all memory stops, and its Safe stays open.
 
 ## Not tested enough yet
@@ -45,11 +52,11 @@ builds of this preview:
 - A network capture that proves no traffic leaves a Safe outside Tor or SOCKS5,
   including while a connection changes or fails. The rule is implemented and has
   component tests.
-- Copies interrupted at every stage, several Safes opened at the same moment, and
-  a full disk.
-- Sharing Safes between two separate installations.
+- Copies interrupted at every stage, and a full disk.
 - Child Safes created by an agent with a real provider account.
 - Memory use over long sessions.
+- Closing the lid and shutting down a real Mac while agents work. Both were only
+  simulated.
 
 ## Known limits
 
@@ -59,6 +66,8 @@ builds of this preview:
 - **A crash or a power cut can lose the last minute of work.** Locking, closing
   and shutting the Mac down save first. After a crash, Oblivion asks you to run
   `oblivion repair-backing` before it opens again.
+- **Two Safes can be online at once.** A third one asks you to close one first.
+  Several agents can share the same Safe.
 - **The first connection can be slow.** A Safe usually connects through Tor in
   less than a minute; we also saw almost three. Some sites and providers refuse or
   limit Tor exits, including the free models of OpenCode.

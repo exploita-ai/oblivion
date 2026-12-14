@@ -986,7 +986,7 @@ impl AtomicCleanup {
         let mut plan = Cleanup::default();
         if let Some(generation) = registry.generation()? {
             if generation.supervisor.as_ref().map(identity::Identity::alive).transpose()?.unwrap_or(false) {
-                return Err("Stop the protected runtime before Atomic removal".into());
+                return Err("Oblivion is still running. Run oblivion runtime stop, then try again.".into());
             }
             plan.files.push(Removal::file(path.join("generation.json"))?);
         }

@@ -57,7 +57,8 @@ Oblivion 1.0 is a **public preview for Apple Silicon Macs**. You need:
 - a Mac with an M3 chip or newer, on macOS 15 or newer (Oblivion runs virtual
   machines inside a virtual machine, which older chips do not support);
 - 16 GB of memory or more: the virtual machine that holds your Safes can use half
-  of it, up to 12 GB;
+  of it, up to 12 GB. Two Safes can be online at the same time, each with as many
+  agents as you want;
 - about 10 GB of free disk space. The download is about 1.8 GB.
 
 ```sh
@@ -79,8 +80,9 @@ password and opens Codex. Sign in with your own provider account inside the
 Safe. To work without saving anything, use
 `oblivion run --ephemeral codex`.
 
-To remove Oblivion and keep your encrypted Safes, run
-`oblivion runtime uninstall`. `oblivion runtime atomic` deletes the Safes too.
+To remove Oblivion and keep your encrypted Safes, run `oblivion runtime stop`
+and then `oblivion runtime uninstall`. `oblivion runtime atomic` instead of
+`uninstall` deletes the Safes too.
 
 **Before you rely on it**, read [what the preview does not guarantee yet](docs/PREVIEW.md).
 Oblivion has not received an independent security audit. A lost password cannot

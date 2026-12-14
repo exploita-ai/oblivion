@@ -686,7 +686,7 @@ struct RuntimeBusy;
 
 impl std::fmt::Display for RuntimeBusy {
     fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        output.write_str("Stop the protected runtime before updating its bundle")
+        output.write_str("Oblivion is still running. Run oblivion runtime stop, then install the update again.")
     }
 }
 
@@ -1346,7 +1346,7 @@ fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Resul
     let startup = private_lock(&sidecar(&settings.control_socket, ".startup.lock"))?;
     let running = private_lock(&sidecar(&settings.control_socket, ".lock"))?;
     if !try_lock(&startup)? || !try_lock(&running)? {
-        return Err("Stop the protected runtime before removing desktop software".into());
+        return Err("Oblivion is still running. Run oblivion runtime stop, then try again.".into());
     }
     if uninstall && pending(root)?.is_some() {
         return Err("Complete the matching bundle installation before uninstalling; the update journal was preserved".into());
@@ -1480,7 +1480,7 @@ fn atomic_locked(
     }
     private_directory(socket_root)?;
     let _stopped = stopped_locks(&settings.control_socket)?
-        .ok_or("Stop the protected runtime before Atomic removal")?;
+        .ok_or("Oblivion is still running. Run oblivion runtime stop, then try again.")?;
     let lifecycle = lifecycle::AtomicCleanup::prepare(settings)?;
     let mut sockets = vec![settings.control_socket.clone()];
     if backend() == "qemu-kvm" {
