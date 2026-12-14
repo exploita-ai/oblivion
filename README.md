@@ -78,6 +78,9 @@ password and opens Codex. Sign in with your own provider account inside the
 Safe. To work without saving anything, use
 `oblivion run --ephemeral codex`.
 
+To remove Oblivion and keep your encrypted Safes, run
+`oblivion runtime uninstall`. `oblivion runtime atomic` deletes the Safes too.
+
 **Before you rely on it**, read [what the preview does not guarantee yet](docs/PREVIEW.md).
 Oblivion has not received an independent security audit. A lost password cannot
 be recovered: keep your own copy of important work.
