@@ -131,7 +131,7 @@ Your terminal / Debian Live terminal
 | **Native conversations** | Each agent keeps its own chats and native resume inside the Safe. Cross-agent history conversion and synchronization are outside the 1.0 scope. |
 | **Share** | Export one Safe, a family branch or all Safes to a separate passphrase-encrypted package. Import into new offline volumes after full verification. |
 | **Personal backup** | [Copy the complete closed encrypted volume](docs/BACKUPS.md) through a revocable private stream. Restore the original identity using its original password; native credentials may be included. |
-| **Family passwords** | [Review and change one local family's password](docs/PASSWORDS.md), with explicit recovery after interruption. Existing backup passwords and data keys are unchanged. |
+| **Passwords** | [Change the password of a Safe](docs/PASSWORDS.md) and of the Safes created from it, with explicit recovery after interruption. Backups you already exported keep their old password. |
 
 Each client keeps its own conversations and its own resume command. Oblivion does
 not convert or synchronize conversations between agents.
