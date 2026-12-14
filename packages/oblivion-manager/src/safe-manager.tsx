@@ -151,7 +151,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         if (event === "safe-closed-before-exit") closedBeforeExit = true
         else setAgentStartup(event)
       } : undefined, (text) => { reason = text })
-      if (code !== 0) setNotice(closedBeforeExit ? "This Safe was closed or locked, so the agent in it stopped. Automatic lock times are in Settings."
+      if (code !== 0) setNotice(closedBeforeExit ? "The Safe locked or closed, so its agent stopped. See Settings (F2)."
         : agentStartup() === "gateway-failed" ? "The protected connection could not start. The Safe stayed offline."
         : agentStartup() === "gateway-timeout" ? "The protected connection timed out. The Safe stayed offline."
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
