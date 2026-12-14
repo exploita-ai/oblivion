@@ -163,8 +163,11 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
   async function finishCopy(copy: RunningFileCopy, entry: FileTransfer, approval: { requested: boolean }, epoch: number, fromUsb: boolean) {
     let beforeApproval: "cancelled-before-copy" | "interrupted" | undefined
     let usbUnconfirmed = fromUsb
+    let reason: string | undefined
     try {
-      const finished = (await copy.done).finished
+      const result = await copy.done
+      const finished = result.finished
+      if (finished?.outcome !== "completed") reason = result.reason
       usbUnconfirmed = fromUsb && (!finished || finished.outcome === "interrupted")
       if (!approval.requested && finished && finished.outcome !== "completed") beforeApproval = finished.outcome
       if (entry.usbExport && finished?.outcome === "completed" && finished.receipt) {
@@ -184,11 +187,12 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
     setCopyStage(undefined); setWorking(false)
     if (beforeApproval) {
       setReference(undefined); setObserved(undefined); setCopyReview(undefined); setSelected(0); setPage("menu")
-      setNotice(beforeApproval === "cancelled-before-copy" ? "Cancelled before copying. No file contents were copied." : usbUnconfirmed ? "USB preparation stopped. Check the runtime before removing the device." : "Preparation stopped before approval. Check the source and destination.")
+      setNotice(beforeApproval === "cancelled-before-copy" ? "Cancelled before copying. No file contents were copied." : usbUnconfirmed ? "USB preparation stopped. Check the runtime before removing the device." : reason ?? "Preparation stopped before approval. Check the source and destination.")
       return
     }
     setPage(current() ? "outcome" : "records")
     await refresh()
+    if (!stopped && epoch === copyEpoch && reason) setNotice(reason)
     if (!stopped && epoch === copyEpoch && usbUnconfirmed) setNotice("The USB transfer was interrupted. Check the recorded outcome and runtime before removing the device.")
   }
 
@@ -530,6 +534,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
         </Show>
         <Show when={copyReview()}>{(review) => <>
           <text fg={theme.text.base}>{`${review().summary.files.toLocaleString("en-US")} selected files · ${review().summary.directories.toLocaleString("en-US")} selected folders\n${review().summary.bytes.toLocaleString("en-US")} B total · ${review().summary.entries.toLocaleString("en-US")} manifest entries`}</text>
+          <Show when={review().summary.skipped_links}><text fg={theme.feedback.warning}>{`${review().summary.skipped_links.toLocaleString("en-US")} symbolic links are left out: links are not copied.`}</text></Show>
           <text fg={theme.text.muted}>{`Manifest SHA-256\n${review().summary.manifest_sha256}`}</text>
         </>}</Show>
         <Show when={copyStage() === "review"}><text fg={theme.feedback.info}>These counts cover the recursive selection. File contents are not transferred until you approve this manifest.</text></Show>

@@ -29,7 +29,20 @@ fn framing_distinguishes_a_guest_failure_from_an_invalid_length() {
         read_message::<Receipt>(&mut failure, 1024).unwrap_err().to_string(),
         "transfer_peer_failed"
     );
-    assert_eq!(failure, b"ed!\n");
+    assert!(failure.is_empty());
+    for (frame, reason) in [
+        (&b"failsrc\n"[..], "unsupported_source"),
+        (b"failmax\n", "entry_limit"),
+        (b"faildup\n", "destination_exists"),
+        (b"failnon\n", "source_not_found"),
+        (b"fail\x1b[0m", "transfer_peer_failed"),
+    ] {
+        let mut frame = frame;
+        assert_eq!(
+            read_message::<Receipt>(&mut frame, 1024).unwrap_err().to_string(),
+            reason
+        );
+    }
     assert_eq!(
         read_message::<Receipt>(&mut &b"bad!"[..], 1024).unwrap_err().to_string(),
         "message_limit"

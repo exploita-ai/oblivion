@@ -85,5 +85,12 @@ pub fn write(
         "{} files · {} folders · {} bytes",
         summary.files, summary.directories, summary.bytes
     )?;
+    if summary.skipped_links > 0 {
+        writeln!(
+            output,
+            "{} symbolic links are left out: links are not copied.",
+            summary.skipped_links
+        )?;
+    }
     writeln!(output, "Manifest SHA-256 {}", summary.manifest_sha256)
 }

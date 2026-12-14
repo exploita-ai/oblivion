@@ -220,3 +220,27 @@ fn directory_pages_are_validated_without_accessing_a_filesystem() {
     }
 }
 
+#[test]
+fn skipped_links_travel_with_the_offer_and_only_as_its_last_element() {
+    let manifest = Manifest::new(vec![empty("a")], LIMITS).unwrap();
+    let digest = manifest.sha256();
+    let manifest = manifest.skipping(3).unwrap();
+    assert_eq!(manifest.sha256(), digest);
+    let mut wire = Vec::new();
+    manifest.write(&mut wire).unwrap();
+    let decoded = Manifest::read(&mut Cursor::new(wire), LIMITS).unwrap();
+    assert_eq!((decoded.skipped_links(), decoded.entries().len()), (3, 1));
+    assert_eq!(decoded.sha256(), digest);
+    for json in [
+        r#"[{"kind":"skipped","links":1}]"#.to_string(),
+        r#"[{"kind":"skipped","links":1},{"kind":"directory","path":"a"}]"#.to_string(),
+        r#"[{"kind":"directory","path":"a"},{"kind":"skipped","links":0}]"#.to_string(),
+        r#"[{"kind":"directory","path":"a"},{"kind":"skipped","links":1,"path":"b"}]"#.to_string(),
+        format!(r#"[{{"kind":"directory","path":"a"}},{{"kind":"skipped","links":{}}}]"#, crate::MAX_ENTRIES + 1),
+    ] {
+        let mut wire = b"OBLVCP01".to_vec();
+        wire.extend((json.len() as u32).to_be_bytes());
+        wire.extend(json.as_bytes());
+        assert!(Manifest::read(&mut Cursor::new(wire), LIMITS).is_err(), "{json}");
+    }
+}

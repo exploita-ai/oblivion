@@ -51,15 +51,50 @@ pub struct ReceiveRequest {
     pub limits: Limits,
 }
 
+/// The peer can report why it stopped with one of these fixed frames. The exit
+/// status is the one its process returns to `guest/file-channel.py`.
+pub mod failure {
+    const REASONS: [(u8, &[u8; 4], &str); 4] = [
+        (65, b"src\n", "unsupported_source"),
+        (66, b"max\n", "entry_limit"),
+        (67, b"dup\n", "destination_exists"),
+        (68, b"non\n", "source_not_found"),
+    ];
+
+    pub(crate) fn reason(frame: &[u8; 4]) -> &'static str {
+        REASONS
+            .iter()
+            .find(|(_, known, _)| *known == frame)
+            .map_or("transfer_peer_failed", |(_, _, reason)| reason)
+    }
+
+    pub fn exit_status(error: &(dyn std::error::Error + 'static)) -> u8 {
+        if error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return 68;
+        }
+        let error = error.to_string();
+        REASONS
+            .iter()
+            .find(|(_, _, reason)| *reason == error)
+            .map_or(1, |(status, _, _)| *status)
+    }
+}
+
 pub fn read_message<T: for<'de> Deserialize<'de>>(
     reader: &mut impl Read,
     limit: usize,
 ) -> io::Result<T> {
     let mut size = [0; 4];
     reader.read_exact(&mut size)?;
-    // Guest relays emit "failed!\n" when an endpoint exits with an error.
-    // Reject its prefix immediately so an invalid frame cannot prolong the read.
-    require(&size != b"fail", "transfer_peer_failed")?;
+    // Guest relays emit eight fixed bytes when an endpoint exits with an error.
+    if &size == b"fail" {
+        let mut reason = [0; 4];
+        reader.read_exact(&mut reason)?;
+        return Err(invalid(failure::reason(&reason)));
+    }
     let size = u32::from_be_bytes(size) as usize;
     require(size > 0 && size <= limit, "message_limit")?;
     let mut bytes = vec![0; size];

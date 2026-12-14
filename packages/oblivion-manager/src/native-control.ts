@@ -139,7 +139,7 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       const selected = mapping.length === 1 ? mapping[0]!.alias : "selection"
       const mapping_sha256 = new Bun.CryptoHasher("sha256").update(JSON.stringify([selected, mapping.map((entry) => [entry.input_index, entry.alias, entry.covered_by])])).digest("hex")
       const review: Extract<FileEvent, { event: "review" }> = { event: "review", identity: request.identity, direction: request.direction, name: request.name,
-        summary: { manifest_sha256: "f".repeat(64), mapping_sha256, entries: mapping.length + Number(mapping.length > 1), files: mapping.length, directories: 0, bytes: 24 } }
+        summary: { manifest_sha256: "f".repeat(64), mapping_sha256, entries: mapping.length + Number(mapping.length > 1), files: mapping.length, directories: 0, skipped_links: 0, bytes: 24 } }
       const completion = Promise.withResolvers<{ code: number; finished?: Extract<FileEvent, { event: "finished" }> }>()
       let approved = false
       let stopped = false

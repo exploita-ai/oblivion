@@ -108,6 +108,13 @@ oblivion files transfers --safe research --destination ./exports --json
 oblivion files status --safe research --operation OPERATION --destination ./exports --json
 ```
 
+A copy contains files and folders. Symbolic links inside a folder are left out,
+and the review states how many. Executable permission is not copied. Imports and
+exports never replace an existing item: choose another name with `--name`. A
+selection can have at most 16,384 files and folders. To keep links, permissions
+or a larger tree, pack the folder into one file first, for example with
+`tar czf project.tgz project`, and copy that file.
+
 Repeat `--source` or `--path` to select several items and give the collection a
 `--name`. Copies normally show a manifest for approval. Use `--yes` only when
 intentionally approving an unattended local copy. Copies can take an explicit

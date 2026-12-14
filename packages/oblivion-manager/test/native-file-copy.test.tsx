@@ -70,7 +70,7 @@ async function fixture() {
       const selected = entries.length === 1 ? "project" : "selection"
       const mapping_sha256 = new Bun.CryptoHasher("sha256").update(JSON.stringify([selected, entries.map((entry) => [entry.input_index, entry.alias, entry.covered_by])])).digest("hex")
       emit({ event: "mapping", identity: request().identity, selected, start: 0, total: entries.length, entries, mapping_sha256 })
-      emit({ event: "review", identity: request().identity, direction: request().direction, name: request().name, summary: { manifest_sha256: digest, mapping_sha256, entries: 6, files: 3, directories: entries.length === 1 ? 3 : 2, bytes: 12 } })
+      emit({ event: "review", identity: request().identity, direction: request().direction, name: request().name, summary: { manifest_sha256: digest, mapping_sha256, entries: 6, files: 3, directories: entries.length === 1 ? 3 : 2, skipped_links: 0, bytes: 12 } })
     },
     progress(bytes: number, phase: "copying" | "finalizing" = "copying") { emit({ event: "progress", identity: request().identity, phase, bytes, total_bytes: 12 }) },
     publish() { published = true },

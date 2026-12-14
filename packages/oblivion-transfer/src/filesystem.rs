@@ -113,6 +113,7 @@ impl Selection {
                         &mut entries,
                         &mut files,
                         &mut bytes,
+                        None,
                         check,
                     )?;
                     break;
@@ -235,6 +236,7 @@ impl Selection {
         let mut entries = Vec::new();
         let mut files = Vec::new();
         let mut bytes = 0;
+        let mut links = 0;
         if chosen.len() > 1 {
             entries.push(Entry::Directory {
                 path: plan.selected.clone(),
@@ -255,12 +257,13 @@ impl Selection {
                 &mut entries,
                 &mut files,
                 &mut bytes,
+                Some(&mut links),
                 check,
             )?;
         }
         Ok((
             Self {
-                manifest: Manifest::new(entries, limits)?,
+                manifest: Manifest::new(entries, limits)?.skipping(links)?,
                 files: Sources::Mapped { roots, files },
             },
             plan,
@@ -707,6 +710,8 @@ fn receive_transaction(
     transaction.sync()
 }
 
+/// `links` counts the symbolic links left out of a reviewed selection. Without
+/// it, as when checking a received copy, a link is refused.
 fn collect(
     parent: &Directory,
     name: &str,
@@ -718,6 +723,7 @@ fn collect(
     entries: &mut Vec<Entry>,
     files: &mut Vec<Source>,
     bytes: &mut u64,
+    mut links: Option<&mut usize>,
     check: &mut dyn FnMut() -> io::Result<()>,
 ) -> io::Result<()> {
     check()?;
@@ -735,6 +741,12 @@ fn collect(
         });
         let directory = Directory::from_file(file)?;
         for child in directory.names(limits.entries - entries.len())? {
+            if let Some(links) = links.as_deref_mut() {
+                if directory.is_link(&child)? {
+                    *links += 1;
+                    continue;
+                }
+            }
             collect(
                 &directory,
                 &child,
@@ -746,6 +758,7 @@ fn collect(
                 entries,
                 files,
                 bytes,
+                links.as_deref_mut(),
                 check,
             )?;
         }

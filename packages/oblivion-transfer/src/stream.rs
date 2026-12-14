@@ -548,6 +548,12 @@ pub fn receive_directory<T: Transport>(
     let selected = manifest.entries()[0].path().to_owned();
     require(!selected.contains('/'), "invalid_source_selection")?;
     require_selection(&manifest, &selected)?;
+    // Publication never replaces a file. Say so before the payload is sent, so
+    // a repeated import does not leave a second private copy in the Safe.
+    match target.source(name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(invalid("destination_exists")),
+    }
     // Reject an import that already exceeds its staging filesystem before the
     // sender starts writing to the virtio channel.
     if !guard.has_space(manifest.bytes())? {

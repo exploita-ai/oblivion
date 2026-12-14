@@ -19,7 +19,7 @@ const mappings=multi?[{input_index:0,alias:null,covered_by:4},{input_index:1,ali
 if(mode==="multi-bad-nfc")mappings[3].alias="e\\u0301.txt"
 if(mode==="multi-bad-owner"){mappings[4].alias=null;mappings[4].covered_by=0}
 const selected=multi?"selection":"città.txt";const mapping_sha256=new Bun.CryptoHasher("sha256").update(JSON.stringify([selected,mappings.map(m=>[m.input_index,m.alias,m.covered_by])])).digest("hex");const reviewed_mapping=mode==="multi-bad-digest"?"e".repeat(64):mapping_sha256
-const review={event:"review",identity,direction:mode.includes("export")?"export":"import",name:multi?"Collection":"città.txt",summary:{manifest_sha256:digest,mapping_sha256:reviewed_mapping,entries:mode==="export-wrong-count"?2:multi?5:1,files:multi?4:1,directories:0,bytes:total}}
+const review={event:"review",identity,direction:mode.includes("export")?"export":"import",name:multi?"Collection":"città.txt",summary:{manifest_sha256:digest,mapping_sha256:reviewed_mapping,entries:mode==="export-wrong-count"?2:multi?5:1,files:multi?4:1,directories:0,skipped_links:0,bytes:total}}
 async function emit(value){await Bun.stdout.write(JSON.stringify(value)+"\\n")}
 if(mode==="ignore")process.on("SIGTERM",()=>{})
 if(mode==="early"){await emit({event:"finished",identity,outcome:"interrupted",receipt:null});process.exit(0)}

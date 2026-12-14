@@ -1,3 +1,4 @@
+import { launcherError } from "./launcher-error"
 import { fileEvent, type FileEvent, type FileFinished, type FileMappingEntry, type FileReview, type NativeFileClient, type RunningFileCopy } from "./native-file-events"
 
 // The protocol cap includes its newline. Keep at most one partial line in RAM.
@@ -13,7 +14,8 @@ export function createNativeFileClient(launcher: string, schedule: Schedule = (m
   return {
     start(request, event) {
       if (closed) throw new Error("File copy client is closing.")
-      const child = Bun.spawn([launcher, ...request.args, "--events"], { stdin: "pipe", stdout: "pipe", stderr: "ignore" })
+      const child = Bun.spawn([launcher, ...request.args, "--events"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+      const explanation = launcherError(child.stderr).catch(() => undefined)
       let exited = false
       let settled = false
       void child.exited.then(() => { exited = true; if (settled) active.delete(handle) })
@@ -106,7 +108,7 @@ export function createNativeFileClient(launcher: string, schedule: Schedule = (m
       }
 
       const output = drain().catch(async () => { await stop(); throw new Error("File copy result is unavailable. Inspect its recorded outcome.") })
-      const done = Promise.all([output, child.exited]).then(([, code]) => ({ code, finished: completed })).finally(() => { settled = true; if (exited) active.delete(handle) })
+      const done = Promise.all([output, child.exited, explanation]).then(([, code, reason]) => ({ code, finished: completed, reason })).finally(() => { settled = true; if (exited) active.delete(handle) })
       // A component can disappear before it attaches its final-result handler.
       // Cleanup still owns and reaps the process without an unhandled rejection.
       void done.catch(() => {})

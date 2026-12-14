@@ -108,7 +108,8 @@ fn publication_preserves_even_an_existing_empty_destination_directory() {
     fs::write(source.0.join("project/note.txt"), b"new document").unwrap();
     let inbox = Tree::new();
     let workspace = Tree::new();
-    fs::create_dir(workspace.0.join("occupied")).unwrap();
+    // Created by the agent while the approved payload is in transit.
+    let occupied = workspace.0.join("occupied");
     let (sender, receiver) = UnixStream::pair().unwrap();
     let sender = std::thread::spawn(move || {
         let context = Context {
@@ -124,7 +125,12 @@ fn publication_preserves_even_an_existing_empty_destination_directory() {
         prepared.send(
             &mut channel(sender),
             &summary.manifest_sha256,
-            &mut |_, _| Ok(()),
+            &mut |_, bytes| {
+                if bytes > 0 && !occupied.exists() {
+                    fs::create_dir(&occupied)?;
+                }
+                Ok(())
+            },
         )
     });
     let mut receiver = channel(receiver);

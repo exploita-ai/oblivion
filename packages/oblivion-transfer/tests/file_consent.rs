@@ -23,6 +23,7 @@ fn fixture() -> (Flow, Admission, Plan, Summary) {
         entries: 1,
         files: 1,
         directories: 0,
+        skipped_links: 0,
         bytes: 8,
     };
     (flow, admission, plan, summary)

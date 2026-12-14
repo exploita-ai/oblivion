@@ -44,9 +44,43 @@ pub fn explain(error: &str) -> String {
     format!("{text} ({error})")
 }
 
+/// A copy that stopped before anything was published, in terms of the files the
+/// person chose. Any other failure needs the recorded outcome of the operation.
+pub fn file_copy(error: &str) -> Option<String> {
+    let text = match error {
+        "unsupported_source" => {
+            "This selection contains a hard link, a special file or a symbolic link chosen directly. These cannot be copied."
+        }
+        "entry_limit" => {
+            "This selection has more than 16,384 files and folders. Leave out folders such as node_modules."
+        }
+        "destination_exists" => {
+            return Some("Something with this name already exists at the destination. Nothing was replaced. Choose another name with --name. (destination_exists)".into());
+        }
+        "insufficient_destination_space" => {
+            return Some("There is not enough free space at the destination. Nothing was copied. (insufficient_destination_space)".into());
+        }
+        "source_not_found" => {
+            return Some("A selected file or folder does not exist. Nothing was copied.".into());
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "{text} Nothing was copied. You can also pack the folder into one file, for example with tar czf project.tgz project, and copy that. ({error})"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::explain;
+    use super::{explain, file_copy};
+
+    #[test]
+    fn only_copies_that_published_nothing_are_explained() {
+        assert!(file_copy("unsupported_source").unwrap().contains("Nothing was copied"));
+        assert!(file_copy("destination_exists").unwrap().contains("--name"));
+        assert!(file_copy("transfer_peer_failed").is_none());
+        assert!(file_copy("interrupted").is_none());
+    }
 
     #[test]
     fn known_codes_are_explained_and_other_errors_are_unchanged() {

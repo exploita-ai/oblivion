@@ -56,12 +56,12 @@ fn ready() -> (Tree, Tree) {
     let source = source();
     let inbox = Tree::new();
     let target = Tree::new();
-    fs::create_dir(target.0.join("project")).unwrap();
-    fs::write(target.0.join("project/keep.txt"), b"existing output").unwrap();
     let context = context(Direction::Import);
     stream::operations::begin(&inbox.0, &target.0, &context).unwrap();
     let (sender, receiver) = UnixStream::pair().unwrap();
     let sender_context = context.clone();
+    // The agent creates the same name while the approved payload is in transit.
+    let project = target.0.join("project");
     let sender = std::thread::spawn(move || {
         let prepared = stream::PreparedUpload::prepare(
             &[source.0.join("project")],
@@ -72,7 +72,13 @@ fn ready() -> (Tree, Tree) {
         prepared.send(
             &mut channel(sender),
             &summary.manifest_sha256,
-            &mut |_, _| Ok(()),
+            &mut |_, bytes| {
+                if bytes > 0 && !project.exists() {
+                    fs::create_dir(&project)?;
+                    fs::write(project.join("keep.txt"), b"existing output")?;
+                }
+                Ok(())
+            },
         )
     });
     let mut receiver = channel(receiver);
@@ -83,6 +89,70 @@ fn ready() -> (Tree, Tree) {
     assert_eq!(outcome.state, State::Ready);
     assert!(outcome.can_recover && outcome.can_discard);
     (inbox, target)
+}
+fn import(source: &Tree, inbox: &Tree, target: &Tree) -> (String, usize) {
+    let context = context(Direction::Import);
+    stream::operations::begin(&inbox.0, &target.0, &context).unwrap();
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    std::thread::scope(|scope| {
+        let guest = scope.spawn(|| {
+            let mut channel = channel(receiver);
+            let result = stream::receive_directory(&mut channel, &inbox.0, &target.0, &context);
+            if let Err(error) = &result {
+                assert_eq!(oblivion_transfer::endpoint::failure::exit_status(error), 67);
+                channel.write_all(b"faildup\n").unwrap();
+            }
+        });
+        let prepared = stream::PreparedUpload::prepare(
+            &[source.0.join("project")],
+            context.clone(),
+            &mut || Ok(()),
+        )
+        .unwrap();
+        let summary = prepared.summary().unwrap();
+        let result = prepared.send(
+            &mut channel(sender),
+            &summary.manifest_sha256,
+            &mut |_, _| Ok(()),
+        );
+        guest.join().unwrap();
+        (
+            result.map_or_else(|error| error.to_string(), |_| "copied".into()),
+            summary.skipped_links,
+        )
+    })
+}
+#[test]
+fn links_are_left_out_and_an_existing_name_is_refused_before_the_payload() {
+    let source = source();
+    let target = Tree::new();
+    std::os::unix::fs::symlink("note.txt", source.0.join("project/link")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", source.0.join("project/outside")).unwrap();
+    assert_eq!(import(&source, &Tree::new(), &target), ("copied".into(), 2));
+    assert_eq!(
+        fs::read(target.0.join("project/note.txt")).unwrap(),
+        b"original"
+    );
+    assert!(fs::symlink_metadata(target.0.join("project/link")).is_err());
+    assert!(fs::symlink_metadata(target.0.join("project/outside")).is_err());
+    let inbox = Tree::new();
+    assert_eq!(
+        import(&source, &inbox, &target),
+        ("destination_exists".into(), 2)
+    );
+    assert!(!inbox.0.join(ID).join("files").exists());
+    // A link chosen directly is not a folder that happens to contain one.
+    assert_eq!(
+        stream::PreparedUpload::prepare(
+            &[source.0.join("project/link")],
+            context(Direction::Import),
+            &mut || Ok(()),
+        )
+        .err()
+        .unwrap()
+        .to_string(),
+        "unsupported_source"
+    );
 }
 #[test]
 fn import_ack_loss_after_publication_reconciles_without_recopy_or_deleting_edits() {
@@ -215,6 +285,9 @@ fn unknown_and_incomplete_never_claim_success_or_authorize_deleting_outputs() {
         status(&inbox, &target, Direction::Import).state,
         State::Unknown
     );
+    // An existing name is refused at the start, so this one appears later.
+    let unrelated = target.0.join("project");
+    fs::remove_file(&unrelated).unwrap();
     let context = context(Direction::Import);
     stream::operations::begin(&inbox.0, &target.0, &context).unwrap();
     let source = source();
@@ -236,6 +309,7 @@ fn unknown_and_incomplete_never_claim_success_or_authorize_deleting_outputs() {
         selection.manifest().write(&mut channel).unwrap();
         let mut accepted = [0; 8];
         channel.read_exact(&mut accepted).unwrap();
+        fs::write(&unrelated, b"preexisting unrelated file").unwrap();
         channel.write_all(b"part").unwrap();
         drop(channel);
     });

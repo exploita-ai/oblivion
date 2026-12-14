@@ -418,6 +418,10 @@ fn copy(
         } else {
             Outcome::Interrupted
         };
+        // Events stay path-free. The manager reads the reason from stderr.
+        if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
+            eprintln!("Oblivion: {reason}");
+        }
         let receipt = match result {
             Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => Some(receipt),
             _ => None,
@@ -444,10 +448,21 @@ fn copy(
         "Inspect the receiver's recorded status before retrying."
     };
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). {recovery}", context.id))?;
-    match result.map_err(|error| format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id))? {
+    match result.map_err(|error| explained(error.as_ref()).unwrap_or_else(|| {
+        format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
+    }))? {
         Copied::Complete(receipt) => { println!("{}", serde_json::to_string(&receipt)?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
     }
+}
+
+/// The reason for a copy that published nothing.
+fn explained(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    let missing = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let reason = if missing { "source_not_found".into() } else { error.to_string() };
+    oblivion_cli::explain::file_copy(&reason)
 }
 
 fn file_channel(

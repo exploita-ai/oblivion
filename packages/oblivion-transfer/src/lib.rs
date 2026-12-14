@@ -79,9 +79,28 @@ impl Entry {
     }
 }
 
+/// One element of the header. `Skipped` is the last one and only when a copied
+/// folder contains symbolic links: they are counted for the review, not copied.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Header {
+    Directory {
+        path: String,
+    },
+    File {
+        path: String,
+        size: u64,
+        sha256: String,
+    },
+    Skipped {
+        links: usize,
+    },
+}
+
 /// Validated once at the offer boundary, before allocating destination files.
 pub struct Manifest {
     entries: Vec<Entry>,
+    skipped_links: usize,
     bytes: u64,
     encoded: Vec<u8>,
 }
@@ -123,9 +142,17 @@ impl Manifest {
         require(encoded.len() <= HEADER_LIMIT, "header_limit")?;
         Ok(Self {
             entries,
+            skipped_links: 0,
             bytes,
             encoded,
         })
+    }
+
+    /// Report links left out of the selection. The digest covers what is copied.
+    pub(crate) fn skipping(mut self, links: usize) -> io::Result<Self> {
+        require(links <= MAX_ENTRIES, "entry_limit")?;
+        self.skipped_links = links;
+        Ok(self)
     }
 
     pub fn read(reader: &mut impl Read, limits: Limits) -> io::Result<Self> {
@@ -138,16 +165,46 @@ impl Manifest {
         require(length > 0 && length <= HEADER_LIMIT, "header_limit")?;
         let mut bytes = vec![0; length];
         reader.read_exact(&mut bytes)?;
-        Self::new(
-            serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_manifest"))?,
-            limits,
-        )
+        let mut header: Vec<Header> =
+            serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_manifest"))?;
+        let links = match header.last() {
+            Some(&Header::Skipped { links }) => {
+                require(links > 0, "invalid_manifest")?;
+                header.pop();
+                links
+            }
+            _ => 0,
+        };
+        let entries = header
+            .into_iter()
+            .map(|element| match element {
+                Header::Directory { path } => Ok(Entry::Directory { path }),
+                Header::File { path, size, sha256 } => Ok(Entry::File { path, size, sha256 }),
+                Header::Skipped { .. } => Err(invalid("invalid_manifest")),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Self::new(entries, limits)?.skipping(links)
     }
 
     pub fn write(&self, writer: &mut impl Write) -> io::Result<()> {
+        let mut header = std::borrow::Cow::Borrowed(self.encoded.as_slice());
+        if self.skipped_links > 0 {
+            let header = header.to_mut();
+            header.pop();
+            write!(
+                header,
+                r#",{{"kind":"skipped","links":{}}}]"#,
+                self.skipped_links
+            )?;
+        }
+        require(header.len() <= HEADER_LIMIT, "header_limit")?;
         writer.write_all(MAGIC)?;
-        writer.write_all(&(self.encoded.len() as u32).to_be_bytes())?;
-        writer.write_all(&self.encoded)
+        writer.write_all(&(header.len() as u32).to_be_bytes())?;
+        writer.write_all(&header)
+    }
+
+    pub fn skipped_links(&self) -> usize {
+        self.skipped_links
     }
 
     pub fn entries(&self) -> &[Entry] {

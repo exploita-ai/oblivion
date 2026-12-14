@@ -61,6 +61,9 @@ pub fn send<T: Transport, S: Source>(
     let mut accepted = [0; 8];
     channel.read_exact(&mut accepted)?;
     require(&accepted != DESTINATION_FULL, "insufficient_destination_space")?;
+    if let [b'f', b'a', b'i', b'l', frame @ ..] = &accepted {
+        return Err(crate::invalid(crate::endpoint::failure::reason(frame)));
+    }
     require(&accepted == b"receive\n", "offer_rejected")?;
     let total = source.manifest().bytes();
     source.write_payload(&mut Payload {

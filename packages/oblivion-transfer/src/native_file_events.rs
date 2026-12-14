@@ -30,6 +30,8 @@ pub struct Summary {
     pub entries: usize,
     pub files: usize,
     pub directories: usize,
+    /// Symbolic links inside the selection, which are not copied.
+    pub skipped_links: usize,
     pub bytes: u64,
 }
 
@@ -63,6 +65,7 @@ impl Summary {
             entries: manifest.entries().len(),
             files,
             directories,
+            skipped_links: manifest.skipped_links(),
             bytes: manifest.bytes(),
         };
         summary.validate()?;
@@ -84,6 +87,7 @@ impl Summary {
                 && (1..=crate::MAX_ENTRIES).contains(&self.entries)
                 && (1..=self.entries).contains(&selected)
                 && self.entries - selected <= 1
+                && self.skipped_links <= crate::MAX_ENTRIES
                 && self.bytes <= crate::MAX_DOCUMENT_BYTES,
             "invalid_file_review",
         )

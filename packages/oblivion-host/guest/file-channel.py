@@ -14,6 +14,11 @@ import sys
 import time
 
 
+# Fixed frames for the failures a person can correct. The statuses come from
+# endpoint.rs; every other failure stays a plain "failed!".
+FAILURES = {65: b"failsrc\n", 66: b"failmax\n", 67: b"faildup\n", 68: b"failnon\n"}
+
+
 def command(fd):
     deadline = time.monotonic() + 30
 
@@ -68,6 +73,7 @@ def main():
             raise ValueError("invalid_file_port")
     with open(path, "r+b", buffering=0) as stream:
         fd = stream.fileno()
+        failure = b"failed!\n"
         try:
             # Opening the guest port precedes this acknowledgement. QEMU must
             # not discard the initial request while systemd starts the worker.
@@ -85,12 +91,13 @@ def main():
                                     check=False)
             if result.returncode == 0:
                 return
+            failure = FAILURES.get(result.returncode, failure)
         except (ValueError, EOFError, OSError):
             pass
         # Both import acceptance and export manifest framing reject these fixed
         # bytes promptly, even though QEMU keeps the host socket connected.
         try:
-            stream.write(b"failed!\n")
+            stream.write(failure)
         except OSError:
             pass
 

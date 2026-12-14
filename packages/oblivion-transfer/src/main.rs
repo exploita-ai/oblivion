@@ -8,9 +8,9 @@ use std::time::Duration;
 mod runtime;
 
 fn main() {
-    if execute().is_err() {
+    if let Err(error) = execute() {
         eprintln!("transfer_failed");
-        std::process::exit(1);
+        std::process::exit(endpoint::failure::exit_status(error.as_ref()).into());
     }
 }
 

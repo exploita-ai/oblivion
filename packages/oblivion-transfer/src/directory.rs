@@ -100,7 +100,8 @@ impl Directory {
         self.0.sync_all()
     }
 
-    pub fn source(&self, name: &str) -> io::Result<File> {
+    /// The type of one child, without following it.
+    fn kind(&self, name: &str) -> io::Result<libc::mode_t> {
         let component = component(name)?;
         let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
         if unsafe {
@@ -114,12 +115,16 @@ impl Directory {
         {
             return Err(io::Error::last_os_error());
         }
-        let metadata = unsafe { metadata.assume_init() };
+        Ok(unsafe { metadata.assume_init() }.st_mode & libc::S_IFMT)
+    }
+
+    pub fn is_link(&self, name: &str) -> io::Result<bool> {
+        Ok(self.kind(name)? == libc::S_IFLNK)
+    }
+
+    pub fn source(&self, name: &str) -> io::Result<File> {
         require(
-            matches!(
-                metadata.st_mode & libc::S_IFMT,
-                libc::S_IFREG | libc::S_IFDIR
-            ),
+            matches!(self.kind(name)?, libc::S_IFREG | libc::S_IFDIR),
             "unsupported_source",
         )?;
         // NONBLOCK avoids hanging on a FIFO before fstat rejects special files.
