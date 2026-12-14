@@ -634,7 +634,7 @@ struct Process {
 }
 
 impl Process {
-    fn start(role: Role, mut bytes: Zeroizing<Vec<u8>>) -> io::Result<Self> {
+    fn start(role: Role, bytes: Zeroizing<Vec<u8>>) -> io::Result<Self> {
         let (program, uid, ip, port) = match role {
             Role::Egress => ("/usr/bin/oblivion-egress", 1201, [127, 0, 0, 1], 9051u16),
             Role::Tools => ("/usr/bin/oblivion-tools", 1301, [10, 88, 0, 1], 8112u16),
@@ -703,12 +703,21 @@ impl Process {
                 Ok(())
             });
         }
-        let mut grant = Self {
-            child: command.spawn()?,
-            control: Some(control),
-        };
         drop(inherited);
         drop(listener);
+        Self::activate(command, control, bytes)
+    }
+
+    fn activate(mut command: Command, control: UnixStream, mut bytes: Zeroizing<Vec<u8>>) -> io::Result<Self> {
+        let child = command.spawn()?;
+        // The command still owns a copy of the child's end. Without this, a
+        // probe refused at once by a proxy would hold the supervisor for the
+        // whole read timeout, long enough for its owner to declare it lost.
+        drop(command);
+        let mut grant = Self {
+            child,
+            control: Some(control),
+        };
         bytes.push(b'\n');
         let channel = grant
             .control
@@ -890,5 +899,31 @@ impl Channel {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_that_refuses_its_configuration_is_reported_at_once() {
+        let (control, inherited) = UnixStream::pair().unwrap();
+        control.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let channel = duplicate(inherited.as_raw_fd()).unwrap();
+        drop(inherited);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "read -r line <&3; exit 1"]);
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(channel.as_raw_fd(), 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let started = Instant::now();
+        assert!(Process::activate(command, control, Zeroizing::new(b"{}".to_vec())).is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
