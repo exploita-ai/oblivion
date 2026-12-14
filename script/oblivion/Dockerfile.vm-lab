@@ -503,12 +503,16 @@ ARG OBLIVION_AGENTS="codex claude opencode2"
 COPY packages/oblivion-history/prepare.py /usr/lib/oblivion/history/prepare.py
 COPY packages/oblivion-history/oblivion_history/ /usr/lib/oblivion/history/oblivion_history/
 RUN chmod -R u=rwX,go=rX /usr/lib/oblivion/history
+# COPY --chmod also applies a file's mode to the parent folders it creates, and a
+# 0644 folder cannot be entered by the Safe's user. Create them explicitly.
+RUN install -d -m 0755 /usr/lib/oblivion/tools /etc/codex
 COPY --chmod=0644 packages/oblivion-tools/dist/server.mjs /usr/lib/oblivion/tools/server.mjs
 COPY --chmod=0644 packages/oblivion-host/guest/native-tools/codex.toml /etc/codex/config.toml
 COPY script/oblivion/install-agents.py script/oblivion/install-agents.json /build/agents/
 COPY script/oblivion/agent-notices/ /build/agents/agent-notices/
 RUN python3 /build/agents/install-agents.py image "$TARGETARCH" / $OBLIVION_AGENTS --verify \
-    && rm -rf /build/agents
+    && rm -rf /build/agents \
+    && setpriv --reuid=1000 --regid=1000 --clear-groups cat /etc/codex/config.toml /usr/lib/oblivion/tools/server.mjs > /dev/null
 COPY packages/oblivion-host/guest/hostname packages/oblivion-host/guest/hosts /etc/
 
 # Direct-controller Debian packaging deliberately excludes Live OS configuration.
