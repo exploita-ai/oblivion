@@ -136,8 +136,9 @@ pub fn status_at<C: Controller>(
     serde_json::from_str(&output).map_err(|_| "invalid_controller_state".into())
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    Status,
     StatusJson,
     Safes,
     Close { name: String },
@@ -148,17 +149,59 @@ impl Command {
     /// command families have their own parser in this crate.
     pub fn parse(args: &[String]) -> Result<Option<Self>> {
         match args.first().map(String::as_str) {
+            Some("status") if args.len() == 1 => Ok(Some(Self::Status)),
             Some("status") if args.len() == 2 && args[1] == "--json" => Ok(Some(Self::StatusJson)),
             Some("safes") if args.len() == 1 => Ok(Some(Self::Safes)),
             Some("close") if args.len() == 2 => Ok(Some(Self::Close {
                 name: args[1].clone(),
             })),
             Some("status" | "safes" | "close") => {
-                Err("Use oblivion status --json, safes, or close NAME".into())
+                Err("Use oblivion status, status --json, safes, or close NAME".into())
             }
             _ => Ok(None),
         }
     }
+}
+
+fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
+    if !state.app_open {
+        writeln!(
+            output,
+            "{}",
+            if state.backing_recovery_required {
+                "The encrypted archive needs a repair. Run oblivion repair-backing."
+            } else if state.general_present {
+                "Oblivion is locked. Run oblivion unlock."
+            } else {
+                "No encrypted archive yet. Run oblivion to create it."
+            }
+        )?;
+        return Ok(());
+    }
+    let names = state
+        .open_sessions
+        .iter()
+        .filter_map(|opened| opened.id.as_ref())
+        .map(|id| state.session_titles.get(id).unwrap_or(id).as_str())
+        .collect::<Vec<_>>();
+    writeln!(
+        output,
+        "{}",
+        match state.app_mode {
+            AppMode::RamOnly => "Oblivion is open in memory only. Nothing is saved.",
+            AppMode::ReadOnly => "Oblivion is open to read only. Changes are not saved.",
+            _ => "Oblivion is open.",
+        }
+    )?;
+    if names.is_empty() {
+        writeln!(output, "No Safe is open.")?;
+    } else {
+        writeln!(output, "Open Safes: {}", names.join(", "))?;
+    }
+    if state.recovery_required {
+        writeln!(output, "A Safe did not close correctly. Run oblivion lock.")?;
+    }
+    Ok(())
 }
 
 pub fn execute<C: Controller>(
@@ -180,6 +223,7 @@ pub fn execute<C: Controller>(
                 })?
             )?;
         }
+        Command::Status => describe(&status(controller)?, output)?,
         Command::Safes => {
             let state = status(controller)?;
             if !state.app_open {

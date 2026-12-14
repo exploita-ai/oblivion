@@ -179,7 +179,8 @@ const OVERVIEW: &str = "Oblivion — encrypted Safes for coding agents, online t
   oblivion unlock --read-only      Read the encrypted archive without saving
   oblivion ephemeral               Enter RAM-only mode
   oblivion safes                   List Safes
-  oblivion status --json           Read controller state
+  oblivion status                  Say whether Oblivion is open
+  oblivion status --json           Read the complete state
   oblivion run [OPTIONS] AGENT [AGENT_ARGUMENTS...]
   oblivion shell --safe SAFE        Open the Safe's tmux workspace
   oblivion shell --safe SAFE --policy offline

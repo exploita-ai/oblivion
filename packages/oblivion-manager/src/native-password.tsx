@@ -46,20 +46,20 @@ export function NativePassword(props: {
   let stopped = false
 
   function barrier(affected?: z.infer<typeof members>) {
-    if (!props.opening) return "Unlock Oblivion before changing a family password."
-    if (!props.writable) return "Writable encrypted storage is required. These records are read-only."
+    if (!props.opening) return "Unlock Oblivion before changing a password."
+    if (!props.writable) return "The archive is open to read only, so passwords cannot be changed."
     if (props.blocked) return props.blocked
-    if (affected?.some((member) => props.openIds.includes(member.safe_id))) return "Close every listed family member before continuing. Other families can stay open."
+    if (affected?.some((member) => props.openIds.includes(member.safe_id))) return "Close every Safe listed here before continuing. Other Safes can stay open."
     return undefined
   }
 
-  const changeBlocked = () => barrier(plan()?.members) ?? (!props.safe?.persistent ? "Choose a persistent Safe. RAM-only Safes have no saved family password."
-    : !props.safe.closed ? "Close the selected Safe and every other member of its family first."
-    : pendingFamily() ? "This family has a pending password update. Open Recovery to complete or roll it back."
-    : !fresh() || !plan() ? "Refresh the family review before continuing."
+  const changeBlocked = () => barrier(plan()?.members) ?? (!props.safe?.persistent ? "Choose a persistent Safe. RAM-only Safes have no saved password."
+    : !props.safe.closed ? "Close this Safe, and the ones that share its password, first."
+    : pendingFamily() ? "A password change for this Safe did not finish. Open Recovery to complete or undo it."
+    : !fresh() || !plan() ? "Refresh this page before continuing."
     : undefined)
-  const recoveryBlocked = () => barrier(current()?.members) ?? (!fresh() ? "Refresh password status before continuing."
-    : current()?.outcome !== "pending" ? "This finished transaction is read-only."
+  const recoveryBlocked = () => barrier(current()?.members) ?? (!fresh() ? "Refresh this page before continuing."
+    : current()?.outcome !== "pending" ? "This change is finished."
     : undefined)
 
   async function read(includePlan: boolean) {
@@ -92,7 +92,7 @@ export function NativePassword(props: {
         setStatus(undefined)
         setConfirmation(undefined)
         if (page() === "confirm") setPage("family")
-        setError("Password information is unavailable or changed. Close family members and refresh; Recovery can read transaction status separately.")
+        setError("Password information is unavailable or changed. Close these Safes and refresh, or open Recovery.")
       }
       return undefined
     } finally { pending = false; if (!stopped) setLoading(false) }
@@ -108,14 +108,14 @@ export function NativePassword(props: {
     if (kind === "change") {
       if (changeBlocked() || !value.plan) return
       if (value.plan.sha256 !== previous) {
-        setNotice("The family review changed. Review the current members before continuing.")
+        setNotice("The list of Safes changed. Review it before continuing.")
         return
       }
       setConfirmation({ kind, plan: value.plan })
     } else {
       if (recoveryBlocked() || !current()) return
       if (JSON.stringify(current()) !== previous) {
-        setNotice("The recorded transaction changed. Review its current state before continuing.")
+        setNotice("This change moved on in the meantime. Review it before continuing.")
         return
       }
       setConfirmation({ kind, entry: current()! })
@@ -126,14 +126,14 @@ export function NativePassword(props: {
   async function execute() {
     const reviewed = confirmation()
     if (!reviewed || working() || loading()) return
-    if (reviewed.kind === "change" ? changeBlocked() : recoveryBlocked()) { setNotice("The reviewed operation is no longer available. Refresh before continuing."); return }
+    if (reviewed.kind === "change" ? changeBlocked() : recoveryBlocked()) { setNotice("This is no longer possible. Refresh before continuing."); return }
     setLoading(true)
     const value = await refresh(reviewed.kind === "change")
     if (!value || stopped) return
     if (reviewed.kind === "change" ? changeBlocked() || value.plan?.sha256 !== reviewed.plan.sha256 : recoveryBlocked() || JSON.stringify(current()) !== JSON.stringify(reviewed.entry)) {
       setConfirmation(undefined)
       setPage(reviewed.kind === "change" ? "family" : "members")
-      setNotice("The reviewed operation changed. Review the current members and status before continuing.")
+      setNotice("The list of Safes changed. Review it before continuing.")
       return
     }
     const expected = generation()
@@ -145,10 +145,10 @@ export function NativePassword(props: {
     try {
       const code = await props.run(reviewed.kind === "change" ? ["safe", "password", props.safe!.id, "--confirmed-plan", reviewed.plan.sha256]
         : ["safe", "password", "recover", reviewed.entry.transaction, reviewed.kind === "complete" ? "--complete" : "--rollback"])
-      if (!stopped && expected === generation()) setNotice(code === 0 ? "The command returned. Review the recorded outcome below."
-        : "The command was interrupted or not completed. Check its recorded outcome before another attempt.")
+      if (!stopped && expected === generation()) setNotice(code === 0 ? "Done. The result is listed here."
+        : "The change was interrupted or not completed. Check its result here before trying again.")
     } catch {
-      if (!stopped && expected === generation()) setNotice("The command result was lost. Check recorded status; no operation will be retried automatically.")
+      if (!stopped && expected === generation()) setNotice("The result was lost. Check it here: nothing is repeated automatically.")
     } finally {
       if (!stopped) { setWorking(false); await refresh(false) }
     }
@@ -172,18 +172,18 @@ export function NativePassword(props: {
     props.back()
   }
 
-  const label = (outcome: z.infer<typeof entrySchema>["outcome"]) => outcome === "pending" ? "Pending · recovery required" : outcome === "complete" ? "Complete · read-only" : "Rolled back · read-only"
+  const label = (outcome: z.infer<typeof entrySchema>["outcome"]) => outcome === "pending" ? "Not finished" : outcome === "complete" ? "Completed" : "Undone"
   const confirmationCount = () => { const value = confirmation(); return value?.kind === "change" ? value.plan.members.length : value?.entry.members.length ?? 0 }
   const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? []
   const items = () => page() === "recovery" ? (status()?.transactions ?? []).map((entry) => ({
-    name: `Password update ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `Transaction ${entry.transaction}\n${entry.members.length} affected local Safe(s). ${entry.outcome === "pending" ? "Inspect all members before completing or rolling back." : "This recorded outcome cannot be changed."}`, action: "Review members",
+    name: `Password change ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `For ${entry.members.map((member) => member.title).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
     run: () => { setTransaction(entry.transaction); setPage("members"); setSelected(0); setArea("list") },
   })) : shownMembers().map((member) => ({
     name: member.title, badge: props.openIds.includes(member.safe_id) ? "Open · must close" : "Closed",
-    description: `Safe ${member.safe_id}\n${props.openIds.includes(member.safe_id) ? "Close this member before changing or recovering the family's password." : "This local Safe is included in the whole-family password update."}`, run: () => {},
+    description: `Safe ${member.safe_id}\n${props.openIds.includes(member.safe_id) ? "Close this Safe before changing its password." : "Uses this password."}`, run: () => {},
   }))
   const toolbar = () => page() === "members" ? [
-    ...(current()?.outcome === "pending" ? [{ title: "Complete", key: "C", disabled: !!recoveryBlocked(), run: () => { void prepare("complete") } }, { title: "Roll back", key: "B", disabled: !!recoveryBlocked(), run: () => { void prepare("rollback") } }] : []),
+    ...(current()?.outcome === "pending" ? [{ title: "Complete", key: "C", disabled: !!recoveryBlocked(), run: () => { void prepare("complete") } }, { title: "Undo", key: "B", disabled: !!recoveryBlocked(), run: () => { void prepare("rollback") } }] : []),
     { title: "Refresh", key: "R", run: () => { void refresh(false) } }, { title: "Back", key: "Esc", run: back },
   ] : page() === "recovery" ? [{ title: "Refresh", key: "R", run: () => { void refresh(false) } }, { title: "Back", key: "Esc", run: back }] : [
     { title: "Change password", key: "C", disabled: !!changeBlocked(), run: () => { void prepare("change") } }, { title: "Recovery", key: "T", run: recovery },
@@ -194,7 +194,7 @@ export function NativePassword(props: {
     const expected = generation()
     setPlan(undefined); setStatus(undefined); setConfirmation(undefined); setTransaction(undefined)
     setPage("family"); setSelected(0); setNotice("")
-    if (!expected) { setLoading(false); setError("Unlock Oblivion before reviewing family passwords."); return }
+    if (!expected) { setLoading(false); setError("Unlock Oblivion before changing passwords."); return }
     setError(""); setLoading(true)
     untrack(() => { void refresh(true) })
   })
@@ -215,16 +215,16 @@ export function NativePassword(props: {
   })
 
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
-    <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password update · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
-      description={page() === "recovery" ? "Inspect a recorded update. Finished transactions are read-only; pending updates require an explicit decision."
-        : page() === "members" ? `Transaction ${transaction()}\n${shownMembers().length} affected local Safe(s). Every listed member must stay closed.`
+    <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password change · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
+      description={page() === "recovery" ? "Password changes made in this archive. One that did not finish must be completed or undone."
+        : page() === "members" ? `Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
         : `${props.safe?.name ?? "Choose a persistent Safe"} · The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`}
       items={items()} selected={selected()} change={setSelected} focused={area() === "list"} disabled={working() || loading()}
       choose={(index) => items()[index]?.run()} toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}
-      actions={page() === "recovery"} empty={page() === "recovery" ? "No password change transactions recorded." : "No verified family review is available."} />}>
-      <FormView form={{ title: confirmation()?.kind === "change" ? "Change this password?" : confirmation()?.kind === "complete" ? "Complete password update?" : "Roll back password update?",
-        description: `${confirmationCount()} reviewed local Safe(s) · all must remain closed.\n${confirmation()?.kind === "change" ? "The terminal will ask you to type CHANGE, then the current password and the new one. Old backups still open with the old password." : confirmation()?.kind === "complete" ? "Continue the recorded update to its new password wrapper. Confirm COMPLETE privately in the terminal." : "Restore the recorded previous password wrapper for the whole family. Confirm ROLLBACK privately in the terminal."}\nNo password is collected by this screen.`,
-        fields: [], submit: "Continue privately", run: async () => {} }} cancel={back} submit={() => { void execute() }} />
+      actions={page() === "recovery"} empty={page() === "recovery" ? "No password changes yet." : "No Safe to show."} />}>
+      <FormView form={{ title: confirmation()?.kind === "change" ? "Change this password?" : confirmation()?.kind === "complete" ? "Complete the password change?" : "Undo the password change?",
+        description: `Safes with this password: ${confirmationCount()}. Keep them closed.\n${confirmation()?.kind === "change" ? "The terminal will ask you to type CHANGE, then the current password and the new one. Old backups still open with the old password." : confirmation()?.kind === "complete" ? "The new password will work for all of them. The terminal will ask you to type COMPLETE." : "The previous password will work again for all of them. The terminal will ask you to type ROLLBACK."}`,
+        fields: [], submit: "Continue in the terminal", run: async () => {} }} cancel={back} submit={() => { void execute() }} />
     </Show>
     <Show when={error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}><text flexShrink={0} fg={error() ? theme.feedback.warning : theme.text.muted}>{error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}</text></Show>
     <Show when={loading() || working()}><BusyModal text={working() ? "Changing the password" : "Reading password information"} /></Show>

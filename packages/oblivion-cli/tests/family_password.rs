@@ -213,7 +213,7 @@ fn change_sends_only_a_zeroizing_private_body_bound_to_the_reviewed_plan() {
     assert_eq!(runtime.confirmations, ["CHANGE"]);
     assert_eq!(
         runtime.prompts,
-        ["Current family password", "New family password"]
+        ["Current Safe password", "New Safe password"]
     );
     let sent = &runtime.sent[3];
     assert_eq!(sent.operation, Operation::FamilyPasswordChange);

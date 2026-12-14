@@ -36,6 +36,14 @@ function runsWithoutTerminal(args: string[]) {
       && (args[4] === "--policy" || args[4] === "--tor"))
 }
 
+// Leaving the manager's screen returns to the terminal as it was, sometimes in
+// the middle of older lines. Clear what is below, or a question is written over
+// them.
+const terminal = {
+  suspend: async () => { await renderer.suspend(); process.stdout.write("\x1b[0m\x1b[J") },
+  resume: () => renderer.resume(),
+}
+
 async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => void, explain?: (reason: string) => void) {
   if (runsWithoutTerminal(args)) {
     const child = Bun.spawn([nativeLauncher(), ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
@@ -45,11 +53,13 @@ async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => 
     return code
   }
   if (args[0] === "run" && reportAgentEvent && process.platform !== "win32") {
-    return launchNativeAgent(nativeLauncher(), args, renderer, reportAgentEvent, explain)
+    return launchNativeAgent(nativeLauncher(), args, terminal, reportAgentEvent, explain)
   }
-  await renderer.suspend()
+  await terminal.suspend()
   try {
     const child = Bun.spawn([nativeLauncher(), ...args], {
+      // Explanations and questions then reach the terminal in their order.
+      env: { ...process.env, OBLIVION_TERMINAL_MESSAGES: "1" },
       stdin: "inherit", stdout: "inherit", stderr: "pipe",
     })
     const reason = await launcherError(child.stderr, (chunk) => { process.stderr.write(chunk) }).catch(() => undefined)
@@ -57,7 +67,7 @@ async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => 
     if (code !== 0 && reason) explain?.(reason)
     return code
   } finally {
-    await renderer.resume()
+    await terminal.resume()
   }
 }
 

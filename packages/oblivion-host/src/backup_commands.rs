@@ -23,7 +23,7 @@ pub fn run(command: Command) -> control::Result<i32> {
         &mut super::UnixRuntime::new(),
         command,
         &mut output,
-        &mut io::stderr(),
+        &mut super::messages(),
     )
 }
 

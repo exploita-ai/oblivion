@@ -226,7 +226,7 @@ fn all_control_families_dispatch_to_their_existing_typed_grammar() {
         Command::Files(Files::Inspect(_))
     ));
     for values in [
-        vec!["status"],
+        vec!["status", "extra"],
         vec!["safe"],
         vec!["safe", "task"],
         vec!["safe", "password", "preview", "GB"],

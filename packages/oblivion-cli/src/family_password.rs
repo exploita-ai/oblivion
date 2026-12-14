@@ -86,7 +86,7 @@ pub fn execute<R: Runtime>(
     let state = controller::status(runtime)?;
     if !state.app_open || state.app_mode != AppMode::Persistent {
         return Err(
-            "Run oblivion unlock before changing a Safe family's password".into(),
+            "Run oblivion unlock before changing a password".into(),
         );
     }
     match command.action {
@@ -124,7 +124,7 @@ pub fn execute<R: Runtime>(
             let complete = direction == family_rotation::Direction::Complete;
             writeln!(
                 diagnostics,
-                "{} the recorded password-wrapper update for this entire local family.",
+                "{} the password change for every Safe listed here.",
                 if complete { "Complete" } else { "Roll back" }
             )?;
             if !runtime.confirm(if complete { "COMPLETE" } else { "ROLLBACK" })? {
@@ -154,7 +154,7 @@ pub fn execute<R: Runtime>(
             }
             if !state.sessions.contains(&id) {
                 return Err(
-                    "Only persistent Safe families have a changeable human password".into(),
+                    "A RAM-only Safe has no saved password to change".into(),
                 );
             }
             let response = runtime.request(Call {
@@ -182,27 +182,23 @@ pub fn execute<R: Runtime>(
                 _ => unreachable!(),
             };
             if confirmed.is_some_and(|sha| sha != plan.sha256) {
-                return Err("The password change plan changed. Review the current family before continuing.".into());
+                return Err("The list of Safes changed. Review it before continuing.".into());
             }
             show(&plan.members, diagnostics)?;
             writeln!(
                 diagnostics,
-                "Every local Safe in this family must be closed. Existing external backups keep their previous password."
-            )?;
-            writeln!(
-                diagnostics,
-                "This updates the password wrapper; copied old headers and known family keys are not revoked."
+                "Keep them closed. Backups you already exported keep their old password, and an old copy of the archive still opens with it."
             )?;
             if !runtime.confirm("CHANGE")? {
                 return Ok(130);
             }
-            let current = runtime.password("Current family password")?;
+            let current = runtime.password("Current Safe password")?;
             let current_password = Zeroizing::new(
                 std::str::from_utf8(&current)
                     .map_err(|_| "invalid_secret_encoding")?
                     .to_owned(),
             );
-            let new = runtime.new_password("New family password")?;
+            let new = runtime.new_password("New Safe password")?;
             let new_password = Zeroizing::new(
                 std::str::from_utf8(&new)
                     .map_err(|_| "invalid_secret_encoding")?
@@ -267,7 +263,7 @@ fn decode<T: DeserializeOwned>(response: &str) -> Result<T> {
 }
 
 fn show(members: &[family_rotation::Member], diagnostics: &mut impl Write) -> Result<()> {
-    writeln!(diagnostics, "Local family members ({}):", members.len())?;
+    writeln!(diagnostics, "Safes that use this password ({}):", members.len())?;
     for member in members {
         writeln!(diagnostics, "  {}  {}", member.safe_id, member.title)?;
     }
@@ -302,7 +298,7 @@ fn finish(
     entry.validate()?;
     if entry.outcome != expected {
         return Err(
-            "Password update is not complete. Read `oblivion safe password status` for recovery."
+            "The password change is not complete. Run oblivion safe password status to finish it."
                 .into(),
         );
     }

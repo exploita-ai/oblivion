@@ -14,7 +14,7 @@ Safe also accept its full ID from `oblivion safes`.
 | `oblivion unlock` or `oblivion unlock --read-only` | Open an existing encrypted archive in the chosen mode, until `oblivion lock` or the automatic lock. |
 | `oblivion ephemeral` | Enter RAM-only mode, until `oblivion lock` or the automatic lock. Closing an ephemeral Safe discards its contents. |
 | `oblivion safes` | List Safe names, full IDs and current modes. |
-| `oblivion status --json` | Read the controller's current state. |
+| `oblivion status` | Say whether Oblivion is open and which Safes are open. With `--json`, print the complete state. |
 | `oblivion safe open research` | Open the Safe offline for Files. |
 | `oblivion safe open research --already-open` | Keep an open Safe available for Files. Fails without prompting if Oblivion or the Safe is locked. |
 | `oblivion safe rename research "Field notes"` | Change the Safe's display name. |

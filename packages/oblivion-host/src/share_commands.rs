@@ -15,7 +15,7 @@ pub fn run(command: oblivion_cli::share::Command) -> control::Result<i32> {
         &mut super::UnixRuntime::new(),
         command,
         &mut io::stdout(),
-        &mut io::stderr(),
+        &mut super::messages(),
     )
 }
 

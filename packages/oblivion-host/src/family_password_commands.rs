@@ -6,7 +6,7 @@ pub fn run(command: oblivion_cli::family_password::Command) -> control::Result<i
             &mut super::UnixRuntime::new(),
             command,
             &mut std::io::stdout(),
-            &mut std::io::stderr(),
+            &mut super::messages(),
         )
     })
 }

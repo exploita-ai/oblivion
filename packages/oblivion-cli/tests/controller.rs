@@ -1,4 +1,4 @@
-use oblivion_cli::controller::{AgentSafeState, Command, State};
+use oblivion_cli::controller::{self, AgentSafeState, Call, Command, Controller, State};
 use serde_json::json;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -30,6 +30,10 @@ fn recovery_observations_cannot_be_omitted_from_controller_state() {
 #[test]
 fn shared_command_parser_owns_exact_status_safes_and_close_syntax() {
     assert_eq!(
+        Command::parse(&args(&["status"])).unwrap(),
+        Some(Command::Status)
+    );
+    assert_eq!(
         Command::parse(&args(&["status", "--json"])).unwrap(),
         Some(Command::StatusJson)
     );
@@ -42,7 +46,7 @@ fn shared_command_parser_owns_exact_status_safes_and_close_syntax() {
         Some(Command::Close { name: "GB".into() })
     );
     for values in [
-        vec!["status"],
+        vec!["status", "extra"],
         vec!["status", "--json", "extra"],
         vec!["safes", "extra"],
         vec!["close"],
@@ -103,4 +107,37 @@ fn duplicate_titles_are_ambiguous_and_failed_child_state_remains_explicit() {
     );
     state.agent_safes[0].state = AgentSafeState::Failed;
     assert_eq!(state.agent_safes[0].state, AgentSafeState::Failed);
+}
+
+struct Fixed(serde_json::Value);
+impl Controller for Fixed {
+    type Slot = u8;
+    fn request(&mut self, _: Call<'_, u8>) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(self.0.to_string())
+    }
+}
+
+#[test]
+fn status_tells_a_person_what_is_open_and_what_to_do_next() {
+    let said = |value: serde_json::Value| {
+        let mut output = Vec::new();
+        controller::execute(&mut Fixed(value), Command::Status, &mut output).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    assert_eq!(said(state()), "Oblivion is open.\nOpen Safes: GB\n");
+    let mut value = state();
+    value["open_sessions"] = json!([]);
+    value["app_mode"] = json!("ram-only");
+    assert_eq!(
+        said(value.clone()),
+        "Oblivion is open in memory only. Nothing is saved.\nNo Safe is open.\n"
+    );
+    value["app_open"] = json!(false);
+    value["app_mode"] = json!("locked");
+    assert_eq!(said(value.clone()), "Oblivion is locked. Run oblivion unlock.\n");
+    value["general_present"] = json!(false);
+    assert_eq!(
+        said(value),
+        "No encrypted archive yet. Run oblivion to create it.\n"
+    );
 }

@@ -88,9 +88,11 @@ pub fn run() -> Result<i32> {
         Command::Runtime(command) => runtime_command(command),
         // A polling manager already owns a supervisor lease. Reading status
         // must not hash a whole controller image or start a VM at every poll.
-        Command::Controller(controller::Command::StatusJson) => controller::execute(
+        Command::Controller(
+            command @ (controller::Command::Status | controller::Command::StatusJson),
+        ) => controller::execute(
             &mut Client::new(&control_id()?)?,
-            controller::Command::StatusJson,
+            command,
             &mut std::io::stdout().lock(),
         ),
         command => {

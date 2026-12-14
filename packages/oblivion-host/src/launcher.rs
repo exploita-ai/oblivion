@@ -121,11 +121,13 @@ fn run(terminal: Option<&Arc<ManagerTerminal>>) -> control::Result<i32> {
         #[cfg(target_os = "linux")]
         if oblivion_host::desktop_bundle::packaged_entry()? {
             let launcher = match &command {
-                command::Command::Controller(controller::Command::StatusJson) => {
+                command::Command::Controller(
+                    status @ (controller::Command::Status | controller::Command::StatusJson),
+                ) => {
                     oblivion_host::native_runtime::observe_packaged()?;
                     return controller::execute(
                         &mut control::Client::new(),
-                        controller::Command::StatusJson,
+                        status.clone(),
                         &mut std::io::stdout().lock(),
                     );
                 }
@@ -185,7 +187,9 @@ fn run(terminal: Option<&Arc<ManagerTerminal>>) -> control::Result<i32> {
         oblivion_host::native_runtime::request_live_storage(command.live_storage())?;
         match &command {
             command::Command::Manager => oblivion_host::native_runtime::prepare_manager()?,
-            command::Command::Controller(controller::Command::StatusJson) => {
+            command::Command::Controller(
+                controller::Command::Status | controller::Command::StatusJson,
+            ) => {
                 oblivion_host::native_runtime::ensure_status()?
             }
             _ if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
@@ -339,7 +343,7 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
             }
             return Ok(());
         }
-        notice.write(&mut std::io::stderr().lock())
+        notice.write(&mut messages())
     }
     fn attach(
         &mut self,
@@ -405,6 +409,17 @@ fn read_password(
     writeln!(tty)?;
     input?;
     Ok(result)
+}
+/// Where a command explains itself. The manager reads standard error through a
+/// pipe, so a text sent there can appear after the question it belongs to. When
+/// the manager has released the terminal, both go straight to it, in order.
+fn messages() -> Box<dyn Write> {
+    if std::env::var_os("OBLIVION_TERMINAL_MESSAGES").is_some() {
+        if let Ok(tty) = OpenOptions::new().write(true).open("/dev/tty") {
+            return Box::new(tty);
+        }
+    }
+    Box::new(std::io::stderr())
 }
 fn new_password(label: &str) -> control::Result<Zeroizing<Vec<u8>>> {
     let mut activity = Reporter::current_host()?;
