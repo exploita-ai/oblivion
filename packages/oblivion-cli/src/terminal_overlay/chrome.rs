@@ -62,11 +62,10 @@ impl Chrome {
     pub fn process(&mut self, bytes: &[u8]) {
         let bytes = self.guard.filter(bytes);
         if !bytes.is_empty() {
-            if let Some(inline) = self.inline_output.as_mut() {
-                if inline.len() + bytes.len() <= 16_384 && is_inline(&bytes) {
-                    inline.extend_from_slice(&bytes);
-                } else {
-                    self.inline_output = None;
+            if let Some(mut inline) = self.inline_output.take() {
+                if append_inline(&bytes, &mut inline) {
+                    keep_last_lines(&mut inline, INLINE_LIMIT);
+                    self.inline_output = Some(inline);
                 }
             }
             self.screen.process(&bytes);
@@ -197,8 +196,9 @@ impl Chrome {
 
     pub fn finish(&mut self, output: &mut impl Write) -> io::Result<()> {
         self.suspend(output)?;
-        // Preserve short CLI output and early errors. Interactive screens stay
-        // in the alternate buffer, including when an agent crashes.
+        // Preserve what a command such as `claude -p` printed, and early errors.
+        // Interactive screens stay in the alternate buffer, including when an
+        // agent crashes.
         if let Some(bytes) = self.inline_output.take().filter(|bytes| !bytes.is_empty()) {
             output.write_all(&bytes)?;
             output.write_all(b"\x1b[0m")?;
@@ -208,25 +208,55 @@ impl Chrome {
     }
 }
 
-fn is_inline(mut bytes: &[u8]) -> bool {
+/// Most recent plain output that is printed again after the bars are gone.
+const INLINE_LIMIT: usize = 1024 * 1024;
+
+/// Add printed text and its colors. Returns false when the program draws a
+/// screen of its own. The guard only passes complete sequences.
+fn append_inline(mut bytes: &[u8], inline: &mut Vec<u8>) -> bool {
     while let Some((&byte, rest)) = bytes.split_first() {
-        bytes = rest;
-        if byte == 0x1b {
-            let Some(sgr) = bytes.strip_prefix(b"[") else {
+        let length = if byte == 0x1b {
+            let Some(sequence) = rest.strip_prefix(b"[") else {
                 return false;
             };
-            let end = sgr
+            let Some(end) = sequence
                 .iter()
-                .position(|byte| !byte.is_ascii_digit() && !matches!(byte, b';' | b':'));
-            let Some(end) = end.filter(|end| sgr[*end] == b'm') else {
+                .position(|byte| (0x40..=0x7e).contains(byte))
+            else {
                 return false;
             };
-            bytes = &sgr[end + 1..];
+            let (parameters, last) = (&sequence[..end], sequence[end]);
+            let plain = parameters
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b';' | b':'));
+            match last {
+                b'm' | b'K' if plain => inline.extend_from_slice(&bytes[..end + 3]),
+                // Clients reset the cursor and the keyboard when they end,
+                // also after printing nothing but text.
+                b'h' if matches!(parameters, b"?25" | b"?2026") => {}
+                b'l' if !matches!(parameters, b"?47" | b"?1047" | b"?1049") => {}
+                b'm' if parameters.starts_with(b">") => {}
+                b'u' if parameters.starts_with(b"<") => {}
+                _ => return false,
+            }
+            end + 3
         } else if byte.is_ascii_control() && !matches!(byte, b'\t' | b'\r' | b'\n') {
             return false;
-        }
+        } else {
+            inline.push(byte);
+            1
+        };
+        bytes = &bytes[length..];
     }
     true
+}
+
+fn keep_last_lines(inline: &mut Vec<u8>, limit: usize) {
+    if inline.len() > limit {
+        let start = inline.len() - limit / 2;
+        let line = inline[start..].iter().position(|byte| *byte == b'\n');
+        inline.drain(..line.map_or(inline.len(), |line| start + line + 1));
+    }
 }
 
 fn bar(frame: &mut String, row: u16, cols: u16, text: &str, style: &str) {
@@ -367,13 +397,47 @@ mod tests {
     }
 
     #[test]
-    fn keeps_short_command_output_without_replaying_interactive_screens() {
+    fn very_long_output_keeps_its_last_whole_lines() {
+        let mut inline = b"first\nsecond\nthird\nlast\n".to_vec();
+        super::keep_last_lines(&mut inline, 100);
+        assert_eq!(inline.len(), 24);
+        super::keep_last_lines(&mut inline, 23);
+        assert_eq!(inline, b"last\n");
+    }
+
+    #[test]
+    fn keeps_command_output_without_replaying_interactive_screens() {
         let size = Size { rows: 24, cols: 80 };
         let mut chrome = Chrome::new(size, "17d803c9", "codex");
         chrome.process(b"\x1b[32mcodex-cli 0.159.2\x1b[0m\r\n");
         let mut output = Vec::new();
         chrome.finish(&mut output).unwrap();
         assert_eq!(output, b"\x1b[32mcodex-cli 0.159.2\x1b[0m\r\n\x1b[0m");
+
+        // Claude shows the cursor again when it ends, and its help is long.
+        let help = "  --option  Explain it\r\n".repeat(2000);
+        let mut chrome = Chrome::new(size, "17d803c9", "claude");
+        for chunk in help.as_bytes().chunks(4096) {
+            chrome.process(chunk);
+        }
+        chrome.process(b"\x1b[?2004l\x1b[<u\x1b[>4m\x1b[?25h");
+        output.clear();
+        chrome.finish(&mut output).unwrap();
+        assert_eq!(output, [help.as_bytes(), b"\x1b[0m"].concat());
+
+        for screen in [
+            "text\x1b[?1049h",
+            "text\x1b[?1049l",
+            "text\x1b[2A",
+            "text\x1b[2J",
+            "\x1b[?2004hprompt",
+        ] {
+            let mut chrome = Chrome::new(size, "17d803c9", "claude");
+            chrome.process(screen.as_bytes());
+            output.clear();
+            chrome.finish(&mut output).unwrap();
+            assert!(output.is_empty(), "{screen:?}");
+        }
 
         let mut chrome = Chrome::new(size, "17d803c9", "codex");
         chrome.process(b"prompt");
