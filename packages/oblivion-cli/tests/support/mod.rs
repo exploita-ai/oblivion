@@ -115,7 +115,7 @@ impl run::Runtime for Runtime {
     fn notice(&mut self, notice: run::Notice<'_>) -> Result<()> {
         self.events.push(match notice {
             run::Notice::WaitingForConnection => "waiting".into(),
-            run::Notice::SafeOpened(id) => format!("opened:{id}"),
+            run::Notice::SafeCreated { id, title } => format!("created:{id}:{title}"),
             run::Notice::StorageCapacity(bytes) => format!("capacity:{bytes}"),
             run::Notice::StorageCreated => "storage-created".into(),
             run::Notice::IncompleteStorageReview => "storage-review".into(),

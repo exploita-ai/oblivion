@@ -3,6 +3,7 @@
 use crate::controller::{self, AppMode, Call, Result};
 use crate::run::{Notice, Runtime};
 use oblivion_wire::control::Operation;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Command {
@@ -75,34 +76,7 @@ pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
             if confirmed_reset && !reset_incomplete {
                 return Err("--confirmed-reset requires --reset-incomplete".into());
             }
-            let current = controller::status(runtime)?;
-            if current.app_open {
-                return Err("Lock Oblivion before creating or resetting encrypted storage.".into());
-            }
-            if current.backing_recovery_required {
-                return Err(
-                    "Repair the storage backing first. Run oblivion repair-backing.".into(),
-                );
-            }
-            if current.general_present {
-                return Err("Encrypted storage already exists. Run oblivion unlock.".into());
-            }
-            if current.general_incomplete != reset_incomplete {
-                return Err(if current.general_incomplete { "An incomplete storage setup exists. Review it with oblivion init --reset-incomplete." } else { "There is no incomplete storage setup to reset." }.into());
-            }
-            if reset_incomplete {
-                runtime.notice(Notice::IncompleteStorageReview)?;
-                if !confirmed_reset && !runtime.confirm("RESET")? {
-                    return Err("Storage reset cancelled. Nothing was changed.".into());
-                }
-                global(runtime, Operation::DiscardGeneralPending, &[])?;
-                runtime.notice(Notice::IncompleteStorageDiscarded)?;
-                return Ok(0);
-            }
-            runtime.notice(Notice::StorageCapacity(current.general_bytes))?;
-            let secret = runtime.new_password("Oblivion password")?;
-            global(runtime, Operation::InitGeneral, &secret)?;
-            runtime.notice(Notice::StorageCreated)?;
+            initialize(runtime, reset_incomplete, confirmed_reset)?;
         }
         Command::Unlock { read_only } => {
             let current = controller::status(runtime)?;
@@ -172,6 +146,50 @@ pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// Create the archive, or discard an unfinished one. A new archive stays locked.
+fn initialize<R: Runtime>(
+    runtime: &mut R,
+    reset_incomplete: bool,
+    confirmed_reset: bool,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let current = controller::status(runtime)?;
+    if current.app_open {
+        return Err("Lock Oblivion before creating or resetting encrypted storage.".into());
+    }
+    if current.backing_recovery_required {
+        return Err(
+            "Repair the storage backing first. Run oblivion repair-backing.".into(),
+        );
+    }
+    if current.general_present {
+        return Err("Encrypted storage already exists. Run oblivion unlock.".into());
+    }
+    if current.general_incomplete != reset_incomplete {
+        return Err(if current.general_incomplete { "An incomplete storage setup exists. Review it with oblivion init --reset-incomplete." } else { "There is no incomplete storage setup to reset." }.into());
+    }
+    if reset_incomplete {
+        runtime.notice(Notice::IncompleteStorageReview)?;
+        if !confirmed_reset && !runtime.confirm("RESET")? {
+            return Err("Storage reset cancelled. Nothing was changed.".into());
+        }
+        global(runtime, Operation::DiscardGeneralPending, &[])?;
+        runtime.notice(Notice::IncompleteStorageDiscarded)?;
+        return Ok(None);
+    }
+    runtime.notice(Notice::StorageCapacity(current.general_bytes))?;
+    let secret = runtime.new_password("Oblivion password")?;
+    global(runtime, Operation::InitGeneral, &secret)?;
+    runtime.notice(Notice::StorageCreated)?;
+    Ok(Some(secret))
+}
+
+/// The first run already holds the password that was just chosen and confirmed.
+pub(crate) fn create_and_unlock<R: Runtime>(runtime: &mut R) -> Result<()> {
+    let secret = initialize(runtime, false, false)?.ok_or("Encrypted storage is missing")?;
+    global(runtime, Operation::Unlock, &secret)?;
+    Ok(())
 }
 
 fn global<R: Runtime>(runtime: &mut R, operation: Operation, secret: &[u8]) -> Result<String> {

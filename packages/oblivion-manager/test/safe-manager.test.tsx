@@ -86,9 +86,10 @@ test("agent startup stays in a progress modal and reports the protected connecti
 })
 
 test.each([
-  ["confirmed closure", true, "The Safe closed before the agent could report its exit."],
-  ["guest exit", false, "The command ended with status 1."],
-] as const)("the manager reports %s separately after returning from an agent", async (_name, closed, notice) => {
+  ["confirmed closure", true, undefined, "The Safe closed before the agent could report its exit."],
+  ["guest exit", false, undefined, "The command ended with status 1."],
+  ["a launcher error", false, "Wrong password.", "Wrong password."],
+] as const)("the manager reports %s separately after returning from an agent", async (_name, closed, reason, notice) => {
   const fixture = nativePreview(() => {})
   await fixture.run(["unlock"])
   const initial = await fixture.status()
@@ -97,8 +98,9 @@ test.each([
     const status = await fixture.status()
     refreshed.resolve()
     return status
-  }, run: async (_args, report) => {
+  }, run: async (_args, report, explain) => {
     if (closed) report?.("safe-closed-before-exit")
+    if (reason) explain?.(reason)
     return 1
   } }} />, { width: 80, height: 24, kittyKeyboard: true })
   try {

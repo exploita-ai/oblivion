@@ -56,12 +56,8 @@ fn main() {
                 (Some(terminal), "gateway_not_ready") => { let _ = terminal.event(b'T'); }
                 (Some(terminal), "insufficient_ephemeral_storage") => { let _ = terminal.event(b'S'); }
                 (Some(terminal), "safe_closed_before_agent_exit") => { let _ = terminal.event(b'D'); }
-                (Some(_), _) => {}
-                (None, "gateway_start_failed") => eprintln!("Oblivion: The protected gateway failed to start. The Safe stayed offline."),
-                (None, "gateway_not_ready") => eprintln!("Oblivion: The protected connection timed out. The Safe stayed offline."),
-                (None, "insufficient_ephemeral_storage") => eprintln!("Oblivion: The controller has insufficient RAM-only storage for another Safe. Close an unused RAM-only Safe and retry."),
-                (None, "safe_closed_before_agent_exit") => eprintln!("Oblivion: The Safe closed before the agent could report its exit."),
-                (None, _) => eprintln!("Oblivion: {error}"),
+                // The manager captures this line and shows it on its own screen.
+                (_, code) => eprintln!("Oblivion: {}", oblivion_cli::explain::explain(code)),
             }
             std::process::exit(1);
         }
@@ -293,7 +289,7 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
     }
     fn password(&mut self, label: &'static str) -> control::Result<Zeroizing<Vec<u8>>> {
         let mut activity = Reporter::current_host()?;
-        self.prompt(|| read_password(label, false, &mut activity))
+        self.prompt(|| read_password(label, &mut activity))
     }
     fn new_password(&mut self, label: &'static str) -> control::Result<Zeroizing<Vec<u8>>> {
         self.prompt(|| new_password(label))
@@ -336,7 +332,6 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
 
 fn read_password(
     label: &str,
-    confirm: bool,
     activity: &mut Option<Reporter>,
 ) -> control::Result<Zeroizing<Vec<u8>>> {
     let mut tty = OpenOptions::new()
@@ -374,9 +369,6 @@ fn read_password(
             }
             result.push(byte[0]);
         }
-        if confirm && result.len() < 16 {
-            return Err("Use at least 16 characters".into());
-        }
         if result.is_empty() {
             return Err("Password is empty".into());
         }
@@ -391,11 +383,21 @@ fn read_password(
 }
 fn new_password(label: &str) -> control::Result<Zeroizing<Vec<u8>>> {
     let mut activity = Reporter::current_host()?;
-    let first = read_password(label, true, &mut activity)?;
-    if *first != *read_password("Confirm password", false, &mut activity)? {
-        return Err("Passwords do not match".into());
+    let mut tty = OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|_| "Password entry requires an interactive terminal")?;
+    writeln!(tty, "{}", oblivion_cli::run::NEW_PASSWORD_GUIDANCE)?;
+    loop {
+        let first = read_password(label, &mut activity)?;
+        if first.len() < oblivion_cli::run::PASSWORD_MINIMUM {
+            writeln!(tty, "That is too short: use at least 16 characters.")?;
+        } else if *first != *read_password("Confirm password", &mut activity)? {
+            writeln!(tty, "The two passwords are different. Enter them again.")?;
+        } else {
+            return Ok(first);
+        }
     }
-    Ok(first)
 }
 
 fn attach_agent(id: &str, agent: &str, argv: &[String], terminal: Option<&ManagerTerminal>) -> control::Result<i32> {

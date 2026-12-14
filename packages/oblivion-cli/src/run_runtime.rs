@@ -8,6 +8,9 @@ use oblivion_wire::control_client;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+pub const PASSWORD_MINIMUM: usize = 16;
+pub const NEW_PASSWORD_GUIDANCE: &str = "Choose a password of at least 16 characters. Nobody can recover it: without it, the data stays encrypted.";
+
 #[derive(Clone, Copy, Default)]
 pub struct Context {
     pub prefer_ephemeral: bool,
@@ -16,7 +19,7 @@ pub struct Context {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Notice<'a> {
     WaitingForConnection,
-    SafeOpened(&'a str),
+    SafeCreated { id: &'a str, title: &'a str },
     StorageCapacity(u64),
     StorageCreated,
     IncompleteStorageReview,
@@ -31,18 +34,21 @@ impl Notice<'_> {
             Self::WaitingForConnection => {
                 writeln!(output, "Waiting for the protected connection…")?
             }
-            Self::SafeOpened(id) => writeln!(
+            Self::SafeCreated { id, title } => writeln!(
                 output,
-                "Safe {} opened",
+                "Safe \"{title}\" created and opened. Its ID starts with {}.",
                 id.get(..8).ok_or("invalid_safe_id")?
             )?,
             Self::StorageCapacity(bytes) => writeln!(
                 output,
-                "Create the managed encrypted archive: {} MiB.",
-                bytes / 1024 / 1024
+                "Creating the encrypted archive that holds your Safes: up to {:.1} GB.",
+                bytes as f64 / 1e9
             )?,
             Self::StorageCreated => {
-                writeln!(output, "Encrypted storage created. Run oblivion unlock.")?
+                writeln!(
+                    output,
+                    "Encrypted archive created. Oblivion asks for its password whenever it is locked."
+                )?
             }
             Self::IncompleteStorageReview => writeln!(
                 output,
@@ -229,18 +235,13 @@ pub fn execute<R: Runtime>(
         } else {
             // Selecting an existing Safe must never replace missing storage.
             if options.safe.is_none() && !initial.general_present {
+                crate::storage::create_and_unlock(runtime)?;
+            } else {
                 crate::storage::execute(
                     runtime,
-                    crate::storage::Command::Init {
-                        reset_incomplete: false,
-                        confirmed_reset: false,
-                    },
+                    crate::storage::Command::Unlock { read_only: false },
                 )?;
             }
-            crate::storage::execute(
-                runtime,
-                crate::storage::Command::Unlock { read_only: false },
-            )?;
         }
     }
     let state = controller::status(runtime)?;
@@ -332,7 +333,7 @@ pub fn execute<R: Runtime>(
                 title: options.name.take().unwrap_or_else(|| format!("Safe {}", &id[..8])),
             };
             safe_call(runtime, slot, &id, Operation::RenameSession, &serde_json::to_vec(&rename)?)?;
-            runtime.notice(Notice::SafeOpened(&id))?;
+            runtime.notice(Notice::SafeCreated { id: &id, title: &rename.title })?;
         }
         if let Some(transport) = options.transport.take() {
             let command = if state.app_mode == AppMode::Persistent {

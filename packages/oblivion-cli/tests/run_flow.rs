@@ -9,13 +9,11 @@ use support::{CREATED, ID, Runtime, active, options, rejected, response, state, 
 fn first_new_launch_guides_setup_unlock_and_creation_and_keeps_native_arguments() {
     let mut missing = state("locked");
     missing["general_present"] = json!(false);
-    let locked = state("locked");
     let opened = state("persistent");
     let mut runtime = Runtime::new(vec![
         status(&missing),
         status(&missing),
         response(Operation::InitGeneral, ""),
-        status(&locked),
         response(Operation::Unlock, ""),
         status(&opened),
         response(Operation::CreatePrepareAgent, format!("{CREATED}\n")),
@@ -47,9 +45,8 @@ fn first_new_launch_guides_setup_unlock_and_creation_and_keeps_native_arguments(
             "capacity:8589934592",
             "new-password:Oblivion password",
             "storage-created",
-            "password:Oblivion password",
             "new-password:New Safe password",
-            &format!("opened:{CREATED}")
+            &format!("created:{CREATED}:Safe cccccccc")
         ]
     );
     let renamed = runtime

@@ -6,6 +6,7 @@ import { SafeManager } from "./safe-manager"
 import { createNativeFileClient } from "./native-file-process"
 import { createNativeFilePicker } from "./native-file-picker"
 import { createNativeUsbClient } from "./native-usb"
+import { launcherError } from "./launcher-error"
 import { launchNativeAgent, type AgentEvent } from "./native-agent"
 import { Startup } from "./startup"
 import { chooseLiveStorage, nativeLauncher, nativeOverlay, nativePreview, readNativeJson, readNativeStatus, reportNativeActivity, statusReader, type NativeRuntime } from "./native-control"
@@ -35,19 +36,26 @@ function runsWithoutTerminal(args: string[]) {
       && (args[4] === "--policy" || args[4] === "--tor"))
 }
 
-async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => void) {
+async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => void, explain?: (reason: string) => void) {
   if (runsWithoutTerminal(args)) {
-    return Bun.spawn([nativeLauncher(), ...args], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited
+    const child = Bun.spawn([nativeLauncher(), ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
+    const reason = await launcherError(child.stderr).catch(() => undefined)
+    const code = await child.exited
+    if (code !== 0 && reason) explain?.(reason)
+    return code
   }
   if (args[0] === "run" && reportAgentEvent && process.platform !== "win32") {
-    return launchNativeAgent(nativeLauncher(), args, renderer, reportAgentEvent)
+    return launchNativeAgent(nativeLauncher(), args, renderer, reportAgentEvent, explain)
   }
   await renderer.suspend()
   try {
     const child = Bun.spawn([nativeLauncher(), ...args], {
-      stdin: "inherit", stdout: "inherit", stderr: "inherit",
+      stdin: "inherit", stdout: "inherit", stderr: "pipe",
     })
-    return await child.exited
+    const reason = await launcherError(child.stderr, (chunk) => { process.stderr.write(chunk) }).catch(() => undefined)
+    const code = await child.exited
+    if (code !== 0 && reason) explain?.(reason)
+    return code
   } finally {
     await renderer.resume()
   }

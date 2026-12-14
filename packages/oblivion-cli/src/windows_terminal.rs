@@ -807,7 +807,8 @@ pub fn new_password(
     label: &str,
     mut on_activity: impl FnMut(Instant),
 ) -> Result<Zeroizing<Vec<u8>>> {
-    let first = password(label, 16, &mut on_activity)?;
+    eprintln!("{}", crate::run::NEW_PASSWORD_GUIDANCE);
+    let first = password(label, crate::run::PASSWORD_MINIMUM, &mut on_activity)?;
     if *first != *password("Confirm password", 0, &mut on_activity)? {
         return Err("Passwords do not match".into());
     }

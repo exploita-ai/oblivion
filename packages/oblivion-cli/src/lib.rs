@@ -13,6 +13,7 @@ pub mod backup;
 pub mod child_task;
 pub mod command;
 pub mod controller;
+pub mod explain;
 pub mod family_password;
 pub mod file_copy;
 pub mod file_review;

@@ -1,4 +1,5 @@
 import { closeSync, writeSync } from "node:fs"
+import { launcherError } from "./launcher-error"
 
 export type AgentStartup = "opening" | "connecting" | "gateway-failed" | "gateway-timeout" | "ephemeral-storage-full"
 export type AgentEvent = AgentStartup | "safe-closed-before-exit"
@@ -8,11 +9,15 @@ export async function launchNativeAgent(
   args: string[],
   terminal: { suspend: () => void | Promise<void>; resume: () => void | Promise<void> },
   report: (event: AgentEvent) => void,
+  explain?: (reason: string) => void,
 ) {
   const child = Bun.spawn([launcher, ...args], {
     env: { ...process.env, OBLIVION_MANAGER_HANDOFF: "1" },
-    stdio: ["inherit", "inherit", "inherit", "pipe"],
+    // The launcher keeps the agent's own output on stdout. Its errors return
+    // to the manager instead of appearing under the redrawn screen.
+    stdio: ["inherit", "inherit", "pipe", "pipe"],
   })
+  const reason = launcherError(child.stderr).catch(() => undefined)
   const descriptor = child.stdio[3]
   let suspended = false
   let completion: "attached" | "failed" | "closed" | undefined
@@ -79,6 +84,8 @@ export async function launchNativeAgent(
     }
     closeSync(descriptor)
     const code = await child.exited
+    const text = await reason
+    if (code !== 0 && text) explain?.(text)
     if (code === 0 && completion !== "attached") throw new Error("Agent startup completed without terminal handoff")
     return code
   } finally {

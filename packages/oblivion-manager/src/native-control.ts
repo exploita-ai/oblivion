@@ -59,7 +59,7 @@ export type NativeStatus = z.infer<typeof nativeStatus>
 export type NativeOverlay = { page: "files" | "network"; safe: string }
 export type NativeRuntime = {
   status: () => Promise<NativeStatus>
-  run: (args: string[], reportAgentEvent?: (event: AgentEvent) => void) => Promise<number>
+  run: (args: string[], reportAgentEvent?: (event: AgentEvent) => void, explain?: (reason: string) => void) => Promise<number>
   query: (args: string[]) => Promise<unknown>
   files: NativeFileClient
   usb?: NativeUsbClient

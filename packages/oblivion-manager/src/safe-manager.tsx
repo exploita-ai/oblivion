@@ -145,16 +145,17 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     if (args[0] === "run") setAgentStartup("opening")
     try {
       let closedBeforeExit = false
+      let reason: string | undefined
       const code = await props.runtime.run(args, args[0] === "run" ? (event) => {
         if (event === "safe-closed-before-exit") closedBeforeExit = true
         else setAgentStartup(event)
-      } : undefined)
+      } : undefined, (text) => { reason = text })
       if (code !== 0) setNotice(closedBeforeExit ? "The Safe closed before the agent could report its exit."
         : agentStartup() === "gateway-failed" ? "The protected connection could not start. The Safe stayed offline."
         : agentStartup() === "gateway-timeout" ? "The protected connection timed out. The Safe stayed offline."
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
         : args[0] === "repair-backing" ? "Storage backing repair could not be confirmed."
-        : `The command ended with status ${code}.`)
+        : reason ?? `The command ended with status ${code}.`)
       else if (message) setNotice(message)
       return code
     } catch {
@@ -369,7 +370,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       return {
         name: `${depth ? "  ".repeat(Math.min(depth - 1, 4)) + "└─ " : ""}${state()?.session_titles[id] ?? `Safe ${id.slice(0, 8)}`}`,
         badge: `${origin ? "Agent-created · " : ""}${safeClosing(id) || opened && hostClosing() ? "Closing" : state()?.family_password_pending.includes(id) ? "Password recovery" : opened ? opened.recovery_required ? "Recovery required" : "Open" : origin?.state === "failed" ? "Creation failed" : origin?.state === "recovery-required" ? "Recovery required" : "Locked"}`,
-        description: `${id.slice(0, 8)} · ${state()?.session_sizes?.[id] ? capacity(state()!.session_sizes![id]) + " · " : ""}${origin ? `Agent-created · requested ${requestedAgentName(origin.agent)}. Review its origin and creation record before opening.` : opened ? "Open another agent in this Safe's VM. All agents in this Safe share its files." : "Unlock this Safe and open an agent in its isolated VM."}`,
+        description: `${id.slice(0, 8)} · ${state()?.session_sizes?.[id] ? capacity(state()!.session_sizes![id]) + " · " : ""}${origin ? `Agent-created · requested ${requestedAgentName(origin.agent)}. Review its origin and creation record before opening.` : opened ? "Open another agent in this Safe's VM. All agents in this Safe share its files." : "Unlock this Safe and open an agent in it."}`,
         action: origin ? "Review Safe" : "Choose agent",
         disabled: origin ? undefined : openingBlocked(id),
         run: () => origin ? inspect(id) : chooseAgent(id),
