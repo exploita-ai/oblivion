@@ -1439,6 +1439,17 @@ pub fn atomic() -> Result<()> {
     })
 }
 
+/// Backend configuration is a distinct current protocol. The launcher-owned
+/// bundle binding remains in runtime.json and is verified before this private,
+/// fixed VM projection is generated.
+fn write_projection(root: &Path, settings: &Settings) -> Result<()> {
+    let mut wire = serde_json::to_value(settings)?;
+    wire.as_object_mut()
+        .ok_or("invalid_runtime_configuration")?
+        .remove("bundle");
+    write_record(root, "vm.json", &wire)
+}
+
 fn atomic_locked(
     root: &Path,
     desktop: &DesktopPaths,
@@ -1545,7 +1556,7 @@ fn atomic_locked(
     let owner = owned.then(|| Removal::file(desktop.prefix.join("installation.json"))).transpose()?;
     let projection = root.join("vm.json");
     let vm = read_record::<serde_json::Value>(&projection)?.map(|value| {
-        if value["runtime_id"].as_str() != Some(&settings.runtime_id)
+        if value["runtimeId"].as_str() != Some(&settings.runtime_id)
             || value["backend"].as_str() != Some(&settings.backend)
         {
             return Err("runtime_configuration_identity_changed".into());
@@ -2129,15 +2140,7 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
                 {
                     return Err("Run oblivion runtime recover to inspect and remove disconnected runtime sockets".into());
                 }
-                // Backend configuration is a distinct current protocol. The
-                // launcher-owned bundle binding remains in runtime.json and is
-                // verified before generating this private, fixed VM projection.
-                let mut wire = serde_json::to_value(&settings)?;
-                wire.as_object_mut()
-                    .ok_or("invalid_runtime_configuration")?
-                    .remove("bundle");
-                write_record(&root, "vm.json", &wire)?;
-                Ok(())
+                write_projection(&root, &settings)
             })?;
         }
         let remaining = deadline
@@ -2492,6 +2495,8 @@ mod tests {
     fn atomic_resumes_partial_release_cleanup_before_data_deletion() {
         let (fixture, desktop, settings, old) = installed_fixture();
         mark_atomic_disk(&settings);
+        // Every started installation has the projection written at launch.
+        write_projection(&fixture.0, &settings).unwrap();
         let launcher = desktop.entry.canonicalize().unwrap();
         atomic_locked(&fixture.0, &desktop, &fixture.0, &launcher, |_, _, _| Ok(false)).unwrap();
         assert!(settings.disks[1].path.exists() && launcher.exists());
