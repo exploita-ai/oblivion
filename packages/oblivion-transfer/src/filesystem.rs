@@ -688,7 +688,7 @@ fn receive_transaction(
             }
             match entry {
                 Entry::Directory { .. } => {
-                    parent.create_directory(name)?.sync()?;
+                    parent.create_directory(name)?;
                 }
                 Entry::File { size, sha256, .. } => {
                     let mut file = parent.create_file(name)?;
@@ -696,16 +696,27 @@ fn receive_transaction(
                         &copy_hash(reader, &mut file, *size)? == sha256,
                         "digest_mismatch",
                     )?;
-                    file.sync_all()?;
+                    Directory::flush(&file)?;
                 }
             }
-            parent.sync()?;
         }
     }
     let mut end = [0; 8];
     reader.read_exact(&mut end)?;
     require(&end == END, "transfer_incomplete")?;
-    pending.sync()?;
+    // Nothing is visible before this rename, so the tree is made durable once.
+    if cfg!(not(target_os = "linux")) {
+        for entry in manifest.entries() {
+            if let Entry::Directory { path } = entry {
+                let mut directory = pending.clone()?;
+                for name in path.split('/') {
+                    directory = directory.directory(name)?;
+                }
+                directory.flush_entries()?;
+            }
+        }
+    }
+    pending.settle()?;
     transaction.rename("pending", "files")?;
     transaction.sync()
 }

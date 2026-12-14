@@ -100,6 +100,33 @@ impl Directory {
         self.0.sync_all()
     }
 
+    /// Hand one finished file or directory to its drive. `settle` makes the
+    /// whole tree durable afterwards; syncing every entry of a project with
+    /// thousands of small files takes minutes.
+    pub fn flush(file: &File) -> io::Result<()> {
+        // Linux flushes the filesystem once, in `settle`.
+        if cfg!(target_os = "linux") || unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
+    }
+
+    pub fn flush_entries(&self) -> io::Result<()> {
+        Self::flush(&self.0)
+    }
+
+    /// Everything written below this directory is on permanent storage when
+    /// this returns. The directory must have been open before the writes, so a
+    /// failed write is reported here.
+    pub fn settle(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if unsafe { libc::syncfs(self.0.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // On macOS this also flushes the drive's own buffer.
+        self.sync()
+    }
+
     /// The type of one child, without following it.
     fn kind(&self, name: &str) -> io::Result<libc::mode_t> {
         let component = component(name)?;
