@@ -9,8 +9,7 @@ case "$agent" in
     *) printf 'Choose codex, claude or opencode2.\n' >&2; exit 64 ;;
 esac
 if [ ! -x "/usr/lib/oblivion/agents/bin/$agent" ]; then
-    printf 'The requested official agent is not installed in this Safe image.\n' >&2
-    exit 127
+    /usr/lib/oblivion/guest/install-client.sh "$agent"
 fi
 if [ "$agent" = opencode2 ]; then
     # Native elected backends and their restarts belong to the Safe, not the

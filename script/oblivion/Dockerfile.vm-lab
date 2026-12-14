@@ -507,7 +507,7 @@ COPY --chmod=0644 packages/oblivion-tools/dist/server.mjs /usr/lib/oblivion/tool
 COPY --chmod=0644 packages/oblivion-host/guest/native-tools/codex.toml /etc/codex/config.toml
 COPY script/oblivion/install-agents.py script/oblivion/install-agents.json /build/agents/
 COPY script/oblivion/agent-notices/ /build/agents/agent-notices/
-RUN python3 /build/agents/install-agents.py "$TARGETARCH" / $OBLIVION_AGENTS --verify \
+RUN python3 /build/agents/install-agents.py image "$TARGETARCH" / $OBLIVION_AGENTS --verify \
     && rm -rf /build/agents
 COPY packages/oblivion-host/guest/hostname packages/oblivion-host/guest/hosts /etc/
 

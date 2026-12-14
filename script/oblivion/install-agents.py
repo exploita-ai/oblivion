@@ -1,37 +1,47 @@
 #!/usr/bin/env python3
 """Install original pinned Linux clients, their distribution policy and notices.
 
+Clients with a permissive license are installed in the Safe image. A client whose
+terms do not cover redistribution is never included: the image carries this
+installer, and the Safe downloads the pinned package from its official registry
+the first time the user starts that client.
+
 Archive integrity identifies upstream bytes. It does not establish legal
 acceptance. The separate distribution inventory records the applicable license
 category and documented conditions without replacing native authentication.
 """
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
 
 POLICIES = {
-    "codex": ("permissive", "Apache-2.0", "Apache-2.0", ("LICENSE", "NOTICE"),
+    "codex": ("permissive", "image", "Apache-2.0", "Apache-2.0", ("LICENSE", "NOTICE"),
               ("include-license-and-notices", "retain-copyright")),
-    "opencode2": ("permissive", "MIT", "MIT", ("LICENSE",),
+    "opencode2": ("permissive", "image", "MIT", "MIT", ("LICENSE",),
                   ("include-license-and-notices", "retain-copyright")),
-    "claude": ("commercial-native", "LicenseRef-Anthropic-Claude-Code", "SEE LICENSE IN LICENSE.md", ("LICENSE.md",),
+    "claude": ("commercial-native", "first-use", "LicenseRef-Anthropic-Claude-Code", "SEE LICENSE IN LICENSE.md", ("LICENSE.md",),
                ("commercial-terms-apply", "unmodified-native-client", "native-authentication-methods-preserved",
                 "end-user-owned-provider-credentials", "direct-provider-billing", "no-usage-resale-or-intermediation",
                 "no-implied-endorsement")),
 }
 DOCUMENTATION = Path("usr/share/doc/oblivion-agents")
 EVIDENCE = Path("usr/lib/oblivion/build-evidence.json")
+INSTALLER = Path("usr/lib/oblivion/client-installer")
 
 
 def sha256(path):
@@ -48,9 +58,9 @@ def encoded(value):
 
 def distribution(agent, metadata):
     policy = metadata["distribution"]
-    category, license, package_license, required, conditions = POLICIES[agent]
-    if (policy["category"], policy["license"], policy["package_license"], policy["conditions"]) != (
-            category, license, package_license, list(conditions)):
+    category, delivery, license, package_license, required, conditions = POLICIES[agent]
+    if (policy["category"], policy["delivery"], policy["license"], policy["package_license"], policy["conditions"]) != (
+            category, delivery, license, package_license, list(conditions)):
         raise ValueError("Official client distribution policy differs")
     if agent == "claude" and (policy.get("terms_url"), policy.get("integration_url")) != (
             "https://www.anthropic.com/legal/commercial-terms", "https://code.claude.com/docs/en/legal-and-compliance"):
@@ -127,7 +137,7 @@ def installed_client(root, agent, metadata, source):
     }
 
 
-def require_clients(root, agents):
+def require_clients(root, agents, first_use=()):
     expected = set(agents)
     packages = root / "usr/lib/oblivion/agents"
     native = packages / "bin"
@@ -135,9 +145,20 @@ def require_clients(root, agents):
             or ({path.name for path in native.iterdir()} if native.exists() else set()) != expected):
         raise ValueError("Unlisted or incomplete official client installation")
     for agent in POLICIES:
-        for path in (root / "usr/bin" / agent, root / DOCUMENTATION / agent):
-            if (path.exists() or path.is_symlink()) != (agent in expected):
+        for path, names in ((root / "usr/bin" / agent, expected | set(first_use)), (root / DOCUMENTATION / agent, expected)):
+            if (path.exists() or path.is_symlink()) != (agent in names):
                 raise ValueError("Unlisted or incomplete official client installation")
+
+
+def staged_client(root, agent, metadata, source):
+    """Describe a client that this image offers without containing it."""
+    entrypoint = root / "usr/bin" / agent
+    if not entrypoint.is_symlink() or entrypoint.readlink() != Path("../lib/oblivion/guest/agent-wrapper.sh"):
+        raise ValueError("First-use client entrypoint differs")
+    notice_inputs(root / INSTALLER / "install-agents.json", agent, metadata)
+    return {"id": agent, "version": metadata["version"],
+            "package": {key: source[key] for key in ("package", "version", "url", "integrity")},
+            "distribution": {key: value for key, value in metadata["distribution"].items() if key != "notices"}}
 
 
 def verify_installed(root):
@@ -150,7 +171,14 @@ def verify_installed(root):
             or architecture not in ("arm64", "amd64") or evidence["lock_sha256"] != sha256(lock_path)
             or not clients or len({client["id"] for client in clients}) != len(clients)):
         raise ValueError("Invalid installed official client evidence")
-    require_clients(root, [client["id"] for client in clients])
+    first_use = evidence["first_use"]
+    require_clients(root, [client["id"] for client in clients], [client["id"] for client in first_use])
+    if first_use and sha256(root / INSTALLER / "install-agents.json") != evidence["lock_sha256"]:
+        raise ValueError("First-use installer lock differs from the image lock")
+    for client in first_use:
+        metadata = lock["agents"][client["id"]]
+        if client != staged_client(root, client["id"], metadata, metadata["architectures"][architecture]):
+            raise ValueError("First-use client evidence differs from the filesystem")
     for client in clients:
         metadata = lock["agents"][client["id"]]
         if client != installed_client(root, client["id"], metadata, metadata["architectures"][architecture]):
@@ -163,13 +191,11 @@ def install(agent, architecture, metadata, notices, root, verify, *, opener=urll
     source = metadata["architectures"][architecture]
     target = root / "usr/lib/oblivion/agents" / agent
     native = root / "usr/lib/oblivion/agents/bin" / agent
-    entrypoint = root / "usr/bin" / agent
     documentation = root / DOCUMENTATION / agent
-    if any(path.exists() or path.is_symlink() for path in (target, native, entrypoint, documentation)):
+    if any(path.exists() or path.is_symlink() for path in (target, native, documentation)):
         raise ValueError(f"Refusing to replace an existing {agent} installation")
     target.parent.mkdir(parents=True, exist_ok=True)
     native.parent.mkdir(parents=True, exist_ok=True)
-    entrypoint.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{agent}-build-", dir=target.parent) as directory:
         work = Path(directory)
         digest = hashlib.sha512()
@@ -183,6 +209,10 @@ def install(agent, architecture, metadata, notices, root, verify, *, opener=urll
                     raise ValueError("Agent archive exceeds the download limit")
                 digest.update(chunk)
                 output.write(chunk)
+                if sys.stderr.isatty():
+                    print(f"\rDownloaded {size // 1_000_000} MB", end="", file=sys.stderr, flush=True)
+        if sys.stderr.isatty():
+            print(file=sys.stderr)
         integrity = "sha512-" + base64.b64encode(digest.digest()).decode("ascii")
         if integrity != source["integrity"]:
             raise ValueError(f"{agent} archive differs from install-agents.json")
@@ -202,8 +232,8 @@ def install(agent, architecture, metadata, notices, root, verify, *, opener=urll
             for name, data in notices.items():
                 (documentation / name).write_bytes(data)
             (documentation / "distribution.json").write_bytes(encoded(metadata["distribution"]))
+            # Published last: an installation without this link never completed.
             native.symlink_to(Path("..") / agent / source["executable"])
-            entrypoint.symlink_to(Path("../lib/oblivion/guest/agent-wrapper.sh"))
         except OSError:
             native.unlink(missing_ok=True)
             shutil.rmtree(target)
@@ -223,30 +253,86 @@ def install_selected(lock_path, architecture, agents, root, verify, *, opener=ur
     # Validate every selected policy and all required notice bytes before any
     # network access or installation. A SHA-512 pin alone is not a license gate.
     notices = {agent: notice_inputs(lock_path, agent, lock["agents"][agent]) for agent in selected}
+    bundled = [agent for agent in selected if POLICIES[agent][1] == "image"]
+    first_use = [agent for agent in selected if POLICIES[agent][1] == "first-use"]
+    if not bundled:
+        raise ValueError("A Safe image needs at least one bundled client")
     require_clients(root, [])
-    if (root / EVIDENCE).exists() or (root / DOCUMENTATION / "install-agents.json").exists():
+    if (root / INSTALLER).exists() or (root / EVIDENCE).exists() or (root / DOCUMENTATION / "install-agents.json").exists():
         raise ValueError("Refusing to replace official client build evidence")
-    for agent in selected:
+    for agent in bundled:
         install(agent, architecture, lock["agents"][agent], notices[agent], root, verify, opener=opener)
+    (root / "usr/bin").mkdir(parents=True, exist_ok=True)
+    for agent in selected:
+        (root / "usr/bin" / agent).symlink_to(Path("../lib/oblivion/guest/agent-wrapper.sh"))
+    if first_use:
+        (root / INSTALLER).mkdir(parents=True)
+        shutil.copyfile(__file__, root / INSTALLER / "install-agents.py")
+        shutil.copyfile(lock_path, root / INSTALLER / "install-agents.json")
+        for agent in first_use:
+            for notice in lock["agents"][agent]["distribution"]["notices"]:
+                path = root / INSTALLER / "agent-notices" / notice["path"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(notices[agent][path.name])
     (root / DOCUMENTATION / "install-agents.json").write_bytes(lock_path.read_bytes())
     evidence = {"format": "oblivion-official-clients", "version": 1, "architecture": architecture,
                 "lock_sha256": sha256(lock_path), "clients": [
                     installed_client(root, agent, lock["agents"][agent], lock["agents"][agent]["architectures"][architecture])
-                    for agent in selected]}
+                    for agent in bundled], "first_use": [
+                    staged_client(root, agent, lock["agents"][agent], lock["agents"][agent]["architectures"][architecture])
+                    for agent in first_use]}
     with (root / EVIDENCE).open("xb") as output:
         output.write(encoded(evidence))
     return verify_installed(root)
 
 
+def install_first_use(agent, architecture, root, *, opener=urllib.request.urlopen):
+    """Install one staged client in this Safe's encrypted system layer."""
+    lock_path = root / INSTALLER / "install-agents.json"
+    metadata = json.loads(lock_path.read_text())["agents"][agent]
+    if distribution(agent, metadata)["delivery"] != "first-use":
+        raise ValueError(f"{agent} is part of the Safe image")
+    notices = notice_inputs(lock_path, agent, metadata)
+    packages = root / "usr/lib/oblivion/agents"
+    # The caller's private umask must not leave a root-only client behind.
+    os.umask(0o022)
+    with (root / "run/oblivion-client-installer.lock").open("w") as guard:
+        # Two terminals can start the same client for the first time together.
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        if (packages / "bin" / agent).exists():
+            return
+        # A closed Safe can interrupt an installation before its final link.
+        for stale in (*packages.glob(f".{agent}-build-*"), packages / agent, root / DOCUMENTATION / agent):
+            if stale.exists():
+                shutil.rmtree(stale)
+        print(f"""{metadata["name"]} {metadata["version"]} is not included in Oblivion.
+Downloading it from the official npm registry through this Safe's network.
+Its own terms apply: {metadata["distribution"]["integration_url"]}""", file=sys.stderr, flush=True)
+        install(agent, architecture, metadata, notices, root, True, opener=opener)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("architecture", choices=("arm64", "amd64"))
-    parser.add_argument("root", type=Path, help="Guest rootfs to receive clients and their required notices")
-    parser.add_argument("agents", nargs="+", choices=("codex", "claude", "opencode2"))
-    parser.add_argument("--lock", type=Path, default=Path(__file__).with_suffix(".json"))
-    parser.add_argument("--verify", action="store_true", help="Run --version on the matching Linux architecture")
+    commands = parser.add_subparsers(dest="command", required=True)
+    image = commands.add_parser("image", help="Prepare the clients of a Safe image")
+    image.add_argument("architecture", choices=("arm64", "amd64"))
+    image.add_argument("root", type=Path, help="Guest rootfs to receive clients and their required notices")
+    image.add_argument("agents", nargs="+", choices=tuple(POLICIES))
+    image.add_argument("--lock", type=Path, default=Path(__file__).with_suffix(".json"))
+    image.add_argument("--verify", action="store_true", help="Run --version on the matching Linux architecture")
+    first_use = commands.add_parser("first-use", help="Download a staged client inside a running Safe")
+    first_use.add_argument("agent", choices=tuple(agent for agent in POLICIES if POLICIES[agent][1] == "first-use"))
     args = parser.parse_args()
-    install_selected(args.lock, args.architecture, args.agents, args.root.resolve(), args.verify)
+    if args.command == "image":
+        install_selected(args.lock, args.architecture, args.agents, args.root.resolve(), args.verify)
+        return
+    signal.alarm(1800)
+    try:
+        install_first_use(args.agent, {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine], Path("/"))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        raise SystemExit(f"""The client was not installed: {reason}
+Check this Safe's network policy (F9). Strict needs a rule for registry.npmjs.org.""") from None
 
 
 if __name__ == "__main__":

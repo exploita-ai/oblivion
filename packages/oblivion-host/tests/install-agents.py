@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -77,7 +78,7 @@ class OfficialClients(unittest.TestCase):
     def test_original_packages_and_required_notices_have_actual_installed_inventory(self):
         evidence = self.install(["codex", "claude", "opencode2"])
         self.assertEqual(evidence["architecture"], "arm64")
-        self.assertEqual([client["id"] for client in evidence["clients"]], ["codex", "claude", "opencode2"])
+        self.assertEqual([client["id"] for client in evidence["clients"]], ["codex", "opencode2"])
         for client in evidence["clients"]:
             agent = client["id"]
             package = self.root / "usr/lib/oblivion/agents" / agent
@@ -95,11 +96,66 @@ class OfficialClients(unittest.TestCase):
                 "path": f"usr/lib/oblivion/agents/{agent}/licenses/THIRD_PARTY_NOTICE.txt",
                 "sha256": hashlib.sha256(b"Synthetic upstream dependency notice\n").hexdigest(),
             }])
-        claude = evidence["clients"][1]["distribution"]
-        self.assertEqual(claude["category"], "commercial-native")
-        self.assertIn("native-authentication-methods-preserved", claude["conditions"])
-        self.assertIn("direct-provider-billing", claude["conditions"])
         self.assertEqual(builder.verify_installed(self.root), evidence)
+
+    def test_image_offers_claude_without_downloading_or_containing_it(self):
+        evidence = self.install(["codex", "claude", "opencode2"])
+        source = self.lock["agents"]["claude"]["architectures"]["arm64"]
+        self.assertNotIn(source["url"], self.requests)
+        self.assertEqual([client["id"] for client in evidence["first_use"]], ["claude"])
+        claude = evidence["first_use"][0]
+        self.assertEqual(claude["package"]["url"], source["url"])
+        self.assertEqual(claude["distribution"]["category"], "commercial-native")
+        self.assertIn("native-authentication-methods-preserved", claude["distribution"]["conditions"])
+        self.assertIn("direct-provider-billing", claude["distribution"]["conditions"])
+        self.assertTrue((self.root / "usr/bin/claude").is_symlink())
+        self.assertFalse((self.root / "usr/lib/oblivion/agents/claude").exists())
+        self.assertFalse((self.root / "usr/lib/oblivion/agents/bin/claude").is_symlink())
+        with self.assertRaisesRegex(ValueError, "at least one bundled"):
+            builder.install_selected(self.lock_path, "arm64", ["claude"], self.work / "other", True, opener=self.open)
+
+    def first_use(self, opener=None):
+        (self.root / "run").mkdir(exist_ok=True)
+        umask = os.umask(0o077)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as messages:
+                builder.install_first_use("claude", "arm64", self.root, opener=opener or self.open)
+            return messages.getvalue()
+        finally:
+            os.umask(umask)
+
+    def test_first_use_installs_the_pinned_client_once_and_readable_by_the_safe_user(self):
+        self.install(["codex", "claude"])
+        self.requests.clear()
+        messages = self.first_use()
+        source = self.lock["agents"]["claude"]["architectures"]["arm64"]
+        self.assertEqual(self.requests, [source["url"]])
+        self.assertIn("https://code.claude.com/docs/en/legal-and-compliance", messages)
+        executable = (self.root / "usr/lib/oblivion/agents/bin/claude").resolve()
+        self.assertEqual(executable.read_bytes(), self.members[("claude", "arm64")][source["executable"]])
+        self.assertEqual(executable.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(executable.parent.stat().st_mode & 0o777, 0o755)
+        notice = self.root / builder.DOCUMENTATION / "claude/LICENSE.md"
+        self.assertEqual(notice.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.first_use(), "")
+        self.assertEqual(self.requests, [source["url"]])
+
+    def test_first_use_recovers_an_interrupted_installation_and_rejects_changed_bytes(self):
+        self.install(["codex", "claude"])
+        packages = self.root / "usr/lib/oblivion/agents"
+        (packages / "claude").mkdir()
+        (packages / "claude/partial").write_bytes(b"interrupted")
+        (packages / ".claude-build-old").mkdir()
+        (self.root / builder.DOCUMENTATION / "claude").mkdir()
+        source = self.lock["agents"]["claude"]["architectures"]["arm64"]
+        with self.assertRaisesRegex(ValueError, "archive differs"):
+            self.first_use(lambda url, timeout: Response(self.archives[url] + b"changed", url))
+        self.assertFalse((packages / "bin/claude").is_symlink())
+        self.assertFalse((packages / "claude").exists())
+        self.first_use()
+        self.assertEqual((packages / "bin/claude").read_bytes(), self.members[("claude", "arm64")][source["executable"]])
+        self.assertFalse((packages / "claude/partial").exists())
+        self.assertEqual(list(packages.glob(".claude-build-*")), [])
 
     def test_inventory_contains_only_installed_subset_and_architecture(self):
         evidence = self.install(["codex", "codex"], "amd64")
@@ -113,7 +169,7 @@ class OfficialClients(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
 
     def test_missing_changed_and_downgraded_notice_policies_fail_before_download(self):
-        for invalid in ("missing", "changed", "downgrade", "conditions", "required"):
+        for invalid in ("missing", "changed", "downgrade", "bundled", "conditions", "required"):
             with self.subTest(invalid=invalid):
                 original = json.loads(json.dumps(self.lock))
                 policy = self.lock["agents"]["claude"]["distribution"]
@@ -125,6 +181,8 @@ class OfficialClients(unittest.TestCase):
                     notice.write_bytes(content + b"changed")
                 if invalid == "downgrade":
                     policy["category"] = "permissive"
+                if invalid == "bundled":
+                    policy["delivery"] = "image"
                 if invalid == "conditions":
                     policy["conditions"].remove("native-authentication-methods-preserved")
                 if invalid == "required":

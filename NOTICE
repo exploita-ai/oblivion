@@ -28,6 +28,8 @@ are separate from the license for the Oblivion framework:
     Claude Code: https://code.claude.com/docs/en/legal-and-compliance
     OpenCode:    https://github.com/anomalyco/opencode
 
+Claude Code is not included in Oblivion's images or installers. A Safe downloads
+the pinned package from the official npm registry when its user first starts it.
 Claude Code is not covered by Oblivion's MIT license. Its documented commercial
 integration conditions require an unmodified client, users authenticating with
 their own accounts, and direct provider billing. Oblivion does not resell API
@@ -36,7 +38,7 @@ usage or authenticate users through an intermediary provider account.
 Agent package versions, download URLs, integrity values and separate distribution
 conditions are recorded in script/oblivion/install-agents.json. Pinned upstream
 license and notice files are retained in script/oblivion/agent-notices and
-installed under /usr/share/doc/oblivion-agents in the Safe image. The client
+installed under /usr/share/doc/oblivion-agents with each client. The client
 inventory identifies the actual installed architecture, executables and notices.
 These records do not constitute acceptance of commercial terms or relicense
 the clients. Debian packages, Python tool bundles and other dependencies retain

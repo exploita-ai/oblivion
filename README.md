@@ -92,7 +92,7 @@ Your terminal / Debian Live terminal
 
 | Capability | Boundary |
 | --- | --- |
-| **Official clients** | Unmodified, pinned Codex, Claude Code and OpenCode 2 executables. Agent arguments stay separate; no shell command reconstruction. |
+| **Official clients** | Unmodified, pinned Codex, Claude Code and OpenCode 2 executables. Codex and OpenCode 2 are included; Claude Code is downloaded from npm the first time a Safe uses it. Agent arguments stay separate; no shell command reconstruction. |
 | **Encrypted storage** | A general LUKS2 archive for Oblivion's catalog and settings, with an independent LUKS2 volume for each persistent Safe. |
 | **Ephemeral mode** | Application state and new Safes in RAM, without unlocking or borrowing credentials from the persistent archive. |
 | **Per-Safe networking** | Tor or an explicitly configured SOCKS5 proxy; Open Internet, Strict and Offline policies. No direct fallback. |

@@ -82,9 +82,18 @@ API's encrypted destination cannot be distinguished by a hostname-only gateway.
 
 ## Official client distribution
 
-Images preinstall the pinned official Linux clients so a prepared Safe does not
-need a package download to open its terminal interface. Authentication and remote
-inference still require the provider's supported network access and account.
+Images contain the pinned official Codex and OpenCode 2 clients, so a prepared
+Safe opens them without a package download. Authentication and remote inference
+still require the provider's supported network access and account.
+
+Claude Code is not part of any image or installer. Its terms do not state that a
+third party may redistribute it, so each Safe downloads the pinned package from
+the official npm registry the first time you start Claude there. The download is
+about 130 MB and occupies about 290 MB in the Safe. It passes through the Safe's
+Tor or SOCKS5 gateway, must match the SHA-512 recorded in the image, and stays in
+the Safe's encrypted system layer until the Safe is deleted. A RAM-only Safe
+downloads it again each time. An offline Safe reports that it needs a network
+connection, and a Strict policy needs a rule for `registry.npmjs.org`.
 
 [install-agents.json](../script/oblivion/install-agents.json) records package
 identity, official download URL, SHA-512 integrity and a separate distribution
@@ -92,8 +101,10 @@ policy for each client. The image installer verifies the required upstream
 license and notice files against committed SHA-256 hashes before downloading a
 client. It preserves the upstream package and installs the verified notices
 under `/usr/share/doc/oblivion-agents/`. The installed `build-evidence.json`,
-also exported as the image's `client-evidence.json`, records only the clients and
-architecture actually installed, their executable hashes and their notices.
+also exported as the image's `client-evidence.json`, records the clients and
+architecture actually installed, their executable hashes and their notices. Its
+separate `first_use` list names the pinned package that the image offers without
+containing it.
 Package integrity identifies bytes; it does not grant distribution rights.
 
 Codex retains its [Apache-2.0 license](https://github.com/openai/codex/blob/rust-v0.159.2/LICENSE)

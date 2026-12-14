@@ -313,7 +313,12 @@ def run(target, record, *, vault, deadline_seconds):
     stderr = os.open("stderr.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target)
     process = None
     try:
-        version = subprocess.run(["/usr/lib/oblivion/agents/bin/" + agent, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, timeout=15)
+        executable = Path("/usr/lib/oblivion/agents/bin") / agent
+        if not executable.exists():
+            # A child Safe can receive its first task before this client was ever downloaded.
+            # The installer runs as root, so it limits its own duration.
+            subprocess.run(["/usr/lib/oblivion/guest/install-client.sh", agent], stdin=subprocess.DEVNULL, stdout=stderr, stderr=stderr, env=environment, check=True)
+        version = subprocess.run([str(executable), "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, timeout=15)
         if CANCELLED.is_set():
             record["info"].update(state="cancelled", reason=None)
             return

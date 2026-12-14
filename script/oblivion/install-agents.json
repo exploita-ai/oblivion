@@ -21,6 +21,7 @@
       },
       "distribution": {
         "category": "permissive",
+        "delivery": "image",
         "license": "Apache-2.0",
         "package_license": "Apache-2.0",
         "conditions": [
@@ -42,6 +43,7 @@
       }
     },
     "claude": {
+      "name": "Claude Code",
       "version": "2.1.302",
       "architectures": {
         "arm64": {
@@ -61,6 +63,7 @@
       },
       "distribution": {
         "category": "commercial-native",
+        "delivery": "first-use",
         "license": "LicenseRef-Anthropic-Claude-Code",
         "package_license": "SEE LICENSE IN LICENSE.md",
         "conditions": [
@@ -103,6 +106,7 @@
       },
       "distribution": {
         "category": "permissive",
+        "delivery": "image",
         "license": "MIT",
         "package_license": "MIT",
         "conditions": [

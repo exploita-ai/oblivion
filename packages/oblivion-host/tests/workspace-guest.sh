@@ -20,6 +20,7 @@ chmod 0755 /usr/lib/oblivion/guest/*.sh
 cp /usr/lib/oblivion/guest/shell-profile.sh /etc/profile.d/oblivion-safe.sh
 cp /usr/lib/oblivion/guest/tmux.conf /etc/oblivion/tmux.conf
 ln -s /usr/lib/oblivion/guest/agent-wrapper.sh /usr/bin/codex
+ln -s /usr/lib/oblivion/guest/agent-wrapper.sh /usr/bin/claude
 cat > /usr/lib/oblivion/agents/bin/codex <<'PY'
 #!/usr/bin/python3
 import json,os,sys

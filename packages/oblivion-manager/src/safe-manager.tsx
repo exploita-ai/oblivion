@@ -23,7 +23,7 @@ import type { AgentStartup } from "./native-agent"
 
 const agents = [
   { id: "codex", name: "Codex", description: "Official Codex. First login: choose Sign in with Device Code for ChatGPT, then open its link outside the Safe. Its browser callback stays inside." },
-  { id: "claude", name: "Claude Code", description: "Open the official Claude Code CLI with this Safe's files and native conversation history." },
+  { id: "claude", name: "Claude Code", description: "Open the official Claude Code CLI with this Safe's files. Its first launch in a Safe downloads it from npm (130 MB)." },
   { id: "opencode2", name: "OpenCode 2", description: "Open the official OpenCode 2 TUI and choose your provider inside this Safe." },
 ] as const
 

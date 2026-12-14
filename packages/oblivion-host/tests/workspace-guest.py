@@ -46,6 +46,12 @@ class Workspace(unittest.TestCase):
         self.assertFalse(Path("/vault/home/.oblivion-history").exists())
         self.assertFalse(Path("/run/oblivion-history").exists())
 
+    def test_client_outside_the_image_explains_that_an_offline_safe_cannot_download_it(self):
+        result = subprocess.run(["/usr/bin/claude", "--version"], cwd="/vault/workspace", env={"PATH":"/usr/bin:/bin"}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("this Safe is offline", result.stderr)
+
     def test_foreground_tmux_server_and_independent_shell_panes(self):
         self.server = subprocess.Popen(["/usr/lib/oblivion/guest/workspace-server.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         endpoint = "/run/oblivion-workspace/tmux.sock"

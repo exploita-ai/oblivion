@@ -132,8 +132,8 @@ OpenTUI ELF library dependencies; missing libraries fail the build. QEMU and
 its libraries/data run from the packaged immutable chroot, with their Debian
 package/source inventories and available copyright notices included.
 
-Embedded components include the pinned official Codex, Claude Code and
-OpenCode2 clients, Node/npm, the current history adapters and MCP tools,
+Embedded components include the pinned official Codex and OpenCode2 clients
+(a Safe downloads Claude Code on first use), Node/npm, the current history adapters and MCP tools,
 locked Python analysis tools, Tor, OnionShare and Debian guest packages. The
 exact selected clients and integrity hashes are in
 `build/client-evidence.json`; each role and the QEMU root have their own
