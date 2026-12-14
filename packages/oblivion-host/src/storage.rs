@@ -741,6 +741,16 @@ fn share_slot_allows_operation(op: &str, mode: MountMode) -> bool {
         || op == "rename-session" && mode == MountMode::ReadWrite
 }
 
+/// Operations whose only argument is the Safe, or the transaction, they act on.
+pub(crate) fn names_session(op: &str) -> bool {
+    matches!(
+        op,
+        "open" | "enter" | "enter-documents" | "prepare-agent" | "discard-session-pending" | "delete-session" | "agent-release"
+            | "live-media-release" | "branch-recover" | "backup-export-begin" | "backup-discard" | "family-password-preview"
+            | "open-child-documents" | "open-agent-child" | "share-export-source-open" | "share-release" | "share-import-finish"
+    )
+}
+
 fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     runtime()?;
     if scope::current().index() != 0 {
@@ -803,16 +813,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     }
     require(
         args.len()
-            == if matches!(
-                op,
-                "open" | "enter" | "enter-documents" | "prepare-agent" | "discard-session-pending" | "agent-release" | "live-media-release" | "branch-recover"
-                    | "backup-export-begin" | "backup-discard" | "family-password-preview"
-                    | "open-child-documents" | "open-agent-child" | "share-export-source-open" | "share-release" | "share-import-finish"
-            ) {
-                4
-            } else {
-                3
-            },
+            == if names_session(op) { 4 } else { 3 },
         "usage",
     )?;
     // A separate marker per request prevents a stale callback from clearing

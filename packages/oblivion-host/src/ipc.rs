@@ -1012,6 +1012,81 @@ fn serve_connection(mut stream: UnixStream, config: std::path::PathBuf, uid: u32
         }
 }
 
+/// Operations that name one Safe, or one transaction, besides their own slot.
+const NAMES_SESSION: [Operation; 15] = [
+    Operation::OpenDocuments, Operation::OpenChildDocuments, Operation::PrepareAgent, Operation::DiscardSessionPending,
+    Operation::DeleteSession, Operation::AgentRelease, Operation::ShareRelease, Operation::ShareExportSourceOpen,
+    Operation::ShareExportLease, Operation::ShareImportFinish, Operation::BackupExportBegin, Operation::BackupAttach,
+    Operation::BackupCancel, Operation::BackupDiscard, Operation::FamilyPasswordPreview,
+];
+
+/// The storage worker's name for an operation, unless the controller answers it.
+fn worker_operation(operation: &Operation) -> Option<&'static str> {
+    Some(match operation {
+        Operation::FamilyPasswordPreview => "family-password-preview",
+        Operation::FamilyPasswordChange => "family-password-change",
+        Operation::FamilyPasswordStatus => "family-password-status",
+        Operation::FamilyPasswordRecover => "family-password-recover",
+        Operation::BackupExportBegin => "backup-export-begin",
+        Operation::BackupImportBegin => "backup-import-begin",
+        Operation::BackupImportFinish => "backup-import-finish",
+        Operation::BackupDiscard => "backup-discard",
+        Operation::InitGeneral => "init-general",
+        Operation::SafeAccess => "safe-access",
+        Operation::OpenDocuments => "enter-documents",
+        Operation::OpenChildDocuments => "open-child-documents",
+        Operation::OpenDocumentsEphemeral => "enter-documents-ephemeral",
+        Operation::CreatePrepareAgent => "create-prepare-agent",
+        Operation::PrepareAgent => "prepare-agent",
+        Operation::PrepareAgentEphemeral => "prepare-agent-ephemeral",
+        Operation::StartAgent => "start-agent",
+        Operation::PinSafe => "pin-safe",
+        Operation::AgentRelease => "agent-release",
+        Operation::ShareRelease => "share-release",
+        Operation::ShareExportCancel => "share-export-cancel",
+        Operation::ShareExportSourceOpen => "share-export-source-open",
+        Operation::ShareImportBegin => "share-import-begin",
+        Operation::ShareImportOpen => "share-import-open",
+        Operation::ShareImportFinish => "share-import-finish",
+        Operation::ShareImportCommit => "share-import-commit",
+        Operation::ShareImportAbort => "share-import-abort",
+        Operation::ShareImportDiscard => "share-import-discard",
+        Operation::ShareImportStatus => "share-import-status",
+        Operation::ShutdownRuntime => "shutdown-runtime",
+        Operation::ShutdownIdle => "shutdown-idle",
+        Operation::IdleCheck => "idle-check",
+        Operation::KeepOpen => "keep-open",
+        Operation::Browse => "browse",
+        Operation::Diagnostics => "diagnostics",
+        Operation::DiscardGeneralPending => "discard-general-pending",
+        Operation::RepairBacking => "repair-backing",
+        Operation::DiscardSessionPending => "discard-session-pending",
+        Operation::DeleteSession => "delete-session",
+        Operation::Unlock => "unlock",
+        Operation::UnlockReadOnly => "unlock-read-only",
+        Operation::EnterRam => "enter-ram",
+        Operation::Create => "create",
+        Operation::RenameSession => "rename-session",
+        Operation::SessionStorage => "session-storage",
+        Operation::Close => "leave",
+        Operation::CloseIdle => "close-idle",
+        Operation::ForceClose => "force-leave",
+        Operation::Lock => "lock",
+        Operation::Status => "status",
+        Operation::Debug => "debug",
+        Operation::Egress => "egress",
+        Operation::ProxyProfiles => "proxy-profiles",
+        Operation::NetworkPolicy => "network-policy",
+        Operation::Transfers => "transfers",
+        Operation::Onion => "onion",
+        Operation::ChildTaskStatus | Operation::ChildTaskReview | Operation::ChildTaskStart | Operation::ChildTaskRetry | Operation::ChildTaskCancel
+            | Operation::AgentAttach | Operation::FileAttach | Operation::LiveMediaReserve | Operation::LiveMediaAttach | Operation::ShareAttach | Operation::ShareImportAttach
+            | Operation::ShareExportBegin | Operation::ShareExportLease | Operation::ShareExportEnd
+            | Operation::BackupAttach | Operation::BackupStatus | Operation::BackupCancel
+            | Operation::Activity | Operation::IdleSettings => return None,
+    })
+}
+
 fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families, tools: &Arc<crate::safe_tools::Registry>,
     idle: &crate::idle_controller::Controller, ordinary: &Mutex<()>) -> Result<Response> {
     let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
@@ -1063,13 +1138,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
         "invalid_secret_length",
     )?;
     require(
-        matches!(
-            request.operation,
-            Operation::OpenDocuments | Operation::OpenChildDocuments | Operation::PrepareAgent | Operation::DiscardSessionPending | Operation::DeleteSession | Operation::AgentRelease
-                | Operation::ShareRelease | Operation::ShareExportSourceOpen
-                | Operation::ShareExportLease | Operation::ShareImportFinish
-                | Operation::BackupExportBegin | Operation::BackupAttach | Operation::BackupCancel | Operation::BackupDiscard | Operation::FamilyPasswordPreview
-        ) == request.session.is_some(),
+        NAMES_SESSION.contains(&request.operation) == request.session.is_some(),
         "invalid_session_argument",
     )?;
     for id in request.session.iter().chain(request.expected_session.iter()) {
@@ -1345,69 +1414,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
         families.lock().map_err(|_| Error("family_cache_failed"))?.clear();
     }
     let attach_tools = matches!(request.operation, Operation::StartAgent);
-    let operation = match request.operation {
-        Operation::FamilyPasswordPreview => "family-password-preview",
-        Operation::FamilyPasswordChange => "family-password-change",
-        Operation::FamilyPasswordStatus => "family-password-status",
-        Operation::FamilyPasswordRecover => "family-password-recover",
-        Operation::BackupExportBegin => "backup-export-begin",
-        Operation::BackupImportBegin => "backup-import-begin",
-        Operation::BackupImportFinish => "backup-import-finish",
-        Operation::BackupDiscard => "backup-discard",
-        Operation::InitGeneral => "init-general",
-        Operation::SafeAccess => "safe-access",
-        Operation::OpenDocuments => "enter-documents",
-        Operation::OpenChildDocuments => "open-child-documents",
-        Operation::OpenDocumentsEphemeral => "enter-documents-ephemeral",
-        Operation::CreatePrepareAgent => "create-prepare-agent",
-        Operation::PrepareAgent => "prepare-agent",
-        Operation::PrepareAgentEphemeral => "prepare-agent-ephemeral",
-        Operation::StartAgent => "start-agent",
-        Operation::PinSafe => "pin-safe",
-        Operation::AgentRelease => "agent-release",
-        Operation::ShareRelease => "share-release",
-        Operation::ShareExportCancel => "share-export-cancel",
-        Operation::ShareExportSourceOpen => "share-export-source-open",
-        Operation::ShareImportBegin => "share-import-begin",
-        Operation::ShareImportOpen => "share-import-open",
-        Operation::ShareImportFinish => "share-import-finish",
-        Operation::ShareImportCommit => "share-import-commit",
-        Operation::ShareImportAbort => "share-import-abort",
-        Operation::ShareImportDiscard => "share-import-discard",
-        Operation::ShareImportStatus => "share-import-status",
-        Operation::ShutdownRuntime => "shutdown-runtime",
-        Operation::ShutdownIdle => "shutdown-idle",
-        Operation::IdleCheck => "idle-check",
-        Operation::KeepOpen => "keep-open",
-        Operation::Browse => "browse",
-        Operation::Diagnostics => "diagnostics",
-        Operation::DiscardGeneralPending => "discard-general-pending",
-        Operation::RepairBacking => "repair-backing",
-        Operation::DiscardSessionPending => "discard-session-pending",
-        Operation::DeleteSession => "delete-session",
-        Operation::Unlock => "unlock",
-        Operation::UnlockReadOnly => "unlock-read-only",
-        Operation::EnterRam => "enter-ram",
-        Operation::Create => "create",
-        Operation::RenameSession => "rename-session",
-        Operation::SessionStorage => "session-storage",
-        Operation::Close => "leave",
-        Operation::CloseIdle => "close-idle",
-        Operation::ForceClose => "force-leave",
-        Operation::Lock => "lock",
-        Operation::Status => "status",
-        Operation::Debug => "debug",
-        Operation::Egress => "egress",
-        Operation::ProxyProfiles => "proxy-profiles",
-        Operation::NetworkPolicy => "network-policy",
-        Operation::Transfers => "transfers",
-        Operation::Onion => "onion",
-        Operation::ChildTaskStatus | Operation::ChildTaskReview | Operation::ChildTaskStart | Operation::ChildTaskRetry | Operation::ChildTaskCancel
-            | Operation::AgentAttach | Operation::FileAttach | Operation::LiveMediaReserve | Operation::LiveMediaAttach | Operation::ShareAttach | Operation::ShareImportAttach
-            | Operation::ShareExportBegin | Operation::ShareExportLease | Operation::ShareExportEnd
-            | Operation::BackupAttach | Operation::BackupStatus | Operation::BackupCancel
-            | Operation::Activity | Operation::IdleSettings => unreachable!(),
-    };
+    let operation = worker_operation(&request.operation).ok_or(Error("invalid_request"))?;
     let mut command =
         Command::new(std::env::current_exe().map_err(|_| Error("executable_unavailable"))?);
     command
@@ -1523,6 +1530,14 @@ pub fn notify_ready() -> Result<()> {
 #[cfg(test)]
 mod family_tests {
     use super::*;
+
+    #[test]
+    fn the_storage_worker_accepts_the_safe_named_by_every_forwarded_operation() {
+        let forwarded: Vec<_> = NAMES_SESSION.iter().filter_map(worker_operation).collect();
+        assert!(forwarded.contains(&"delete-session"));
+        for operation in forwarded { assert!(crate::storage::names_session(operation), "{operation}"); }
+        assert!(!crate::storage::names_session("rename-session"));
+    }
 
     #[test]
     fn private_child_workers_and_execution_authority_are_not_public_rpc() {
