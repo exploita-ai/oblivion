@@ -389,11 +389,21 @@ pub fn finish_attempt<C: Controller>(
     result: Result<i32>,
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
-    if result.is_err() {
-        writeln!(
-            diagnostics,
-            "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
-        )?;
+    if let Err(error) = &result {
+        match error.to_string().as_str() {
+            "family_unlock_failed" | "volume_unlock_failed" => writeln!(
+                diagnostics,
+                "The encrypted copy is kept. Try the password again with `oblivion backup finish {transaction}`, or remove the copy with `oblivion backup discard {transaction}`."
+            )?,
+            "safe_already_exists" => writeln!(
+                diagnostics,
+                "Remove the unused copy with `oblivion backup discard {transaction}`."
+            )?,
+            _ => writeln!(
+                diagnostics,
+                "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
+            )?,
+        }
         if let Err(error) = controller.request(Call {
             operation: Operation::BackupCancel,
             slot: Some(slot),

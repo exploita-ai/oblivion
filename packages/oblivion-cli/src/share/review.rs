@@ -126,6 +126,7 @@ pub struct Scan {
     pub files_bytes: u64,
     pub history_bytes: u64,
     pub limit_per_kind: u64,
+    pub partial_files: u64,
     pub best_effort: bool,
 }
 
@@ -191,6 +192,13 @@ pub fn show_review(
             } else {
                 "excluded"
             }
+        )?;
+    }
+    if review.scan.partial_files > 0 {
+        writeln!(
+            output,
+            "  Files only partly searched for secrets: {}. The search reads the first 64 KB of each file, 64 MB in all.",
+            review.scan.partial_files
         )?;
     }
     if review.warning_count > review.warnings.len() as u64 {
@@ -260,7 +268,8 @@ pub fn validate_review(review: &mut Review, request: &str) -> io::Result<Manifes
         || review.warning_count < review.warnings.len() as u64
         || review.omitted.len() > 64
         || !review.scan.best_effort
-        || review.scan.limit_per_kind != 16 * 1024 * 1024
+        || review.scan.limit_per_kind != 64 * 1024 * 1024
+        || review.scan.partial_files > review.manifest.len() as u64
         || review.scan.files_bytes > review.scan.limit_per_kind
         || review.scan.history_bytes > review.scan.limit_per_kind
     {

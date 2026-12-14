@@ -58,6 +58,21 @@ class SharePlanTests(unittest.TestCase):
             self.assertIn("workspace/.env", {entry["path"] for entry in plan.public["manifest"]})
             plan.close()
 
+    def test_links_and_large_files_of_a_real_project_are_counted_not_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = self.vault(Path(tmp))
+            binaries = vault / "workspace/node_modules/.bin"
+            binaries.mkdir(parents=True)
+            for number in range(module.MAX_WARNINGS + 1):
+                (binaries / f"tool{number}").symlink_to("../tool/cli.js")
+            (vault / "workspace/bundle.js").write_bytes(b"x" * (module.SCAN_FILE + 1))
+            (vault / "workspace/small.js").write_bytes(b"x")
+            plan = module.Plan(vault, self.request())
+            self.assertEqual(plan.public["warning_count"], 0)
+            self.assertEqual(plan.public["omitted"], {"symbolic_links": module.MAX_WARNINGS + 1})
+            self.assertEqual(plan.public["scan"]["partial_files"], 1)
+            plan.close()
+
     def test_native_chat_selection_is_filtered_and_cancel_only_removes_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = self.vault(Path(tmp))

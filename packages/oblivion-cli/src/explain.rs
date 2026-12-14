@@ -7,6 +7,12 @@ pub fn explain(error: &str) -> String {
         "volume_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
+        "family_unlock_failed" => {
+            "Wrong password, or a damaged encrypted volume. Nothing was restored."
+        }
+        "safe_already_exists" => {
+            "This Safe is already in the archive. Nothing was replaced."
+        }
         "agent_not_ready" => {
             "This Safe is not answering. Wait for the work inside it to finish, or close it and open it again."
         }

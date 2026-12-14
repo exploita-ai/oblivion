@@ -246,7 +246,7 @@ impl Native for Frontend {
                     "manifest":manifest.entries(),"manifest_sha256":manifest.sha256(),
                     "plan_sha256":digest,"bytes":manifest.bytes(),"chats":[],"omitted":{},
                     "warnings":[],"warning_count":0,
-                    "scan":{"files_bytes":manifest.bytes(),"history_bytes":0,"limit_per_kind":16777216,"best_effort":true}})).unwrap();
+                    "scan":{"files_bytes":manifest.bytes(),"history_bytes":0,"limit_per_kind":67108864,"partial_files":0,"best_effort":true}})).unwrap();
                 let decision: Value = read_message(&mut peer, 4096).unwrap();
                 assert_eq!(decision["request_id"], request["request_id"]);
                 if decision["operation"] == "plan" {

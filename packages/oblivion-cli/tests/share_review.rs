@@ -106,7 +106,7 @@ fn fixture() -> Value {
         },
     ];
     let manifest = Manifest::new(entries, oblivion_transfer::share::LIMITS).unwrap();
-    json!({"version":1,"request_id":"1".repeat(32),"manifest":manifest.entries(),"manifest_sha256":manifest.sha256(),"plan_sha256":"2".repeat(64),"bytes":7,"chats":[],"omitted":{"credentials":1},"warnings":[{"reason":"potential_secret","path":"workspace/caffè.txt","included":false,"default_excluded":true}],"warning_count":1,"scan":{"files_bytes":7,"history_bytes":0,"limit_per_kind":16777216,"best_effort":true}})
+    json!({"version":1,"request_id":"1".repeat(32),"manifest":manifest.entries(),"manifest_sha256":manifest.sha256(),"plan_sha256":"2".repeat(64),"bytes":7,"chats":[],"omitted":{"credentials":1},"warnings":[{"reason":"potential_secret","path":"workspace/caffè.txt","included":false,"default_excluded":true}],"warning_count":1,"scan":{"files_bytes":7,"history_bytes":0,"limit_per_kind":67108864,"partial_files":1,"best_effort":true}})
 }
 fn validate(value: Value) -> std::io::Result<(Review, Manifest)> {
     let mut review = serde_json::from_value(value).unwrap();
@@ -128,6 +128,7 @@ fn reviewed_output_is_portable_and_escapes_terminal_controls_in_untrusted_titles
             && output.contains("excluded")
     );
     assert!(output.contains("Omitted credentials: 1"));
+    assert!(output.contains("only partly searched for secrets: 1."));
     assert!(
         show_review(
             &mut std::io::Cursor::new(&mut [0u8; 0][..]),
@@ -177,9 +178,10 @@ fn review_binds_manifest_digest_size_request_and_best_effort_scan_limits() {
     }
     for (field, value) in [
         ("best_effort", json!(false)),
-        ("limit_per_kind", json!(16777217)),
-        ("files_bytes", json!(16777217)),
-        ("history_bytes", json!(16777217)),
+        ("limit_per_kind", json!(67108865)),
+        ("files_bytes", json!(67108865)),
+        ("partial_files", json!(3)),
+        ("history_bytes", json!(67108865)),
     ] {
         let mut changed = fixture();
         changed["scan"][field] = value;

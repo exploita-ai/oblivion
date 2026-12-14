@@ -14,7 +14,7 @@ MAX_ENTRIES = 16384
 MAX_BYTES = 16 * 1024 * 1024 * 1024
 MAX_WARNINGS = 512
 SCAN_FILE = 64 * 1024
-SCAN_TOTAL = 16 * 1024 * 1024
+SCAN_TOTAL = 64 * 1024 * 1024
 DENIED = {".ssh", ".gnupg", ".aws", ".azure", ".codex", ".claude", ".oblivion-system", ".oblivion-jobs"}
 DENIED_FILES = {"auth.json", "credentials.json", "provider.keys.json", "api-keys.json", "proxy-profiles.json", "oauth.json", "tokens.json", "keyring.json", ".bash_history", ".zsh_history", ".python_history"}
 SECRET = re.compile(rb"(?:-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:sk-[A-Za-z0-9_-]{16,})|(?:gh[pousr]_[A-Za-z0-9]{20,})|(?:github_pat_[A-Za-z0-9_]{20,})|(?:AKIA[A-Z0-9]{16})|(?:Bearer[ \t]+[A-Za-z0-9._~+/-]{16,})|(?i:(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)[\"' ]{0,4}[:=][\"' ]{0,4}[A-Za-z0-9._~+/-]{16,}))")
@@ -81,6 +81,8 @@ class Plan:
         self.bytes = 0
         self.chats = []
         self.omitted = {}
+        self.links = 0
+        self.partial = 0
         root = os.open(vault, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             for selected in sorted(set(request["paths"])):
@@ -107,6 +109,10 @@ class Plan:
             self.history()
             if not self.entries:
                 self.directory("workspace")
+            # Real projects hold thousands of links and large files. They are
+            # counted; only a decision about one path is listed on its own.
+            if self.links:
+                self.omitted["symbolic_links"] = self.links
             self.manifest = sorted(self.entries.values(), key=lambda entry: entry["path"])
             encoded = json.dumps(self.manifest, ensure_ascii=False, separators=(",", ":")).encode()
             if len(encoded) > 8 * 1024 * 1024:
@@ -116,7 +122,7 @@ class Plan:
                            "manifest_sha256": self.manifest_sha256, "bytes": self.bytes, "chats": self.chats,
                            "omitted": self.omitted, "warnings": self.warnings, "warning_count": self.warning_count,
                            "scan": {"files_bytes": self.scanned, "history_bytes": self.history_scanned,
-                                    "limit_per_kind": SCAN_TOTAL, "best_effort": True}}
+                                    "limit_per_kind": SCAN_TOTAL, "partial_files": self.partial, "best_effort": True}}
             self.plan_sha256 = hashlib.sha256(encode(self.public)).hexdigest()
             self.public["plan_sha256"] = self.plan_sha256
         except BaseException:
@@ -162,6 +168,9 @@ class Plan:
             finally:
                 os.close(child)
             return
+        if stat.S_ISLNK(info.st_mode):
+            self.links += 1
+            return
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             self.warn("unsupported_entry_excluded", path=selected, included=False)
             return
@@ -191,10 +200,10 @@ class Plan:
         included = not candidate or selected in self.request["include_sensitive_paths"]
         if candidate:
             self.warn("potential_secret", path=selected, included=included, default_excluded=True)
-        if len(prefix) < info.st_size:
-            self.warn("partial_content_scan", path=selected, included=included)
         if not included:
             return
+        if len(prefix) < info.st_size:
+            self.partial += 1
         self.bytes += info.st_size
         if self.bytes > MAX_BYTES or len(self.entries) >= MAX_ENTRIES:
             raise ValueError("share_content_limit")
