@@ -100,12 +100,9 @@ impl Directory {
         self.0.sync_all()
     }
 
-    /// Hand one finished file or directory to its drive. `settle` makes the
-    /// whole tree durable afterwards; syncing every entry of a project with
-    /// thousands of small files takes minutes.
+    /// Hand one finished file to its drive. `settle` makes the tree durable.
     pub fn flush(file: &File) -> io::Result<()> {
-        // Linux flushes the filesystem once, in `settle`.
-        if cfg!(target_os = "linux") || unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
             return Ok(());
         }
         Err(io::Error::last_os_error())
@@ -115,14 +112,17 @@ impl Directory {
         Self::flush(&self.0)
     }
 
-    /// Everything written below this directory is on permanent storage when
-    /// this returns. The directory must have been open before the writes, so a
-    /// failed write is reported here.
-    pub fn settle(&self) -> io::Result<()> {
+    /// Everything flushed below this directory is on permanent storage when
+    /// this returns. With `unflushed`, so is everything else on the same
+    /// filesystem. Linux reports a failed write only to a descriptor that was
+    /// open before it, as this directory is.
+    pub fn settle(&self, unflushed: bool) -> io::Result<()> {
         #[cfg(target_os = "linux")]
-        if unsafe { libc::syncfs(self.0.as_raw_fd()) } != 0 {
+        if unflushed && unsafe { libc::syncfs(self.0.as_raw_fd()) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        #[cfg(not(target_os = "linux"))]
+        debug_assert!(!unflushed);
         // On macOS this also flushes the drive's own buffer.
         self.sync()
     }

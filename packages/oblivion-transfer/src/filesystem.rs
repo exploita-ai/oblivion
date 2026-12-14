@@ -678,6 +678,10 @@ fn receive_transaction(
     transaction: &Directory,
 ) -> io::Result<()> {
     let pending = transaction.create_directory("pending")?;
+    // Flushing entries one by one takes minutes for a project with thousands
+    // of small files. Flushing the filesystem once can make a small copy wait
+    // for everything else that is being written, so only a large one does it.
+    let together = cfg!(target_os = "linux") && manifest.entries().len() > 256;
     for entry in manifest.entries() {
         let mut components = entry.path().split('/').peekable();
         let mut parent = pending.clone()?;
@@ -696,7 +700,9 @@ fn receive_transaction(
                         &copy_hash(reader, &mut file, *size)? == sha256,
                         "digest_mismatch",
                     )?;
-                    Directory::flush(&file)?;
+                    if !together {
+                        Directory::flush(&file)?;
+                    }
                 }
             }
         }
@@ -705,7 +711,7 @@ fn receive_transaction(
     reader.read_exact(&mut end)?;
     require(&end == END, "transfer_incomplete")?;
     // Nothing is visible before this rename, so the tree is made durable once.
-    if cfg!(not(target_os = "linux")) {
+    if !together {
         for entry in manifest.entries() {
             if let Entry::Directory { path } = entry {
                 let mut directory = pending.clone()?;
@@ -716,7 +722,7 @@ fn receive_transaction(
             }
         }
     }
-    pending.settle()?;
+    pending.settle(together)?;
     transaction.rename("pending", "files")?;
     transaction.sync()
 }
