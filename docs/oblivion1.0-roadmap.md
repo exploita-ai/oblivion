@@ -1,5 +1,7 @@
 # Oblivion 1.0 — Roadmap
 
+> Internal roadmap, written in Italian. For the public status in English, see [the 1.0 preview](PREVIEW.md).
+
 Documento di prodotto e piano aggiornato il 12 novembre 2026. La baseline pubblicata è `v0.1.0-beta.3`. Ogni evidenza mantiene la propria data e revisione nella matrice di accettazione. Lo stato qui sotto distingue il codice disponibile, le prove riuscite e i gate ancora aperti. Le sezioni 1–8 descrivono il contratto di prodotto.
 
 L’utente installa Oblivion, scrive `oblivion run codex` nel proprio terminale e usa la TUI ufficiale di Codex dentro una VM isolata. Può fare lo stesso con Claude Code e OpenCode 2, ritrovare le proprie conversazioni, dare agli agent file su cui lavorare e chiudere il lavoro in un volume cifrato. Oblivion prepara VM, storage e rete. Chi preferisce avviare il computer da un sistema dedicato trova il launcher preinstallato su Debian Live. Desktop e Live avviano entrambi una VM controller Debian headless, al cui interno girano le VM delle Safe e i gateway dedicati. Sulla Live una partizione dati della stessa USB di avvio conserva i dati cifrati di Oblivion fra gli avvii.

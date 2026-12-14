@@ -5,38 +5,27 @@ ID signing and notarization are optional distribution improvements, not required
 to qualify this CLI installation path. Neither the bootstrap nor native installer
 removes quarantine, changes Gatekeeper policy or grants itself privileges.
 
-## Publication status
+## Install
 
-The bootstrap is being prepared on the development branch. It is not yet
-available from `main`, and the RC2 release is a draft. Do not describe the
-commands below as a published installation service until the source and release
-assets are public. The published beta is intentionally rejected by this 1.0
-installer; there is no beta migration or compatibility path.
-
-The intended command **after publication** is:
+The public preview is a release candidate, so the command names its exact tag:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/exploita-ai/oblivion/main/install.sh | bash
+  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0-rc.3/install.sh \
+  | bash -s -- --version v1.0.0-rc.3
 ```
 
-It selects GitHub's latest published stable release and accepts only 1.x tags.
-To select an immutable release explicitly, use a bootstrap from that tag:
+Without `--version`, the bootstrap selects GitHub's latest stable release and
+accepts only 1.x tags. It reports an error until 1.0 is published. The 0.1 beta
+is intentionally rejected; there is no beta migration or compatibility path.
 
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0/install.sh \
-  | bash -s -- --version v1.0.0
-```
-
-For an RC, use its exact public tag with `--version v1.0.0-rc.N`. A draft or
-missing asset produces an error before installation. The script does not read
-GitHub credentials or attempt to access draft releases. For source review or
-local development, run `bash install.sh --help`; a downloaded script can also
-be inspected before running it with `bash install.sh --version TAG`.
-From a checkout, use `sh setup_mac_os.sh --asset FILE.tar` with a trusted local
-build and its `.sha256` sidecar, or add `--check` to verify the delivery without
-installing. The checkout script calls the same bootstrap.
+A draft or missing asset produces an error before installation. The script does
+not read GitHub credentials or attempt to access draft releases. To read it
+first, download it and run `bash install.sh --help`, then
+`bash install.sh --version TAG`. From a checkout, use
+`sh setup_mac_os.sh --asset FILE.tar` with a trusted local build and its
+`.sha256` sidecar, or add `--check` to verify the delivery without installing.
+The checkout script calls the same bootstrap.
 
 ## What the bootstrap does
 

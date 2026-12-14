@@ -1,5 +1,7 @@
 # RC2 — collaudo macOS Apple Silicon
 
+> Internal test log, written in Italian. For the public status in English, see [the 1.0 preview](../PREVIEW.md).
+
 Registro del 12 novembre 2026. **La piattaforma non è ancora qualificata.**
 Le prove qui descritte eseguono i binari del bundle RC2 e il controller
 distribuito, con due archivi nuovi e sintetici. Il deploy usa percorsi separati

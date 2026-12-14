@@ -1,5 +1,7 @@
 # Collaudo di Oblivion 1.0
 
+> Internal acceptance matrix, written in Italian. For the public status in English, see [the 1.0 preview](PREVIEW.md).
+
 La [roadmap](oblivion1.0-roadmap.md) descrive cosa entra nella 1.0. Questa lista specifica come verificarlo. Il [registro tecnico](STATUS.md) conserva le prove precedenti su codice, fixture e VM.
 
 Le prove **Browser** usano il binario Oblivion installato e le TUI native dentro un terminale del browser collegato al runtime reale. Le prove **Desktop**, **CLI**, **Lab** e **Live** richiedono le superfici indicate nella tabella. Un esito vale per il flusso, la build e la piattaforma registrati.

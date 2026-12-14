@@ -1,5 +1,7 @@
 # Oblivion 1.0 status
 
+> Engineering record. For a short summary, see [the 1.0 preview](PREVIEW.md).
+
 Updated 5 November 2026. The current source is a development refactor. Published
 0.x images are the earlier Live-only product; they are not releases of the native
 privacy framework. Use the [roadmap](oblivion1.0-roadmap.md) as the authoritative

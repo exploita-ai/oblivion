@@ -12,52 +12,60 @@
 <p align="center">
   <a href="https://github.com/exploita-ai/oblivion/actions/workflows/oblivion-check.yml"><img alt="Source checks" src="https://github.com/exploita-ai/oblivion/actions/workflows/oblivion-check.yml/badge.svg?branch=dev"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/Oblivion-MIT-d32f2f.svg"></a>
-  <a href="docs/oblivion1.0-roadmap.md"><img alt="Status: 1.0 in development" src="https://img.shields.io/badge/status-1.0%20in%20development-d32f2f.svg"></a>
+  <a href="docs/PREVIEW.md"><img alt="Status: 1.0 public preview" src="https://img.shields.io/badge/status-1.0%20public%20preview-d32f2f.svg"></a>
   <a href="https://github.com/exploita-ai/oblivion/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/exploita-ai/oblivion?color=d32f2f"></a>
 </p>
 
 ```sh
-# Create a new Safe and run the official client inside it
+# Create an encrypted workspace and start the official client inside it
 oblivion run --name research codex
 
-# Use the same encrypted workspace with another agent
+# Use the same workspace with another agent
 oblivion run --safe research claude
 
-# Pass native agent arguments unchanged
-oblivion run --safe research codex resume YOUR_NATIVE_SESSION_ID
-oblivion run --safe research opencode2 --help
+# Everything after the agent name reaches the client unchanged
+oblivion run --safe research codex resume --last
 
-# Or open Oblivion's terminal manager
+# Or open the terminal manager
 oblivion
 ```
 
-**Oblivion 1.0 is in development. These examples describe the current source,
-not a released desktop installer.** Native VM qualification and native chat
-persistence after restart remain unfinished acceptance gates. Published
-[0.x releases](https://github.com/exploita-ai/oblivion/releases) contain the
-previous Live-only product and its modified OpenCode client. They do not contain
-this launcher. The [roadmap](docs/oblivion1.0-roadmap.md) records implementation
-progress, open issues and release acceptance gates.
+A coding agent runs commands, installs packages and reads files with your
+permissions. Oblivion gives it a Linux machine of its own instead of yours: a
+virtual machine with an encrypted disk, no view of your home folder, and a
+network path that goes through Tor or your own proxy.
 
-### Desktop setup
+## Install the preview
 
-From a checkout, use the script for your host:
+Oblivion 1.0 is a **public preview for Apple Silicon Macs**. You need:
 
-| Host | Setup command |
-| --- | --- |
-| Debian-based Linux (amd64 or arm64, nested KVM) | `sh setup_linux.sh` |
-| Apple Silicon (macOS 15+ with nested virtualization) | `sh setup_mac_os.sh` |
+- a Mac with an M3 chip or newer, on macOS 15 or newer (Oblivion runs virtual
+  machines inside a virtual machine, which older chips do not support);
+- 16 GB of memory or more: the virtual machine that holds your Safes uses 6 GB;
+- about 10 GB of free disk space. The download is about 1.8 GB.
 
-These commands default to the latest public stable 1.x release. Until one is
-available, use `--asset FILE` with a trusted build and its matching
-`FILE.sha256`, or `--version TAG` for an explicitly published RC.
-Use `--check` to verify the asset without installing. See
-[desktop setup and requirements](docs/DESKTOP.md#install-and-update-on-macos-and-linux).
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL \
+  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0-rc.3/install.sh \
+  | bash -s -- --version v1.0.0-rc.3
+```
 
-On a prepared installation, the first new-Safe launch guides you through
-encrypted-storage setup and unlock. `--ephemeral` starts in RAM without opening
-the persistent archive. An existing `--safe` request never creates a replacement
-when its archive or name is missing.
+The installer checks the SHA-256 of the download, does not ask for your
+password and does not change macOS security settings. The command is installed
+at `~/.local/bin/oblivion`. Then run:
+
+```sh
+oblivion run codex
+```
+
+The first launch creates your encrypted archive, asks you to choose its
+password and opens Codex. Sign in with your own provider account inside the
+Safe. To try Oblivion without saving anything, use
+`oblivion run --ephemeral codex`.
+
+**Before you rely on it**, read [what the preview does not guarantee yet](docs/PREVIEW.md).
+Oblivion has not received an independent security audit. A lost password cannot
+be recovered: keep your own copy of important work.
 
 ## What is a Safe?
 
@@ -88,7 +96,7 @@ Your terminal / Debian Live terminal
                └─ Safe B: VM + encrypted disk + gateway
 ```
 
-## Built into the stack
+## What you get
 
 | Capability | Boundary |
 | --- | --- |
@@ -104,26 +112,12 @@ Your terminal / Debian Live terminal
 | **Personal backup** | [Copy the complete closed encrypted volume](docs/BACKUPS.md) through a revocable private stream. Restore the original identity using its original password; native credentials may be included. |
 | **Family passwords** | [Review and change one local family's password](docs/PASSWORDS.md), with explicit recovery after interruption. Existing backup passwords and data keys are unchanged. |
 
-Agent wrappers run the official clients directly. There is no shared-history
-watcher, prompt-admission hook or cross-agent replication. Share transfers each
-conversation for its original agent; it does not create a common resume catalog.
+Each client keeps its own conversations and its own resume command. Oblivion does
+not convert or synchronize conversations between agents.
 
-These are source capabilities with different levels of verification. Component
-checks do not establish that the complete installed product is ready for
-sensitive use. See the roadmap for the exact remaining VM and hardware gates.
-
-Agent-created Safes are marked in the manager. Their inspector separates parent,
-requested client, storage and creation record from the actual VM and managed-job
-state. Creation can delegate the requested client's supported credential and
-start the saved task in the child's own VM. Missing or unsupported login leaves
-an explicit authentication requirement. The inspector also supports offline
-review and manual start or recovery of a saved task.
-An uncertain submission is reconciled with the same request; a new attempt
-requires a confirmed failure or cancellation and an explicit retry. Back leaves
-the job active; inactivity locking still stops work. Startup observations are
-separate from actual guest job outcomes. Native login remains a fallback where
-credential-only delegation is unavailable. This path still needs installed-VM
-and real-provider qualification. See [provider limits](docs/PROVIDERS.md).
+An agent can ask for a child Safe to work in. Child Safes are marked in the
+manager, have their own disk and network, and stop when you lock the parent. See
+[provider limits](docs/PROVIDERS.md) for how a child signs in.
 
 ## Networking
 
@@ -167,82 +161,24 @@ welcome screen; it does not assert that a provider is reachable.
 
 ## Files and authentication
 
-Authenticate through each official agent inside the Safe. Oblivion does not
-replace provider login flows or reuse the desktop's agent profile. Provider
-accounts, permissions and billing remain yours. The clients' own licenses and
-service terms still apply.
+Sign in through each official client inside the Safe. Oblivion does not replace
+provider login or read the profiles on your Mac. Provider accounts, permissions
+and billing remain yours, and each client's license and service terms apply.
+
+Nothing on your computer is mounted in a Safe. Files enter and leave only when
+you copy them:
 
 ```sh
 oblivion safe open research
 oblivion files import --safe research --source ./project --name project
-oblivion files list --safe research workspace/project --json
 oblivion files export --safe research --path workspace/project --destination ./exports
-
-# Copy selections from different folders into one reviewed collection
-oblivion files import --safe research --source ./project --source ./notes --name research
 oblivion close research
 ```
 
-Imported files enter the Safe only through an explicit copy. Export destinations
-must already exist. Files shared by agents in one Safe remain shared by those
-agents; they can read and modify them according to guest permissions.
-
-Files lets you select items across directories and pages, inspect the selected
-items, and name a collection before review. The CLI repeats `--source` for import
-or `--path` for export; multiple selections require `--name`. One approved
-manifest covers the whole collection, including destination names and overlapping
-selections. A single selected item keeps its existing layout.
-
-In the manager, open **Files → Import**. In terminals that send a bracketed
-paste on drop, drop files or folders into the picker. Review the resolved
-paths and add them to your selection. **P** opens **Enter path** to type,
-paste or drop one local path or `file://` URL. Both paths lead to the same
-copy review and approval.
-
-While attached to an agent or shell, **F7** opens Files and **F9** opens Network
-for its Safe. **Esc** returns to the guest terminal.
-
-Before approval, Oblivion prepares the selected content and shows recursive file
-and folder counts, total bytes and the manifest digest. The same prepared
-selection is used for the copy. The manager stays visible during preparation
-and transfer, reports actual document bytes, and offers **Cancel**. Transferred
-bytes reaching the total is followed by verification and publication, not an
-immediate success claim. Cancellation near publication is reconciled against
-the recorded outcome.
-
-Terminal copies ask for confirmation after this review. Use `--yes` only to
-approve an explicit unattended import or export. The manager uses its own
-bounded event/approval channel and does not accept that bypass.
-
-**Files → Transfers and recovery** checks the receiver's recorded outcome after
-a copy, including a lost final reply. It can finish publication of a verified
-copy without copying its source again, or discard only private incomplete
-staging. Published output is kept. The latest 32 operation references stay in the
-manager's RAM with their source details. After restarting the manager, **In this
-Safe** lists the import records still held by the receiver. **Choose export
-folder** reads export records only inside the directory you select again; no
-global list of destination paths is saved. Select a record to check its current
-outcome before recovery or discard. Listing alone never starts a copy.
-
-```sh
-oblivion files transfers --safe research --json
-oblivion files transfers --safe research --destination ./exports --json
-oblivion files status --safe research --operation COPY_ID --json
-oblivion files recover --safe research --operation COPY_ID
-oblivion files discard --safe research --operation COPY_ID
-```
-
-Open the Safe first. For an export, add `--destination ./exports` to identify
-its original destination directory. Recovery checks the current Safe opening
-and the recorded destination identity. A published receipt describes the
-original copy; it does not certify later edits to those files. An unknown result
-does not trigger another copy automatically.
-
-When choosing an agent in an existing Safe, **Enter** starts a new conversation
-and **C** continues that agent's latest conversation for its current workspace.
-Saved tasks can reopen their recorded native chat after completion and verified
-cleanup, without submitting the task again. Each agent retains its native
-history picker.
+Oblivion shows what will be copied, with file counts, total size and a digest,
+and asks for confirmation. While an agent is running, **F7** opens Files and
+**F9** opens Network; **Esc** returns to the agent. See
+[copying files](docs/FILES.md) for selections, recovery and unattended copies.
 
 Share differs from a personal backup: a full disk backup can contain saved
 provider credentials. Share selects portable conversations and files, excluding
@@ -264,8 +200,6 @@ sharing passphrase. The receiver chooses a new password for the imported Safes.
 Existing Safes remain intact; imported Safes get new identities and keys and
 start offline. Importing application lock settings requires `--apply-settings`.
 See [Share and recovery](docs/SHARING.md) for selection and interrupted imports.
-These paths are implemented in source; acceptance between two installed
-Oblivion instances remains a release gate.
 
 ## Privacy model
 
@@ -284,25 +218,29 @@ Oblivion protects storage boundaries and controls a Safe's network path. It is
 - A closed Safe's disk is not mounted by the controller or desktop. Cleanup
   failures remain visible as recovery states rather than successful locks.
 
-Oblivion has not received an independent security audit. Avoid irreplaceable
-secrets while the implementation and its release gates remain experimental.
-Local inference is deferred until after 1.0.
+Oblivion has not received an independent security audit. Local inference is not
+part of 1.0.
 
-## Platform status
+## Platforms
 
-The first 1.0 release will include only platforms that pass their acceptance
-gates. Other targets remain experimental and are qualified separately.
-
-| Environment | Current source status |
+| Platform | Status |
 | --- | --- |
-| **Debian Live, amd64 / arm64** | Image build path retained for the shared stack; new 1.0 images still need end-to-end qualification. |
-| **Debian controller package, amd64 / arm64** | Development `.deb` source and package lifecycle fixtures implemented for the trusted controller layer. Real-role and hardware acceptance remain open. |
-| **Linux desktop, x86_64 / ARM64** | Native headless QEMU/KVM helper implemented; actual hardware acceptance remains open. |
-| **macOS, Apple Silicon** | Native Virtualization.framework helper and nested Safes exercised on the diagnostic Mac build. The distribution profile and full installed-product acceptance remain open. |
-| **Windows** | HCS backend, command entrypoint, manager, Files endpoints, privilege broker and software lifecycle implemented in source. Experimental; installed Hyper-V, permission and platform qualification remain open. See [Windows](docs/WINDOWS.md). |
+| **macOS, Apple Silicon (M3 or newer)** | Public preview |
+| **Linux desktop, x86_64 and ARM64** | Builds from source. Not tested enough to publish. |
+| **Windows** | Builds from source. Not tested enough to publish. See [Windows](docs/WINDOWS.md). |
+| **Oblivion Live, a bootable USB system** | Builds from source. The 0.1 beta images on the releases page are the previous product. |
 
-Hardware virtualization is required. There is no automatic software-emulation
-fallback. Emulator-only development tests do not qualify a platform.
+Each platform is published when it passes its own tests. Hardware virtualization
+is required everywhere; there is no slower software fallback.
+
+## Documentation
+
+- [Preview status and known limits](docs/PREVIEW.md)
+- [Command reference](docs/CLI.md)
+- [Agents and providers](docs/PROVIDERS.md)
+- [Copying files](docs/FILES.md), [Share](docs/SHARING.md), [backups](docs/BACKUPS.md) and [passwords](docs/PASSWORDS.md)
+- [Architecture](docs/ARCHITECTURE.md) and [security policy](SECURITY.md)
+- [Mac installation in detail](docs/MACOS-DISTRIBUTION.md)
 
 ## Build and contribute
 
@@ -340,13 +278,24 @@ the shared runtime, desktop and Live components, historical documents and
 generated artifacts; the [development guide](docs/DEVELOPMENT.md) explains
 checks and preview workflows.
 
-Contributions should target `dev`, use synthetic fixtures and document the trust
-boundary affected by a change. See [CONTRIBUTING.md](CONTRIBUTING.md), the
-[1.0 roadmap](docs/oblivion1.0-roadmap.md), and the component READMEs under
-`packages/oblivion-*`. Good first contributions include reproducible platform
-reports, terminal interaction bugs and tests of interrupted cleanup.
+Contributions target `dev`, use synthetic fixtures and describe the trust boundary
+a change affects. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Good first
+contributions are reproducible platform reports, terminal interaction bugs and
+tests of interrupted cleanup. Report vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md).
 
-Oblivion's source is MIT licensed. Retained OpenCode UI utilities, Termcn-derived
-components, terminal/clipboard components and other third-party code retain
-their notices. Official agent binaries and Debian packages retain their own
-licenses and terms. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+## Who makes it
+
+Oblivion is an open-source project by [Exploita](https://exploita.ai), which
+builds AI agents for security work: [web application testing](https://exploita.ai/products/web-security),
+[internal networks](https://exploita.ai/products/edge) and
+[reverse engineering](https://exploita.ai/products/rea). Oblivion runs on your
+own computer. It needs no Exploita account and sends nothing to Exploita.
+
+Oblivion is not affiliated with OpenAI, Anthropic or the OpenCode project.
+Codex and Claude Code are products of their owners, with their own licenses and
+terms.
+
+Oblivion's source is MIT licensed. Third-party components, official clients and
+Debian packages keep their own licenses. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE).

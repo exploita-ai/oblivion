@@ -1,10 +1,10 @@
 # Security policy
 
-Oblivion 1.0 is security software under development. Published 0.x images belong
-to the previous Live-only product; this policy describes the current source.
-It has not received an independent audit and should not yet be trusted with
-high-risk or irreplaceable secrets. Installed-product qualification is tracked
-in the [acceptance matrix](docs/ACCEPTANCE.md).
+Oblivion 1.0 is in public preview. Published 0.x images belong to the previous
+Live-only product and receive no fixes; this policy describes the current source.
+Oblivion has not received an independent audit and should not yet be trusted with
+high-risk or irreplaceable secrets. See
+[what has been tested and what has not](docs/PREVIEW.md).
 
 ## Reporting a vulnerability
 
