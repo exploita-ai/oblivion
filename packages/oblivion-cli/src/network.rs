@@ -88,7 +88,7 @@ pub fn execute<R: run::Runtime>(
     if !state.app_open {
         return Err("Unlock Oblivion before selecting a Safe".into());
     }
-    let id = state.find_safe(&command.safe)?.ok_or("Safe not found")?;
+    let id = state.safe(&command.safe)?;
     let opened = state
         .open_sessions
         .iter()

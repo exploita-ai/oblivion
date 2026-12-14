@@ -70,7 +70,7 @@ pub fn execute<R: run::Runtime>(
     if !state.app_open || state.recovery_required {
         return Err("Unlock Oblivion and complete recovery before reviewing a saved task".into());
     }
-    let id = state.find_safe(&command.name)?.ok_or("Safe not found")?;
+    let id = state.safe(&command.name)?;
     if !valid_id(&id) {
         return Err("invalid_safe_id".into());
     }

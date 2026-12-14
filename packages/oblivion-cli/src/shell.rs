@@ -57,7 +57,7 @@ pub fn execute<R: run::Runtime>(
     if state.recovery_required {
         return Err("Oblivion requires recovery before opening a Safe".into());
     }
-    let id = state.find_safe(&options.safe)?.ok_or("Safe not found")?;
+    let id = state.safe(&options.safe)?;
     let active = state
         .open_sessions
         .iter()

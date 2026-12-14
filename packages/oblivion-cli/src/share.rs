@@ -51,10 +51,10 @@ where
     let state = writable_state(runtime)?;
     let selector = match selector {
         Selector::Safe(name) => ExportSelection::Safe {
-            safe_id: state.find_safe(&name)?.ok_or("Safe not found")?,
+            safe_id: state.safe(&name)?,
         },
         Selector::Branch(name) => ExportSelection::Branch {
-            safe_id: state.find_safe(&name)?.ok_or("Safe not found")?,
+            safe_id: state.safe(&name)?,
         },
         Selector::All { include_settings } => ExportSelection::All { include_settings },
     };

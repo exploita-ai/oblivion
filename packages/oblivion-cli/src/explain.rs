@@ -16,6 +16,9 @@ pub fn explain(error: &str) -> String {
         "agent_not_ready" => {
             "This Safe is not answering. Wait for the work inside it to finish, or close it and open it again."
         }
+        "documents_not_ready" => {
+            "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed."
+        }
         "vm_shutdown_timeout" => {
             "This Safe is not answering and could not close. Run oblivion lock to stop it and lock everything; unsaved work in it is lost."
         }
@@ -46,6 +49,14 @@ pub fn explain(error: &str) -> String {
         }
         "insufficient_space" => "The encrypted archive has no room for this Safe.",
         "safe_not_found" => "There is no Safe with this ID. Run oblivion status to list your Safes.",
+        "safe_must_be_closed" => "This Safe is open. Run oblivion close NAME first.",
+        "output_exists" => "A file with this name already exists. Nothing was replaced. Choose another name.",
+        "not_a_personal_backup" | "invalid_encrypted_volume" => {
+            "This file is not a personal backup of a Safe. Nothing was imported."
+        }
+        "proxy_profile_not_found" => "There is no saved proxy with this name. Run oblivion proxy list.",
+        "invalid_session_title" => "Choose a name of 1 to 80 characters, without spaces at the start or the end.",
+        "invalid_idle_preferences" => "Use whole minutes from 0 to 1440. 0 turns that automatic lock off.",
         "general_not_open" => "Oblivion is locked. Run oblivion unlock first.",
         "general_already_exists" => "The encrypted archive already exists. Run oblivion unlock.",
         "controller_busy" | "runtime_busy" => {
@@ -53,6 +64,10 @@ pub fn explain(error: &str) -> String {
         }
         "vm_start_failed" | "vm_start_timeout" => {
             "The Safe's virtual machine did not start. Nothing was changed."
+        }
+        // A path the person typed, not a code to report.
+        "No such file or directory (os error 2)" => {
+            return "There is no file or folder at this path. Nothing was changed.".into();
         }
         _ => return error.into(),
     };
@@ -105,5 +120,9 @@ mod tests {
         );
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
+        assert_eq!(
+            explain("No such file or directory (os error 2)"),
+            "There is no file or folder at this path. Nothing was changed."
+        );
     }
 }

@@ -27,7 +27,8 @@ impl Source {
             "invalid_backup_limit",
         )?;
         let size = input.size()?;
-        require((32 * 1024 * 1024..=maximum).contains(&size), "byte_limit")?;
+        require(size >= 32 * 1024 * 1024, "not_a_personal_backup")?;
+        require(size <= maximum, "byte_limit")?;
         input.rewind()?;
         let mut magic = [0; 8];
         input.read_exact(&mut magic)?;

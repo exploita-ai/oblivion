@@ -293,7 +293,7 @@ impl<S: Copy> Target<S> {
 
 pub fn target<C: Controller>(controller: &mut C, name: &str) -> Result<Target<C::Slot>> {
     let state = controller::status(controller)?;
-    let id = state.find_safe(name)?.ok_or("Safe not found")?;
+    let id = state.safe(name)?;
     if !valid_id(&id) {
         return Err("invalid_safe_id".into());
     }

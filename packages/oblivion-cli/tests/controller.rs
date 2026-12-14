@@ -78,6 +78,18 @@ fn one_safe_read_model_deduplicates_existing_and_open_safes_and_includes_ram_chi
 }
 
 #[test]
+fn a_locked_archive_does_not_claim_that_a_safe_is_missing() {
+    let mut state = serde_json::from_value::<State<u8>>(state()).unwrap();
+    assert_eq!(state.safe("GB").unwrap(), "a".repeat(32));
+    assert_eq!(state.safe("missing").unwrap_err().to_string(), "Safe not found");
+    state.app_open = false;
+    assert_eq!(
+        state.safe("GB").unwrap_err().to_string(),
+        "Oblivion is locked. Run oblivion unlock."
+    );
+}
+
+#[test]
 fn duplicate_titles_are_ambiguous_and_failed_child_state_remains_explicit() {
     let mut state = serde_json::from_value::<State<u8>>(state()).unwrap();
     state.session_titles.insert("b".repeat(32), "GB".into());

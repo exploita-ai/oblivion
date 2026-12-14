@@ -148,7 +148,7 @@ pub fn execute<R: Runtime>(
             )
         }
         Action::Preview { ref safe } | Action::Change { ref safe, .. } => {
-            let id = state.find_safe(&safe)?.ok_or("Safe not found")?;
+            let id = state.safe(&safe)?;
             if !valid_id(&id) {
                 return Err("invalid_safe_id".into());
             }

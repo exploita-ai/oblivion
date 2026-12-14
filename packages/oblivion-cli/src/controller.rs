@@ -107,6 +107,15 @@ impl<S> State<S> {
             _ => Err("Ambiguous Safe name. Use its full identifier.".into()),
         }
     }
+
+    /// The Safe a command names. A locked archive does not list its Safes, so
+    /// saying that this one does not exist would be wrong.
+    pub fn safe(&self, name: &str) -> Result<String> {
+        if !self.app_open {
+            return Err("Oblivion is locked. Run oblivion unlock.".into());
+        }
+        Ok(self.find_safe(name)?.ok_or("Safe not found")?)
+    }
 }
 
 pub fn status<C: Controller>(controller: &mut C) -> Result<State<C::Slot>> {
@@ -205,7 +214,7 @@ pub fn execute<C: Controller>(
         }
         Command::Close { name } => {
             let state = status(controller)?;
-            let id = state.find_safe(&name)?.ok_or("Safe not found")?;
+            let id = state.safe(&name)?;
             let opened = state
                 .open_sessions
                 .iter()

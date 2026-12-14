@@ -71,7 +71,7 @@ where
     }
     match command {
         Command::Export { safe, path } => {
-            let id = state.find_safe(&safe)?.ok_or("Safe not found")?;
+            let id = state.safe(&safe)?;
             if !state.sessions.contains(&id) {
                 return Err("Personal backups require a persistent Safe".into());
             }
