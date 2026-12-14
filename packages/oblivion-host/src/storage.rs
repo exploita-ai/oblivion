@@ -19,6 +19,8 @@ const RECOVERY: &str = "/run/oblivion/recovery-required";
 const MOUNT: &str = "/run/oblivion/general";
 const PROFILE: &str = "/run/oblivion/general/profile";
 const EPHEMERAL: &str = "/run/oblivion/ephemeral.luks";
+/// Services inside a Safe stop within five seconds; the rest is for its disk.
+const SETTLE: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024 * 1024;
 const RAM_PROFILE_RESERVE_MIB: u64 = 16;
 const CHILD_LIMIT: usize = 128;
@@ -2752,9 +2754,11 @@ impl Config {
         let was_writable = matches!(mount_mode(), Ok(MountMode::ReadWrite));
         let backups = crate::ipc::stop_backups();
         let mut failure = backups.as_ref().err().map(|error| Error(error.0));
-        let mut checkpoint = true;
-        for value in 0..scope::LIMIT {
-            match scope::within(scope::Slot::try_from(value).map_err(Error)?, || self.close_slot(true)) {
+        let slots = (0..scope::LIMIT).map(scope::Slot::try_from)
+            .collect::<std::result::Result<Vec<_>, _>>().map_err(Error)?;
+        let mut checkpoint = self.settle(&slots, true);
+        for slot in slots {
+            match scope::within(slot, || self.close_slot(true)) {
                 Err(error) => failure = Some(error),
                 Ok(saved) => checkpoint &= saved,
             }
@@ -2795,7 +2799,9 @@ impl Config {
         let branch = safe_branch(&records, &root)?;
         let opened = open_sessions()?;
         let mut failure = None;
-        let mut checkpoint = true;
+        let mut checkpoint = !force || self.settle(&opened.iter()
+            .filter(|entry| branch.iter().any(|(id, _)| entry.id.as_ref() == Some(id)))
+            .map(|entry| entry.slot).collect::<Vec<_>>(), discard_ram);
         for (id, _) in &branch {
             for entry in opened.iter().filter(|entry| entry.id.as_ref() == Some(id)) {
                 match scope::within(entry.slot, || self.close_slot(force)) {
@@ -5222,6 +5228,31 @@ impl Config {
     fn admit_memory(&self, reserved: u64, additional: u64, peak: u64, error: &'static str) -> Result<()> {
         let memory = fs::read_to_string("/proc/meminfo").map_err(|_| Error("memory_unavailable"))?;
         memory_admission(&memory, reserved, additional, peak, error)
+    }
+
+    /// A forced stop cuts the power of a Safe: everything its guest still holds
+    /// in memory is lost, which is up to half a minute of work. Take the network
+    /// away first, then give all the persistent Safes one shared moment to save.
+    /// The caller stops whatever is still running, so a lock stays a lock.
+    /// Work that is about to be discarded with its volume is not waited for.
+    fn settle(&self, slots: &[scope::Slot], discard_ram: bool) -> bool {
+        if self.vm.is_none() { return true }
+        let running = || !crate::vm::stopped().unwrap_or(false);
+        let mut checkpoint = true;
+        let mut saving = Vec::new();
+        for slot in slots {
+            scope::within(*slot, || {
+                let disposable = discard_ram && ephemeral_session().unwrap_or(false);
+                if disposable || !mapping_open("oblivion-session").unwrap_or(false) || !running() { return }
+                if self.gateway.is_some() { checkpoint &= crate::gateway::shutdown().unwrap_or(false); }
+                if crate::vm::power_down().is_ok() { saving.push(*slot); }
+            });
+        }
+        let deadline = Instant::now() + SETTLE;
+        while saving.iter().any(|slot| scope::within(*slot, running)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        checkpoint
     }
 
     fn close_slot(&self, force: bool) -> Result<bool> {

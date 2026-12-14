@@ -56,6 +56,9 @@ builds of this preview:
 - **The automatic lock stops agents.** A Safe locks after 15 minutes without
   keyboard, mouse or paste input, even while an agent works. Change it in
   Settings or with `oblivion settings idle`.
+- **A crash or a power cut can lose the last minute of work.** Locking, closing
+  and shutting the Mac down save first. After a crash, Oblivion asks you to run
+  `oblivion repair-backing` before it opens again.
 - **The first connection can be slow.** A Safe usually connects through Tor in
   less than a minute; we also saw almost three. Some sites and providers refuse or
   limit Tor exits, including the free models of OpenCode.

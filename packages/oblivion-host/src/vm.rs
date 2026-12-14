@@ -311,9 +311,11 @@ impl Config {
         );
         if matches!(role, Role::Session) {
             args.extend([
-                // Controller ExecStopPost waits for this VM to stop. An
-                // ordering dependency would defer that stop until the
-                // controller finished, deadlocking verified recovery.
+                // When the computer shuts down, the controller's ExecStopPost
+                // lets this Safe save its files before anything stops its VM.
+                // That cleanup must signal the VM: a stop job would wait for
+                // the controller to finish and deadlock verified recovery.
+                "--property=Before=oblivion-controller.service".to_owned(),
                 format!("--property=BindPaths={DEVICE}:/dev/oblivion-session"),
                 format!("--property=DeviceAllow={DEVICE} rw"),
             ]);
@@ -736,9 +738,30 @@ pub fn stop(force: bool) -> Result<()> {
     stop_role(Role::Session, force)
 }
 
+/// Ask the guest to save its files and power off, without waiting for it.
+pub fn power_down() -> Result<()> {
+    qmp(Role::Session, "system_powerdown").map(drop)
+}
+
 pub fn stop_role(role: Role, force: bool) -> Result<()> {
     if stopped_role(role)? {
         return Ok(());
+    }
+    if force && matches!(role, Role::Session) {
+        for signal in ["SIGTERM", "SIGKILL"] {
+            let sent = execute(
+                "/usr/bin/systemctl",
+                &["kill".to_owned(), "--kill-whom=all".to_owned(), format!("--signal={signal}"), format!("{}.service", role.name())],
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sent.is_ok() && Instant::now() < deadline {
+                if stopped_role(role)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        return require(stopped_role(role)?, "vm_still_running");
     }
     if force {
         execute(

@@ -21,7 +21,7 @@ Safe also accept its full ID from `oblivion safes`.
 | `oblivion safe grow research 4096` | Increase a closed persistent Safe to 4096 MiB. |
 | `oblivion safe delete research` | Delete a closed Safe for good, after you type `DELETE`. Exported backups and Shares are not touched. |
 | `oblivion close research` | Close and lock one Safe. |
-| `oblivion lock` | Close all Safes and lock the archive. |
+| `oblivion lock` | Cut the network, let open Safes save for up to ten seconds, close them and lock the archive. |
 
 Renaming, growing, deleting, backing up, sharing and changing a password need an open
 archive: run `oblivion unlock` first. Without it, `oblivion run`, `safe open` and

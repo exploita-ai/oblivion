@@ -15,10 +15,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MANAGER: &str = "OBLIVION_MANAGER_OWNER";
 static INTENT: OnceLock<Intent> = OnceLock::new();
+static TERMINATED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn terminated(_: libc::c_int) {
+    TERMINATED.store(true, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -684,6 +690,7 @@ fn supervise_backend(
     identity: &identity::Identity,
     generation_id: &str,
     command: Command,
+    terminated: &AtomicBool,
 ) -> Result<()> {
     let mut backend = {
         let _lock = registry.lock()?;
@@ -702,10 +709,26 @@ fn supervise_backend(
         Backend::start(command)?
     };
     let mut idle = false;
+    let mut leaving = false;
     loop {
         let mut pause = Duration::from_millis(250);
         if backend.child.try_wait()?.is_some() {
             break;
+        }
+        if !leaving && terminated.load(Ordering::Relaxed) {
+            leaving = true;
+            // The computer is shutting down. Dropping the lifetime here would
+            // cut the power of every open Safe. The helper turns this signal
+            // into a guest shutdown, which saves and locks them, and it ends
+            // by itself within its own time limit.
+            unsafe { libc::kill(backend.child.id() as libc::pid_t, libc::SIGTERM) };
+            let _lock = registry.lock()?;
+            if let Some(mut generation) = registry.generation()? {
+                if generation.id == generation_id && generation.phase != Phase::Stopping {
+                    generation.phase = Phase::StopRequested;
+                    registry.save(&generation)?;
+                }
+            }
         }
         let decision = (|| -> Result<Decision> {
             let _lock = registry.lock()?;
@@ -844,7 +867,10 @@ pub(super) fn supervise(settings: &Settings, generation_id: &str) -> Result<()> 
         .args(["run", "--config"])
         .arg(super::directory()?.join("vm.json"))
         .args(["--lifetime-fd", "3"]);
-    supervise_backend(&registry, &identity, generation_id, command)
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::signal(signal, terminated as *const () as libc::sighandler_t) };
+    }
+    supervise_backend(&registry, &identity, generation_id, command, &TERMINATED)
 }
 
 enum Decision {
@@ -1100,7 +1126,7 @@ mod tests {
                 ])
                 .arg(marker);
             thread::spawn(move || {
-                supervise_backend(&registry, &own, &generation, command)
+                supervise_backend(&registry, &own, &generation, command, &AtomicBool::new(false))
                     .map_err(|error| error.to_string())
             })
         }
@@ -1183,6 +1209,39 @@ mod tests {
         assert!(!supervisor.is_finished());
         second.close();
         supervisor.join().unwrap().unwrap();
+        assert!(fixture.phase() == Phase::Stopping);
+    }
+
+    #[test]
+    fn a_computer_shutdown_lets_the_backend_save_before_its_lifetime_ends() {
+        let fixture = Fixture::new(Phase::Ready);
+        let client = Client::new();
+        fixture.owner(client.identity(), None, false);
+        let registry = Registry {
+            root: fixture.registry.root.clone(),
+            socket: fixture.registry.socket.clone(),
+            runtime_id: fixture.registry.runtime_id.clone(),
+        };
+        let identity = fixture.generation.supervisor.clone().unwrap();
+        let generation = fixture.generation.id.clone();
+        let mut command = Command::new("/bin/sh");
+        // Losing the lifetime ends this backend at once, as it does a real VM.
+        command.args(["-c", "trap 'sleep 0.6; printf saved > \"$2\"; kill $!; exit 0' TERM; me=$$; \
+            (read -r value <&3; kill -KILL $me) & printf started > \"$1\"; while :; do sleep 0.01; done", "backend"])
+            .arg(fixture.root.join("backend-started"))
+            .arg(fixture.root.join("backend-saved"));
+        let terminated = std::sync::Arc::new(AtomicBool::new(false));
+        let signal = terminated.clone();
+        let supervisor = thread::spawn(move || {
+            supervise_backend(&registry, &identity, &generation, command, &signal)
+                .map_err(|error| error.to_string())
+        });
+        fixture.wait_for(|| fixture.root.join("backend-started").exists());
+        terminated.store(true, Ordering::Relaxed);
+        fixture.wait_for(|| fixture.phase() == Phase::StopRequested);
+        assert!(fixture.registry.active().is_err());
+        supervisor.join().unwrap().unwrap();
+        assert_eq!(fs::read(fixture.root.join("backend-saved")).unwrap(), b"saved");
         assert!(fixture.phase() == Phase::Stopping);
     }
 
@@ -1447,7 +1506,7 @@ mod tests {
             .arg(fixture.root.join("backend-started"))
             .arg(fixture.root.join("backend-exit"));
         let supervisor = thread::spawn(move || {
-            supervise_backend(&registry, &identity, &generation, command)
+            supervise_backend(&registry, &identity, &generation, command, &AtomicBool::new(false))
                 .map_err(|error| error.to_string())
         });
         fixture.wait_for(|| fixture.root.join("backend-started").exists());
