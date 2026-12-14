@@ -130,6 +130,29 @@ pub struct Scan {
     pub best_effort: bool,
 }
 
+/// A person can read a few hundred lines. A longer selection, such as one with
+/// installed packages, is listed down to the deepest level that still fits;
+/// each folder there states how much it holds.
+const LISTED_ENTRIES: usize = 300;
+
+fn listed_depth(manifest: &Manifest) -> Option<usize> {
+    let mut levels = Vec::<usize>::new();
+    for entry in manifest.entries() {
+        let depth = entry.path().matches('/').count();
+        levels.resize(levels.len().max(depth + 1), 0);
+        levels[depth] += 1;
+    }
+    if manifest.entries().len() <= LISTED_ENTRIES {
+        return None;
+    }
+    let mut total = 0;
+    let fitting = levels.iter().take_while(|count| {
+        total += **count;
+        total <= LISTED_ENTRIES
+    });
+    Some(fitting.count().saturating_sub(1))
+}
+
 pub fn show_review(
     output: &mut impl Write,
     title: &str,
@@ -143,7 +166,19 @@ pub fn show_review(
         review.bytes,
         review.chats.len()
     )?;
+    let deepest = listed_depth(manifest);
+    let mut inside = BTreeMap::<&str, usize>::new();
+    if let Some(deepest) = deepest {
+        for entry in manifest.entries() {
+            if let Some((end, _)) = entry.path().match_indices('/').nth(deepest) {
+                *inside.entry(&entry.path()[..end]).or_default() += 1;
+            }
+        }
+    }
     for (index, entry) in manifest.entries().iter().enumerate() {
+        if deepest.is_some_and(|deepest| entry.path().matches('/').count() > deepest) {
+            continue;
+        }
         let number = if selectable_path(entry.path()) {
             format!("F {}", index + 1)
         } else {
@@ -151,13 +186,23 @@ pub fn show_review(
         };
         writeln!(
             output,
-            "  {number} · {:?}{}",
+            "  {number} · {:?}{}{}",
             entry.path(),
             if matches!(entry, Entry::Directory { .. }) {
                 "/"
             } else {
                 ""
-            }
+            },
+            inside
+                .get(entry.path())
+                .map(|count| format!(" · {count} more inside"))
+                .unwrap_or_default()
+        )?;
+    }
+    if deepest.is_some() {
+        writeln!(
+            output,
+            "  Deeper files and folders are counted, not listed. Leave one out with --exclude PATH."
         )?;
     }
     for (index, chat) in review.chats.iter().enumerate() {

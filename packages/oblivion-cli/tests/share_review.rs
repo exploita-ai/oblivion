@@ -145,6 +145,33 @@ fn reviewed_output_is_portable_and_escapes_terminal_controls_in_untrusted_titles
 }
 
 #[test]
+fn a_long_selection_lists_folders_with_their_numbers_and_counts_what_is_inside() {
+    let directory = |path: &str| Entry::Directory { path: path.into() };
+    let mut entries = vec![
+        directory("workspace"),
+        directory("workspace/app"),
+        directory("workspace/app/node_modules"),
+    ];
+    for index in 0..400 {
+        entries.push(directory(&format!("workspace/app/node_modules/p{index:03}")));
+    }
+    entries.push(directory("workspace/app/src"));
+    let manifest = Manifest::new(entries, oblivion_transfer::share::LIMITS).unwrap();
+    let mut value = fixture();
+    value["manifest"] = json!(manifest.entries());
+    value["manifest_sha256"] = json!(manifest.sha256());
+    value["bytes"] = json!(0);
+    let (review, manifest) = validate(value).unwrap();
+    let mut output = Vec::new();
+    show_review(&mut output, "GB", &review, &manifest).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("404 entries"));
+    assert!(output.contains("  F 3 · \"workspace/app/node_modules\"/ · 400 more inside\n"));
+    assert!(output.contains("  F 404 · \"workspace/app/src\"/\n"));
+    assert!(!output.contains("p000") && output.contains("--exclude PATH"));
+}
+
+#[test]
 fn review_binds_manifest_digest_size_request_and_best_effort_scan_limits() {
     for (field, value) in [
         ("version", json!(2)),
