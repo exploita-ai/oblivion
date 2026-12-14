@@ -334,7 +334,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         action: "Choose destination", run: shareAll },
       { name: "Share imports", description: "Inspect pending and interrupted imports, or discard unpublished data explicitly. Completed imports are read-only.", disabled: state()?.app_mode === "ram-only" ? "Unlock your encrypted archive to inspect Share imports." : undefined,
         action: "Inspect imports", run: () => section("imports") },
-      { name: "Family passwords", description: "Review the selected Safe's local family, change its shared password, or recover an interrupted update. Old backups retain their password.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
+      { name: "Change password", description: "Change the password of the selected Safe and of the Safes created from it, or recover an interrupted change. Old backups keep their password.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
         action: "Review family and recovery", run: () => section("password") },
       ...(safe() && state()?.app_mode === "persistent" ? [{ name: "Delete Safe", description: "Remove this Safe, its files, conversations and logins for good. The terminal asks you to type DELETE. Exported backups and Shares are not touched.", disabled: selectedOpen() ? "Close this Safe before deleting it." : undefined, action: "Delete", run: () => { void execute(["safe", "delete", safe()!], "Safe deleted.") } }] : [])]
     if (page() === "lock") return [

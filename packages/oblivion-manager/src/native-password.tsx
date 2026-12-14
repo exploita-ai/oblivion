@@ -215,18 +215,18 @@ export function NativePassword(props: {
   })
 
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
-    <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password update · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Family password"}
+    <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password update · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
       description={page() === "recovery" ? "Inspect a recorded update. Finished transactions are read-only; pending updates require an explicit decision."
         : page() === "members" ? `Transaction ${transaction()}\n${shownMembers().length} affected local Safe(s). Every listed member must stay closed.`
-        : `${props.safe?.name ?? "Choose a persistent Safe"} · ${shownMembers().length} local family member(s)\nChanging this password affects every listed local Safe. External backups retain their previous password.`}
+        : `${props.safe?.name ?? "Choose a persistent Safe"} · The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`}
       items={items()} selected={selected()} change={setSelected} focused={area() === "list"} disabled={working() || loading()}
       choose={(index) => items()[index]?.run()} toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}
       actions={page() === "recovery"} empty={page() === "recovery" ? "No password change transactions recorded." : "No verified family review is available."} />}>
-      <FormView form={{ title: confirmation()?.kind === "change" ? "Change family password?" : confirmation()?.kind === "complete" ? "Complete password update?" : "Roll back password update?",
-        description: `${confirmationCount()} reviewed local Safe(s) · all must remain closed.\n${confirmation()?.kind === "change" ? "The private terminal will request CHANGE, the current password and the new password. This rewraps the family password; it does not replace data keys or revoke old headers and backups." : confirmation()?.kind === "complete" ? "Continue the recorded update to its new password wrapper. Confirm COMPLETE privately in the terminal." : "Restore the recorded previous password wrapper for the whole family. Confirm ROLLBACK privately in the terminal."}\nNo password is collected by this screen.`,
+      <FormView form={{ title: confirmation()?.kind === "change" ? "Change this password?" : confirmation()?.kind === "complete" ? "Complete password update?" : "Roll back password update?",
+        description: `${confirmationCount()} reviewed local Safe(s) · all must remain closed.\n${confirmation()?.kind === "change" ? "The terminal will ask you to type CHANGE, then the current password and the new one. Old backups still open with the old password." : confirmation()?.kind === "complete" ? "Continue the recorded update to its new password wrapper. Confirm COMPLETE privately in the terminal." : "Restore the recorded previous password wrapper for the whole family. Confirm ROLLBACK privately in the terminal."}\nNo password is collected by this screen.`,
         fields: [], submit: "Continue privately", run: async () => {} }} cancel={back} submit={() => { void execute() }} />
     </Show>
     <Show when={error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}><text flexShrink={0} fg={error() ? theme.feedback.warning : theme.text.muted}>{error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}</text></Show>
-    <Show when={loading() || working()}><BusyModal text={working() ? "Updating family password" : "Reading password information"} /></Show>
+    <Show when={loading() || working()}><BusyModal text={working() ? "Changing the password" : "Reading password information"} /></Show>
   </box>
 }

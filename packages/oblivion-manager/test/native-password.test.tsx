@@ -48,7 +48,7 @@ test.each([[80, 24], [160, 50]])("password review scrolls real family members an
   state.setOpenIds(["e".repeat(32)])
   const app = await testRender(() => <NativePassword safe={{ id: state.members[0].safe_id, name: "Research", persistent: true, closed: true }} opening={state.opening()} openIds={state.openIds()} writable={state.writable()} runtime={state.runtime} run={state.run} back={() => {}} />, { width, height, kittyKeyboard: true })
   try {
-    await visible(app, "40 local family member(s)")
+    await visible(app, "listed here (40)")
     expect(app.captureCharFrame()).toContain("Family member 00")
     expect(app.captureCharFrame()).not.toContain("Family member 39")
     expect(app.captureCharFrame()).toContain("Change password")
@@ -59,7 +59,7 @@ test.each([[80, 24], [160, 50]])("password review scrolls real family members an
     expect(app.captureCharFrame()).not.toContain("Family member 00")
     expect(state.commands).toHaveLength(0)
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     expect(state.queries).toEqual([
       ["safe", "password", "status", "--json"], ["safe", "password", "preview", state.members[0].safe_id, "--json"],
       ["safe", "password", "status", "--json"], ["safe", "password", "preview", state.members[0].safe_id, "--json"],
@@ -76,9 +76,9 @@ test.each([[80, 24], [160, 50]])("password review scrolls real family members an
     await app.mockInput.pressEscape()
     await visible(app, "Family member 00")
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     await app.mockInput.pressEscape()
-    await visible(app, "40 local family member(s)")
+    await visible(app, "listed here (40)")
     expect(app.captureCharFrame()).not.toContain("affected local Safe(s)")
     expect(state.commands).toHaveLength(1)
   } finally { await app.dispose() }
@@ -92,10 +92,10 @@ test("a changed plan must be reviewed again and cannot use an old confirmation d
     state.setSha("d".repeat(64))
     await app.mockInput.pressKey("c")
     await visible(app, "The family review changed")
-    expect(app.captureCharFrame()).not.toContain("Change family password?")
+    expect(app.captureCharFrame()).not.toContain("Change this password?")
     expect(state.commands).toHaveLength(0)
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     state.setSha("e".repeat(64))
     await app.mockInput.pressEnter()
     await visible(app, "The reviewed operation changed")
@@ -109,7 +109,7 @@ test("global barriers and every open family member prevent confirmation from mut
   try {
     await visible(app, "Family member 00")
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     state.setBlocked("Host is closing.")
     await app.mockInput.pressEnter()
     await visible(app, "The reviewed operation is no longer available")
@@ -142,7 +142,7 @@ test.each([[80, 24], [160, 50]])("Settings can recover a password-fenced Safe wi
     await app.mockInput.pressKey("\x1bOQ")
     for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("Family passwords")
+    expect(app.captureCharFrame()).toContain("Change password")
     await app.mockInput.pressEnter()
     await visible(app, "This family has a pending password update")
     await app.mockInput.pressKey("t")
@@ -215,7 +215,7 @@ test("status failure and a new host opening remove authority instead of using ca
     await app.mockInput.pressKey("r")
     await visible(app, "Family member 00")
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     state.setOpening("e".repeat(32))
     await visible(app, "Password information is unavailable")
     await app.mockInput.pressEnter()
@@ -231,7 +231,7 @@ test("exit130 and a lost change response require authoritative pending recovery,
   try {
     await visible(app, "Family member 00")
     await app.mockInput.pressKey("c")
-    await visible(app, "Change family password?")
+    await visible(app, "Change this password?")
     await app.mockInput.pressEnter()
     await visible(app, "Pending · recovery required")
     expect(app.captureCharFrame()).toContain("interrupted or not completed")

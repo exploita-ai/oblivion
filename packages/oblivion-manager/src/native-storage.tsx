@@ -14,7 +14,7 @@ export function NativeStorage(props: { review: StorageReview; back: () => void; 
     const review = props.review
     if (review.mode === "create") return {
       title: "Create encrypted storage",
-      description: `Managed encrypted archive · ${capacity(review.bytes)}\nCreate the archive inside the controller VM's data disk. Each persistent Safe gets a separate encrypted volume.\nYou will choose a password after confirming. Creation leaves Oblivion locked.`,
+      description: `Managed encrypted archive · ${capacity(review.bytes)}\nEverything you keep in Oblivion goes into this archive. Each Safe in it has its own encrypted volume and password.\nYou will choose the archive password now. Nobody can recover it if you lose it.`,
       submit: "Confirm storage and choose password",
     }
     if (review.mode === "reset") return {

@@ -105,7 +105,7 @@ Live now packages a launcher OS separately from the headless controller image.
 Both Live and desktop use that controller VM. Live persistent data is a reviewed,
 dedicated partition on the boot USB; RAM-only mode never attaches it. The old
 controller USB discovery/partitioning code and protocol have been removed.
-Archive setup reviews only the managed encrypted file and remains locked after
+Archive setup reviews only the managed encrypted file and leaves it unlocked after
 creation. Debian NetworkManager, keyboard and time-zone dialogs are reachable
 on fixed virtual consoles; OS preferences remain in the volatile Live overlay.
 No automatic NTP service was enabled. See [Live controls](LIVE.md).
