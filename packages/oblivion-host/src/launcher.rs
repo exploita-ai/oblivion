@@ -37,6 +37,13 @@ extern "C" fn signal(value: i32) {
     SIGNAL.store(value, Ordering::Relaxed);
 }
 
+/// Let the opening close its Safe first. A second request ends at once.
+extern "C" fn interrupt(value: i32) {
+    if SIGNAL.swap(value, Ordering::Relaxed) != 0 {
+        unsafe { libc::_exit(130) }
+    }
+}
+
 fn main() {
     let terminal = match ManagerTerminal::open() {
         Ok(value) => value.map(Arc::new),
@@ -315,7 +322,15 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
     }
     fn wait(&mut self, duration: Duration) -> control::Result<()> {
         std::thread::sleep(duration);
+        if SIGNAL.load(Ordering::Relaxed) != 0 {
+            return Err("Stopped before the agent opened. The Safe was closed.".into());
+        }
         Ok(())
+    }
+    fn interruptible(&mut self) {
+        for value in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            unsafe { libc::signal(value, interrupt as *const () as libc::sighandler_t) };
+        }
     }
     fn notice(&mut self, notice: oblivion_cli::run::Notice<'_>) -> control::Result<()> {
         if let Some(terminal) = self.terminal.as_ref() {

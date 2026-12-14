@@ -19,6 +19,7 @@ pub struct Context {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Notice<'a> {
     WaitingForConnection,
+    StillWaiting,
     SafeCreated { id: &'a str, title: &'a str },
     StorageCapacity(u64),
     StorageCreated,
@@ -35,6 +36,10 @@ impl Notice<'_> {
             Self::WaitingForConnection => {
                 writeln!(output, "Waiting for the protected connection…")?
             }
+            Self::StillWaiting => writeln!(
+                output,
+                "Still no connection. Tor can take a few minutes. If this Safe uses a proxy, check its address. Press Ctrl+C to stop."
+            )?,
             Self::SafeCreated { id, title } => writeln!(
                 output,
                 "Safe \"{title}\" created and opened. Its ID starts with {}.",
@@ -83,7 +88,11 @@ pub trait Runtime: Controller {
     fn confirm(&mut self, word: &'static str) -> Result<bool>;
     fn now(&self) -> Self::Mark;
     fn elapsed(&self, start: &Self::Mark) -> Duration;
+    /// Fails once the person asked to stop after `interruptible`.
     fn wait(&mut self, duration: Duration) -> Result<()>;
+    /// From here Ctrl+C or a closed terminal must first close the Safe that
+    /// this command is opening. Otherwise it would stay open without an owner.
+    fn interruptible(&mut self) {}
     fn notice(&mut self, notice: Notice<'_>) -> Result<()>;
     fn attach(&mut self, slot: Self::Slot, id: &str, agent: &str, argv: &[String]) -> Result<i32>;
     fn attach_workspace(&mut self, slot: Self::Slot, id: &str) -> Result<i32>;
@@ -139,6 +148,9 @@ fn open_existing_for<R: Runtime>(
     } else {
         Operation::OpenDocuments
     };
+    if for_agent {
+        runtime.interruptible();
+    }
     let open = |runtime: &mut R, slot| {
         runtime.request(Call {
             operation,
@@ -200,6 +212,7 @@ pub fn start_agent<R: Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Resu
     let started = runtime.now();
     let mut busy_since = None;
     let mut waiting = false;
+    let mut reminded = false;
     loop {
         match safe_call(runtime, slot, id, Operation::StartAgent, &[]) {
             Ok(_) => return Ok(()),
@@ -209,6 +222,9 @@ pub fn start_agent<R: Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Resu
                     if !waiting {
                         runtime.notice(Notice::WaitingForConnection)?;
                         waiting = true;
+                    } else if !reminded && runtime.elapsed(&started) > Duration::from_secs(30) {
+                        runtime.notice(Notice::StillWaiting)?;
+                        reminded = true;
                     }
                 }
                 "controller_busy"
@@ -310,6 +326,7 @@ pub fn execute<R: Runtime>(
         } else {
             (Operation::PrepareAgentEphemeral, Zeroizing::default())
         };
+        runtime.interruptible();
         let prepare = |runtime: &mut R, slot| {
             runtime.request(Call {
                 operation,

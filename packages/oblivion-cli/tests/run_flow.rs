@@ -346,6 +346,36 @@ fn protected_start_uses_the_monotonic_retry_window_without_waiting_in_the_test()
 }
 
 #[test]
+fn stopping_a_long_wait_closes_the_safe_this_command_opened() {
+    let mut locked = active();
+    locked["open_sessions"] = json!([]);
+    let mut runtime = Runtime::new(vec![
+        status(&locked),
+        status(&locked),
+        response(Operation::PrepareAgent, ""),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        response(Operation::CloseIdle, ""),
+    ]);
+    runtime.advance = Some(Duration::from_secs(20));
+    runtime.stop_at = Some(Duration::from_secs(60));
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "stopped");
+    runtime.finished();
+    assert_eq!(
+        runtime.events,
+        ["password:Safe password", "waiting", "wait:500", "wait:500", "still-waiting", "wait:500"]
+    );
+    assert_eq!(runtime.sent.last().unwrap().expected.as_deref(), Some(ID));
+}
+
+#[test]
 fn protected_start_retries_short_contention_on_the_same_safe() {
     let mut runtime = Runtime::new(vec![
         rejected(Operation::StartAgent, "gateway_not_ready"),

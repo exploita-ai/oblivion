@@ -36,6 +36,9 @@ pub struct Runtime {
     pub prompt_error: Option<&'static str>,
     pub password_bytes: Option<Zeroizing<Vec<u8>>>,
     pub reject_notice: Option<&'static str>,
+    /// A person presses Ctrl+C at this moment.
+    pub stop_at: Option<Duration>,
+    pub interruptible: bool,
 }
 impl Runtime {
     pub fn new(steps: Vec<Step>) -> Self {
@@ -51,6 +54,8 @@ impl Runtime {
             prompt_error: None,
             password_bytes: None,
             reject_notice: None,
+            stop_at: None,
+            interruptible: false,
         }
     }
     pub fn finished(&self) {
@@ -110,11 +115,18 @@ impl run::Runtime for Runtime {
         self.events.push(format!("wait:{}", duration.as_millis()));
         self.clock
             .set(self.clock.get() + self.advance.unwrap_or(duration));
+        if self.interruptible && self.stop_at.is_some_and(|at| self.clock.get() >= at) {
+            return Err("stopped".into());
+        }
         Ok(())
+    }
+    fn interruptible(&mut self) {
+        self.interruptible = true;
     }
     fn notice(&mut self, notice: run::Notice<'_>) -> Result<()> {
         self.events.push(match notice {
             run::Notice::WaitingForConnection => "waiting".into(),
+            run::Notice::StillWaiting => "still-waiting".into(),
             run::Notice::SafeCreated { id, title } => format!("created:{id}:{title}"),
             run::Notice::StorageCapacity(bytes) => format!("capacity:{bytes}"),
             run::Notice::StorageCreated => "storage-created".into(),
