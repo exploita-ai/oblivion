@@ -8,7 +8,7 @@ use std::io::Write;
 use zeroize::Zeroizing;
 
 const HELP: &str =
-    "Use safe open NAME [--already-open], safe rename NAME NEW_NAME or safe grow NAME MIB";
+    "Use safe open NAME [--already-open], safe rename NAME NEW_NAME, safe grow NAME MIB or safe delete NAME";
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Command {
@@ -20,12 +20,13 @@ enum Action {
     Open { name: String, already_open: bool },
     Rename { name: String, title: String },
     Grow { name: String, mib: u64 },
+    Delete { name: String },
 }
 
 impl Action {
     fn validate(&self) -> Result<()> {
         match self {
-            Self::Open { name, .. } => session_title::validate(name)?,
+            Self::Open { name, .. } | Self::Delete { name } => session_title::validate(name)?,
             Self::Rename { name, title } => {
                 session_title::validate(name)?;
                 session_title::validate(title)?;
@@ -49,6 +50,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
                 already_open: !options.is_empty(),
             }
         }
+        [action, name] if action == "delete" => Action::Delete { name: name.clone() },
         [action, name, title] if action == "rename" => Action::Rename {
             name: name.clone(),
             title: title.clone(),
@@ -96,7 +98,10 @@ pub fn execute<R: run::Runtime>(
         return Err("Oblivion requires recovery before opening a Safe".into());
     }
     let name = match &command.action {
-        Action::Open { name, .. } | Action::Rename { name, .. } | Action::Grow { name, .. } => name,
+        Action::Open { name, .. }
+        | Action::Rename { name, .. }
+        | Action::Grow { name, .. }
+        | Action::Delete { name } => name,
     };
     let id = state.find_safe(name)?.ok_or("Safe not found")?;
     if !valid_id(&id) {
@@ -160,6 +165,34 @@ pub fn execute<R: run::Runtime>(
                 expected_session: slot.map(|_| id.as_str()),
                 secret: &serde_json::to_vec(&rename)?,
             })?;
+            Ok(0)
+        }
+        Action::Delete { .. } => {
+            if state.app_mode != AppMode::Persistent || !state.sessions.contains(&id) {
+                return Err("Only a saved Safe can be deleted. A RAM-only Safe is discarded when it closes.".into());
+            }
+            if active.is_some() {
+                return Err("Close the Safe before deleting it".into());
+            }
+            let title = state.session_titles.get(&id).unwrap_or(&id);
+            writeln!(
+                diagnostics,
+                "Delete the Safe {title:?} ({}). Its files, conversations, logins and installed software are removed for good. Backups and Shares you exported stay where they are.",
+                &id[..8]
+            )?;
+            if !runtime.confirm("DELETE")? {
+                return Ok(130);
+            }
+            // Another Safe can be open in its own slot meanwhile.
+            let slot = run::free_slot(runtime, &state)?;
+            runtime.request(Call {
+                operation: Operation::DeleteSession,
+                slot: Some(slot),
+                session: Some(&id),
+                expected_session: None,
+                secret: &[],
+            })?;
+            writeln!(diagnostics, "Safe {title:?} deleted.")?;
             Ok(0)
         }
         Action::Grow { mib, .. } => {

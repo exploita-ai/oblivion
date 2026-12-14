@@ -51,6 +51,16 @@ impl Repository {
         Ok(result)
     }
 
+    /// Move a restored Safe out of the catalog and return its transfer. The
+    /// caller removes the trash.
+    pub(crate) fn delete(&self, safe_id: &str, trash: &Path) -> Result<Option<String>> {
+        let Some(safe) = self.restored()?.into_iter().find(|safe| safe.metadata.safe_id == safe_id) else { return Ok(None) };
+        let transfer = safe.directory.file_name().and_then(|name| name.to_str()).ok_or(Error("safe_delete_failed"))?.to_owned();
+        rename_exclusive(&safe.directory, &trash.join(&transfer))?;
+        sync(&self.published_root())?;
+        Ok(Some(transfer))
+    }
+
     /// The caller has authenticated token0, the queued-task context and its
     /// guest metadata, then stopped every guest/DM owner before calling here.
     pub(crate) fn publish(&self, transfer_id: &str, source: &Path, metadata: Metadata) -> Result<()> {
@@ -255,6 +265,14 @@ mod tests {
         assert!(matches!(repository.write_agent_origin(record), Err(Error("task_attempt_conflict"))));
         assert!(matches!(repository.discard(&transfer), Err(Error("restore_already_committed"))));
         assert!(fs::read(restored.directory.join("volume.luks")).unwrap() == ciphertext);
+        let trash = fixture.0.join("deleted");
+        private_directory(&trash, true).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(repository.delete(&"9".repeat(32), &trash).unwrap_or_else(|error| panic!("{}", error.0)).is_none());
+        let deleted = repository.delete(&metadata.safe_id, &trash).unwrap_or_else(|error| panic!("{}", error.0));
+        assert_eq!(deleted.as_deref(), Some(transfer.as_str()));
+        assert!(repository.restored().unwrap_or_else(|error| panic!("{}", error.0)).is_empty());
+        assert!(!repository.committed(&transfer).unwrap_or(true));
+        assert_eq!(fs::read(trash.join(&transfer).join("volume.luks")).unwrap(), ciphertext);
     }
 
     #[test]

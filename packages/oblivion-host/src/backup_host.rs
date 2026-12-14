@@ -344,6 +344,14 @@ pub(crate) fn committed(id: &str, safe_id: &str) -> Result<()> {
     write(&record)
 }
 
+/// The restored Safe was deleted, so its finished import has nothing to report.
+pub(crate) fn forget(id: &str) -> Result<()> {
+    if records()?.iter().any(|record| record.entry.transaction == id && record.entry.kind == backup::Kind::Import) {
+        fs::remove_file(path(id, backup::Kind::Import)).map_err(|_| Error("backup_record_failed"))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn discard(id: &str) -> Result<()> {
     // A persisted active bit is not process ownership after a daemon restart.
     // Only the resident controller can prove that this transaction has no PID.

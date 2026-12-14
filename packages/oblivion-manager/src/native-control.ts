@@ -274,6 +274,7 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       if (args[0] === "lock") current = { ...current, app_open: false, app_mode: "locked", general_open: false, general_readonly: false, open_sessions: [], idle_lock: { ...current.idle_lock, writable: false, host: null, safes: [] } }
       if (args[0] === "close") current = { ...current, open_sessions: current.open_sessions.filter((safe) => safe.id !== args[1]), idle_lock: { ...current.idle_lock, safes: current.idle_lock.safes.filter((safe) => safe.opening.safe_id !== args[1]) } }
       if (args[0] === "settings" && args[1] === "idle") current = { ...current, idle_lock: { ...current.idle_lock, storage: current.app_mode === "persistent" ? "saved-encrypted" : "ram-only", preferences: { version: 1, safe_minutes: Number(args[args.indexOf("--safe-minutes") + 1]), host_minutes: Number(args[args.indexOf("--host-minutes") + 1]) } } }
+      if (args[0] === "safe" && args[1] === "delete") current = { ...current, sessions: current.sessions.filter((id) => id !== args[2]) }
       if (args[0] === "safe" && args[1] === "open" && !current.open_sessions.some((opened) => opened.id === args[2])) current = { ...current, open_sessions: [...current.open_sessions, { slot: current.open_sessions.length, id: args[2], mode: "documents", recovery_required: false }], idle_lock: { ...current.idle_lock, safes: [...current.idle_lock.safes, { opening: { slot: current.open_sessions.length, safe_id: args[2], nonce: "d".repeat(32) }, remaining_seconds: 900, closing: false }] } }
       return 0
     },

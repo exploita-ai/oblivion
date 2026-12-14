@@ -226,11 +226,36 @@ impl Repository {
         for batch in self.transactions(true)? {
             for (source, destination) in batch.package.safes.into_iter().zip(batch.destinations) {
                 require(ids.insert(destination.safe_id.clone()), "invalid_share_import")?;
+                if self.deleted(&batch.transaction, &destination.safe_id).try_exists().map_err(|_| Error("share_import_unavailable"))? { continue }
                 result.push(Imported { id: destination.safe_id.clone(), parent: destination.parent, source,
                     directory: self.published(&batch.transaction).join("safes").join(destination.safe_id) });
             }
         }
         Ok(result)
+    }
+
+    fn deleted(&self, transaction: &str, safe_id: &str) -> PathBuf {
+        self.published(transaction).join("safes").join(format!("{safe_id}.deleted"))
+    }
+
+    /// Move an imported Safe out of the catalog. The last Safe takes its whole
+    /// collection along. The caller removes the trash.
+    pub(crate) fn delete(&self, safe_id: &str, trash: &Path) -> Result<bool> {
+        let present: BTreeSet<_> = self.imported()?.into_iter().map(|safe| safe.id).collect();
+        if !present.contains(safe_id) { return Ok(false) }
+        for batch in self.transactions(true)? {
+            if !batch.destinations.iter().any(|destination| destination.safe_id == safe_id) { continue }
+            let collection = self.published(&batch.transaction);
+            let (source, name) = if batch.destinations.iter().any(|destination| destination.safe_id != safe_id && present.contains(&destination.safe_id)) {
+                private_directory(&self.deleted(&batch.transaction, safe_id), true)?;
+                sync(&collection.join("safes"))?;
+                (collection.join("safes").join(safe_id), safe_id.to_owned())
+            } else { (collection, batch.transaction) };
+            fs::rename(&source, trash.join(name)).map_err(|_| Error("safe_delete_failed"))?;
+            sync(source.parent().ok_or(Error("safe_delete_failed"))?)?;
+            return Ok(true);
+        }
+        Err(Error("safe_delete_failed"))
     }
 
     pub(crate) fn status(&self) -> Result<Vec<sharing::Status>> {
@@ -592,6 +617,18 @@ mod tests {
         assert!(path.join("unknown.bin").exists());
         fs::remove_file(path.join("unknown.bin")).unwrap();
         checked(repository.discard_initial_metadata(&transaction));
+        // Deleting one Safe keeps the rest of its collection; the last one
+        // takes the collection's own record along.
+        let trash = root.join("deleted");
+        checked(private_directory(&trash, true));
+        assert!(!checked(repository.delete(&"8".repeat(32), &trash)));
+        for (index, id) in published.iter().enumerate() {
+            assert!(checked(repository.delete(id, &trash)));
+            assert!(!checked(repository.delete(id, &trash)));
+            assert_eq!(checked(repository.imported()).into_iter().map(|safe| safe.id).collect::<Vec<_>>(), published[index + 1..]);
+        }
+        assert!(!repository.published(&batch.transaction).exists());
+        assert!(checked(repository.status()).is_empty());
         assert_eq!(fs::read(root.join("sessions/existing.luks")).unwrap(), b"existing Safe remains unchanged");
         fs::remove_dir_all(root).unwrap();
     }

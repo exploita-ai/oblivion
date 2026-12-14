@@ -328,6 +328,46 @@ fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_requ
 }
 
 #[test]
+fn delete_needs_a_closed_saved_safe_and_a_typed_confirmation() {
+    for (change, message) in [
+        ("active", "Close the Safe before deleting it"),
+        ("ram-only", "Only a saved Safe can be deleted. A RAM-only Safe is discarded when it closes."),
+    ] {
+        let mut value = if change == "active" { active() } else { closed() };
+        if change == "ram-only" {
+            value["app_mode"] = json!(change);
+        }
+        let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+        let error = safe::execute(&mut runtime, command(&["delete", "GB"]), &mut Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), message);
+        runtime.finished();
+        assert!(runtime.events.is_empty());
+    }
+    let mut value = closed();
+    value["open_sessions"] =
+        json!([{"slot":0,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mode":"agent","recovery_required":false}]);
+    let mut declined = Runtime::new(vec![status(&value), status(&value)]);
+    declined.confirmation = false;
+    assert_eq!(safe::execute(&mut declined, command(&["delete", "GB"]), &mut Vec::new()).unwrap(), 130);
+    declined.finished();
+    let mut runtime = Runtime::new(vec![
+        status(&value),
+        status(&value),
+        response(Operation::DeleteSession, ""),
+    ]);
+    runtime.confirmation = true;
+    let mut output = Vec::new();
+    assert_eq!(safe::execute(&mut runtime, command(&["delete", "GB"]), &mut output).unwrap(), 0);
+    runtime.finished();
+    assert_eq!(runtime.events, ["confirm:DELETE"]);
+    let request = &runtime.sent[2];
+    assert_eq!((request.slot, request.session.as_deref(), request.expected.as_deref()), (Some(1), Some(ID), None));
+    assert!(request.body.is_empty());
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("removed for good") && output.ends_with("Safe \"GB\" deleted.\n"));
+}
+
+#[test]
 fn grow_rejects_ineligible_storage_and_exhausted_slots_before_password_entry() {
     let mut readonly = closed();
     readonly["app_mode"] = json!("read-only");

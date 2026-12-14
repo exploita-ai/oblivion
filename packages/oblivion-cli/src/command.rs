@@ -191,6 +191,7 @@ Safe management
   oblivion safe open SAFE --already-open  Keep an open Safe open without prompting
   oblivion safe rename SAFE NAME   Change its title
   oblivion safe grow SAFE MIB      Increase a closed Safe's capacity
+  oblivion safe delete SAFE        Delete a closed Safe for good
   oblivion safe password SAFE [--confirmed-plan SHA]
   oblivion safe password preview SAFE --json
   oblivion safe password status [--json]

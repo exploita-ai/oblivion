@@ -86,7 +86,7 @@ test("agent startup stays in a progress modal and reports the protected connecti
 })
 
 test.each([
-  ["confirmed closure", true, undefined, "The Safe closed before the agent could report its exit."],
+  ["confirmed closure", true, undefined, "This Safe was closed or locked, so the agent in it stopped."],
   ["guest exit", false, undefined, "The command ended with status 1."],
   ["a launcher error", false, "Wrong password.", "Wrong password."],
 ] as const)("the manager reports %s separately after returning from an agent", async (_name, closed, reason, notice) => {
@@ -198,5 +198,36 @@ test.each([[80, 24], [160, 50]])("Workspace opens a shell separately from the th
     expect(app.captureCharFrame()).toContain("Claude")
     expect(app.captureCharFrame()).toContain("OpenCode 2")
     expect(app.captureCharFrame()).not.toContain("Workspace")
+  } finally { await app.dispose() }
+})
+
+test("settings delete one closed Safe and report a cancelled deletion", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const commands: string[][] = []
+  const initial = await fixture.status()
+  let code = 130
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => {
+    commands.push(args)
+    return code || fixture.run(args)
+  } }} />, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false })
+  const remove = async () => {
+    await app.mockInput.pressKey("F2")
+    await app.renderOnce()
+    for (let index = 0; index < 8; index += 1) await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Remove this Safe")
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+  }
+  try {
+    await app.renderOnce()
+    await remove()
+    expect(commands).toEqual([["safe", "delete", initial.sessions[0]]])
+    expect(app.captureCharFrame()).toContain("Cancelled. The Safe is unchanged.")
+    code = 0
+    await remove()
+    expect((await fixture.status()).sessions).toEqual(initial.sessions.slice(1))
+    expect(app.captureCharFrame()).toContain("Safe deleted.")
   } finally { await app.dispose() }
 })

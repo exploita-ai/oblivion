@@ -911,6 +911,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             | "safe-child-create"
             | "rename-session"
             | "session-storage"
+            | "delete-session"
             | "open"
             | "enter-documents"
             | "enter-documents-ephemeral"
@@ -1366,6 +1367,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 }
             }
         }
+        "delete-session" => delete_session(&args[3]),
         "rename-session" => {
             let command: oblivion_host::session_title::Rename =
                 serde_json::from_slice(&password(false)?)
@@ -3670,6 +3672,50 @@ fn close_maintenance_session() -> Result<()> {
         return Err(Error("maintenance_cleanup_required"));
     }
     clear_key_file("session-info")
+}
+
+/// Delete one closed persistent Safe. Its entry leaves the catalog before its
+/// content does, so an interruption leaves either a complete Safe or data that
+/// no longer belongs to any Safe and that the next deletion removes.
+fn delete_session(id: &str) -> Result<()> {
+    require(mount_mode()? == MountMode::ReadWrite, "general_not_writable")?;
+    drop(closed_session_file(id)?);
+    let volume = persistent_safe_path(id)?;
+    require(!volume.with_extension("growing").try_exists().map_err(|_| Error("image_check_failed"))?, "session_growth_pending")?;
+    require(!persistent_safe_parents()?.iter().any(|(_, parent)| parent == id), "safe_has_children")?;
+    let trash = Path::new(MOUNT).join("deleted");
+    clear_deleted(&trash)?;
+    private_directory(&trash, true)?;
+    if let Some(transfer) = raw_restores().delete(id, &trash)? {
+        crate::backup_host::forget(&transfer)?;
+    } else if !share_imports().delete(id, &trash)? {
+        let title = persistent_safe_title(id)?;
+        let profile = persistent_safe_profile(id)?;
+        // Without its origin a child is an ordinary Safe that can be deleted
+        // again. An origin without its volume would be a broken record.
+        for extension in ["json", "pending"] {
+            move_deleted(&Path::new(PROFILE).join("safe-provenance").join(format!("{id}.{extension}")), &trash)?;
+        }
+        for path in [volume, title.with_extension("title-tmp"), title, profile] { move_deleted(&path, &trash)?; }
+    }
+    clear_deleted(&trash)
+}
+
+fn move_deleted(path: &Path, trash: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(Error("safe_delete_failed")),
+        Ok(_) => {}
+    }
+    let name = path.file_name().ok_or(Error("safe_delete_failed"))?;
+    fs::rename(path, trash.join(name)).map_err(|_| Error("safe_delete_failed"))?;
+    sync_directory(path.parent().ok_or(Error("safe_delete_failed"))?)
+}
+
+fn clear_deleted(trash: &Path) -> Result<()> {
+    if !private_directory(trash, false)? { return Ok(()) }
+    fs::remove_dir_all(trash).map_err(|_| Error("safe_delete_failed"))?;
+    sync_directory(Path::new(MOUNT))
 }
 
 fn discard_growth(id: &str) -> Result<()> {

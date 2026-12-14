@@ -1065,7 +1065,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
     require(
         matches!(
             request.operation,
-            Operation::OpenDocuments | Operation::OpenChildDocuments | Operation::PrepareAgent | Operation::DiscardSessionPending | Operation::AgentRelease
+            Operation::OpenDocuments | Operation::OpenChildDocuments | Operation::PrepareAgent | Operation::DiscardSessionPending | Operation::DeleteSession | Operation::AgentRelease
                 | Operation::ShareRelease | Operation::ShareExportSourceOpen
                 | Operation::ShareExportLease | Operation::ShareImportFinish
                 | Operation::BackupExportBegin | Operation::BackupAttach | Operation::BackupCancel | Operation::BackupDiscard | Operation::FamilyPasswordPreview
@@ -1384,6 +1384,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
         Operation::DiscardGeneralPending => "discard-general-pending",
         Operation::RepairBacking => "repair-backing",
         Operation::DiscardSessionPending => "discard-session-pending",
+        Operation::DeleteSession => "delete-session",
         Operation::Unlock => "unlock",
         Operation::UnlockReadOnly => "unlock-read-only",
         Operation::EnterRam => "enter-ram",

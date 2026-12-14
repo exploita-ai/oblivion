@@ -150,11 +150,12 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         if (event === "safe-closed-before-exit") closedBeforeExit = true
         else setAgentStartup(event)
       } : undefined, (text) => { reason = text })
-      if (code !== 0) setNotice(closedBeforeExit ? "The Safe closed before the agent could report its exit."
+      if (code !== 0) setNotice(closedBeforeExit ? "This Safe was closed or locked, so the agent in it stopped."
         : agentStartup() === "gateway-failed" ? "The protected connection could not start. The Safe stayed offline."
         : agentStartup() === "gateway-timeout" ? "The protected connection timed out. The Safe stayed offline."
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
         : args[0] === "repair-backing" ? "Storage backing repair could not be confirmed."
+        : code === 130 && args[1] === "delete" ? "Cancelled. The Safe is unchanged."
         : reason ?? `The command ended with status ${code}.`)
       else if (message) setNotice(message)
       return code
@@ -333,7 +334,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       { name: "Share imports", description: "Inspect pending and interrupted imports, or discard unpublished data explicitly. Completed imports are read-only.", disabled: state()?.app_mode === "ram-only" ? "Unlock your encrypted archive to inspect Share imports." : undefined,
         action: "Inspect imports", run: () => section("imports") },
       { name: "Family passwords", description: "Review the selected Safe's local family, change its shared password, or recover an interrupted update. Old backups retain their password.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
-        action: "Review family and recovery", run: () => section("password") }]
+        action: "Review family and recovery", run: () => section("password") },
+      ...(safe() && state()?.app_mode === "persistent" ? [{ name: "Delete Safe", description: "Remove this Safe, its files, conversations and logins for good. The terminal asks you to type DELETE. Exported backups and Shares are not touched.", disabled: selectedOpen() ? "Close this Safe before deleting it." : undefined, action: "Delete", run: () => { void execute(["safe", "delete", safe()!], "Safe deleted.") } }] : [])]
     if (page() === "lock") return [
       { name: "Keep working", description: "Return to your Safes.", run: () => { setPage("safes"); setSelected(0) } },
       { name: quitAfterLock() ? "Lock and exit" : "Lock Oblivion", description: `Close ${active().length} active Safe(s), stop their agents and lock encrypted storage.`, run: () => {

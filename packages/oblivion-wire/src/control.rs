@@ -70,6 +70,7 @@ pub enum Operation {
     Create,
     RenameSession,
     SessionStorage,
+    DeleteSession,
     Close,
     CloseIdle,
     ForceClose,

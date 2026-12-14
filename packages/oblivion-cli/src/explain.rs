@@ -7,6 +7,9 @@ pub fn explain(error: &str) -> String {
         "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
+        "safe_has_children" => {
+            "Other Safes were created from this one. Delete them first."
+        }
         "safe_already_exists" => {
             "This Safe is already in the archive. Nothing was replaced."
         }
@@ -15,6 +18,9 @@ pub fn explain(error: &str) -> String {
         }
         "vm_shutdown_timeout" => {
             "This Safe is not answering and could not close. Run oblivion lock to stop it and lock everything; unsaved work in it is lost."
+        }
+        "close_offline_safe_before_enabling_network" => {
+            "This Safe was opened without a network device. Close it, then open it again with Tor or a proxy."
         }
         "gateway_start_failed" => {
             "The protected gateway failed to start. The Safe stayed offline."
