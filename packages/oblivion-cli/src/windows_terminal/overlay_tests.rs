@@ -88,9 +88,9 @@ fn console_handoff_fixture() {
     console_snapshot("after reader joined, before injection", &terminal.input);
     inject(&terminal.input, &queued);
     console_snapshot("after reader joined, injected", &terminal.input);
-    assert!(queued_input(&terminal.input).0 > 0);
+    assert!(queued_input(&terminal.input) > 0);
     terminal.flush_input().unwrap();
-    assert_eq!(queued_input(&terminal.input), (0, 0));
+    assert_eq!(queued_input(&terminal.input), 0);
 
     // Exercise actual changes to the shared console that the panel can leave
     // behind. The agent settings and original shell snapshot are distinct.
@@ -120,10 +120,10 @@ fn console_handoff_fixture() {
         .map(|unit| key(0, unit))
         .collect::<Vec<_>>();
     inject(&terminal.input, &queued);
-    assert!(queued_input(&terminal.input).0 > 0);
+    assert!(queued_input(&terminal.input) > 0);
     terminal.restore_panel(&modes).unwrap();
     assert_eq!(settings(&terminal), agent);
-    assert_eq!(queued_input(&terminal.input), (0, 0));
+    assert_eq!(queued_input(&terminal.input), 0);
 
     let reader = Input::start(terminal.input.try_clone().unwrap()).unwrap();
     inject(&terminal.input, &[key(0, b'z' as u16), key(0x78, 0)]);
@@ -210,7 +210,7 @@ fn queued_count(input: &File) -> u32 {
     count
 }
 
-fn queued_input(input: &File) -> (usize, usize) {
+fn queued_input(input: &File) -> usize {
     let mut records = [INPUT_RECORD::default(); 128];
     let mut count = 0;
     assert_ne!(
@@ -230,7 +230,6 @@ fn queued_input(input: &File) -> (usize, usize) {
     );
     let mut types = Vec::new();
     let mut keys = Vec::new();
-    let mut mouse = 0;
     for record in &records[..count as usize] {
         types.push(record.EventType);
         match record.EventType as u32 {
@@ -245,15 +244,14 @@ fn queued_input(input: &File) -> (usize, usize) {
                     key.dwControlKeyState,
                 ));
             }
-            MOUSE_EVENT => mouse += 1,
-            // Console metadata can arrive after a flush; ReadFile does not
-            // forward these records to the agent as keyboard input.
-            FOCUS_EVENT | MENU_EVENT | WINDOW_BUFFER_SIZE_EVENT => {}
+            // Console metadata and the pointer of the test computer can arrive
+            // after a flush. This fixture queues only keys.
+            MOUSE_EVENT | FOCUS_EVENT | MENU_EVENT | WINDOW_BUFFER_SIZE_EVENT => {}
             other => panic!("unexpected console input event type {other:#x}"),
         }
     }
     eprintln!("console queued event types={types:?} keys={keys:?}");
-    (keys.len(), mouse)
+    keys.len()
 }
 
 fn expect_panel(reader: Input, page: Page, prefix: &[u8]) {
