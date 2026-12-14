@@ -7,14 +7,16 @@ command with the 0.1 beta, and there is no migration from it.
 
 ### Added
 
-- Run the official Codex, Claude Code and OpenCode 2 clients, unmodified, inside
-  isolated virtual machines called Safes.
+- LUKS2 encryption for everything an agent saves: one archive for Oblivion and a
+  separate volume, with its own key, for each workspace, called a Safe.
+- Tor by default for everything an agent sends, with no fallback to a direct
+  connection. You can use your own SOCKS5 proxy and choose between Open Internet,
+  Strict and Offline policies.
+- An ephemeral mode that keeps the whole session in RAM and saves nothing.
+- The official Codex, Claude Code and OpenCode 2 clients, unmodified, each Safe in
+  its own virtual machine.
 - A native command for Apple Silicon Macs (M3 or newer, macOS 15 or newer) that
   works in your existing terminal.
-- Separate LUKS2 encryption for the archive and for each Safe, and a RAM-only mode
-  that saves nothing.
-- A network gateway for each Safe, through Tor or your own SOCKS5 proxy, with Open
-  Internet, Strict and Offline policies.
 - Reviewed file copies in and out of a Safe. No folder of the host is mounted.
 - Encrypted backups, Share packages, family passwords and child Safes created by
   an agent.

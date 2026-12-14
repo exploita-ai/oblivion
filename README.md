@@ -17,11 +17,14 @@
 </p>
 
 ```sh
-# Create an encrypted workspace and start the official client inside it
+# Create an encrypted Safe, connect it to Tor and start the official client
 oblivion run --name research codex
 
-# Use the same workspace with another agent
+# Open another agent on the same encrypted files
 oblivion run --safe research claude
+
+# Keep the whole session in RAM and save nothing
+oblivion run --ephemeral codex
 
 # Everything after the agent name reaches the client unchanged
 oblivion run --safe research codex resume --last
@@ -30,10 +33,21 @@ oblivion run --safe research codex resume --last
 oblivion
 ```
 
-A coding agent runs commands, installs packages and reads files with your
-permissions. Oblivion gives it a Linux machine of its own instead of yours: a
-virtual machine with an encrypted disk, no view of your home folder, and a
-network path that goes through Tor or your own proxy.
+Oblivion puts three protections around the agent:
+
+- **LUKS2 encryption for what it saves.** Conversations, files, provider logins
+  and installed software go into an encrypted volume, one for each Safe, with its
+  own key. Closed, it cannot be read without your password.
+- **Tor for what it sends.** Every program in a Safe goes out through Tor, name
+  lookups included. If Tor is not ready or fails, the Safe stays offline and never
+  falls back to a direct connection. You can use your own SOCKS5 proxy instead.
+- **Ephemeral mode for what should not stay.** `oblivion run --ephemeral codex`
+  keeps the whole session in RAM. Close it and the conversation, the files and the
+  login are gone.
+
+Each Safe runs in its own virtual machine, so the agent cannot read the files on
+your computer or step around these protections. Files enter and leave only when
+you copy them.
 
 ## Install the preview
 
@@ -60,7 +74,7 @@ oblivion run codex
 
 The first launch creates your encrypted archive, asks you to choose its
 password and opens Codex. Sign in with your own provider account inside the
-Safe. To try Oblivion without saving anything, use
+Safe. To work without saving anything, use
 `oblivion run --ephemeral codex`.
 
 **Before you rely on it**, read [what the preview does not guarantee yet](docs/PREVIEW.md).
