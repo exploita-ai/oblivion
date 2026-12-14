@@ -266,7 +266,7 @@ fn storage_mode_guards_and_active_network_override_refuse_before_mutation() {
         (
             state("persistent"),
             vec!["--ephemeral", "codex"],
-            "Lock Oblivion, then enter Ephemeral mode before creating a RAM-only Safe.",
+            "Your encrypted archive is open. Run oblivion lock first: an ephemeral session starts only with the archive closed.",
         ),
         (
             state("read-only"),

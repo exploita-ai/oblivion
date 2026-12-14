@@ -255,7 +255,7 @@ pub fn execute<R: Runtime>(
     }
     if options.ephemeral && state.app_mode == AppMode::Persistent {
         return Err(
-            "Lock Oblivion, then enter Ephemeral mode before creating a RAM-only Safe.".into(),
+            "Your encrypted archive is open. Run oblivion lock first: an ephemeral session starts only with the archive closed.".into(),
         );
     }
     if options.name.is_some() && state.app_mode != AppMode::Persistent {

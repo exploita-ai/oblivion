@@ -23,7 +23,8 @@ oblivion run --name research codex
 # Open another agent on the same encrypted files
 oblivion run --safe research claude
 
-# Keep the whole session in RAM and save nothing
+# Close everything, then keep a whole session in RAM and save nothing
+oblivion lock
 oblivion run --ephemeral codex
 
 # Everything after the agent name reaches the client unchanged
@@ -206,11 +207,13 @@ inside selected document contents or messages require review; automatic scanning
 is best effort.
 
 ```sh
+oblivion unlock
 oblivion share export --safe research research.oblivion-share
 oblivion share export --branch research team.oblivion-share
 oblivion share export --all collection.oblivion-share
 
 # On the receiving installation
+oblivion unlock
 oblivion share import research.oblivion-share
 ```
 

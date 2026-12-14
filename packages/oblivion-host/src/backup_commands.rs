@@ -8,16 +8,21 @@ use oblivion_transfer::local_file::{Output, Target};
 use oblivion_transfer::{MAX_ENCRYPTED_VOLUME_BYTES, Receipt, stream};
 use oblivion_wire::backup::{Exported, Imported};
 use std::fs::File;
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Duration;
 
 pub fn run(command: Command) -> control::Result<i32> {
+    let mut output: Box<dyn Write> = if command.prints_receipt() && io::stdout().is_terminal() {
+        Box::new(io::sink())
+    } else {
+        Box::new(io::stdout())
+    };
     oblivion_cli::backup::run(
         &mut super::UnixRuntime::new(),
         command,
-        &mut io::stdout(),
+        &mut output,
         &mut io::stderr(),
     )
 }

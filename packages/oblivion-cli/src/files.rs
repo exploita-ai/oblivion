@@ -10,6 +10,16 @@ use oblivion_wire::idle::{Opening, View};
 use serde_json::json;
 use std::io::Write;
 
+/// What a finished copy prints: a sentence for a person at a terminal, the
+/// receipt for a script that captures the output.
+pub fn completed(receipt: &oblivion_transfer::Receipt, terminal: bool) -> Result<String> {
+    if !terminal {
+        return Ok(serde_json::to_string(receipt)?);
+    }
+    let noun = if receipt.entries == 1 { "item" } else { "items" };
+    Ok(format!("Copied {} {noun}, {} bytes.", receipt.entries, receipt.bytes))
+}
+
 const HELP: &str = "Choose files import, export, list, transfers, status, recover or discard";
 
 pub struct Command {

@@ -18,6 +18,16 @@ pub enum Command {
     Import { path: String },
     Control(Control),
 }
+impl Command {
+    /// A finished copy prints its receipt for scripts. The diagnostics already
+    /// say the same to a person at a terminal.
+    pub fn prints_receipt(&self) -> bool {
+        match self {
+            Self::Export { .. } | Self::Import { .. } => true,
+            Self::Control(control) => matches!(control.action, Action::Finish(_)),
+        }
+    }
+}
 pub struct Control {
     action: Action,
 }

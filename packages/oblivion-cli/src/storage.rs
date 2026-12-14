@@ -152,7 +152,7 @@ pub fn execute<R: Runtime>(runtime: &mut R, command: Command) -> Result<i32> {
                 return Ok(0);
             }
             if current.app_open {
-                return Err("Lock Oblivion, then enter Ephemeral mode. Active work must close before changing storage modes.".into());
+                return Err("Your encrypted archive is open. Run oblivion lock first: an ephemeral session starts only with the archive closed.".into());
             }
             global(runtime, Operation::EnterRam, &[])?;
         }

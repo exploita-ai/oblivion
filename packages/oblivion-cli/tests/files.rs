@@ -465,3 +465,19 @@ fn interruptions_and_unconfirmed_or_wrong_receipts_never_become_success_output()
         backend.controller.finished();
     }
 }
+
+#[test]
+fn a_finished_copy_is_a_sentence_for_a_person_and_a_receipt_for_a_script() {
+    let mut receipt = oblivion_transfer::Receipt {
+        id: OP.into(),
+        manifest_sha256: "a".repeat(64),
+        entries: 3,
+        bytes: 10,
+    };
+    let script: serde_json::Value =
+        serde_json::from_str(&files::completed(&receipt, false).unwrap()).unwrap();
+    assert_eq!(script["entries"], 3);
+    assert_eq!(files::completed(&receipt, true).unwrap(), "Copied 3 items, 10 bytes.");
+    receipt.entries = 1;
+    assert_eq!(files::completed(&receipt, true).unwrap(), "Copied 1 item, 10 bytes.");
+}

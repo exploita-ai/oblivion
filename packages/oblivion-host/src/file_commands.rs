@@ -451,7 +451,7 @@ fn copy(
     match result.map_err(|error| explained(error.as_ref()).unwrap_or_else(|| {
         format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
     }))? {
-        Copied::Complete(receipt) => { println!("{}", serde_json::to_string(&receipt)?); Ok(0) },
+        Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
     }
 }

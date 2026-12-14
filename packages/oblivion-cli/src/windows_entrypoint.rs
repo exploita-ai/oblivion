@@ -150,12 +150,15 @@ fn execute(
         Command::ChildTask(command) => {
             child_task::execute(runtime, command, &mut std::io::stdout().lock())
         }
-        Command::Backup(command) => backup::run(
-            runtime,
-            command,
-            &mut std::io::stdout().lock(),
-            &mut std::io::stderr().lock(),
-        ),
+        Command::Backup(command) => {
+            let mut output: Box<dyn std::io::Write> =
+                if command.prints_receipt() && std::io::stdout().is_terminal() {
+                    Box::new(std::io::sink())
+                } else {
+                    Box::new(std::io::stdout())
+                };
+            backup::run(runtime, command, &mut output, &mut std::io::stderr().lock())
+        }
         Command::Files(Files::Inspect(command)) => files::execute(
             runtime,
             command,

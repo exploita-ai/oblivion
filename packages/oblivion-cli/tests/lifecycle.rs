@@ -400,7 +400,7 @@ fn ephemeral_refuses_live_mode_changes_and_global_lock_needs_no_unlock() {
             storage::execute(&mut runtime, command(&["ephemeral"]))
                 .unwrap_err()
                 .to_string(),
-            "Lock Oblivion, then enter Ephemeral mode. Active work must close before changing storage modes."
+            "Your encrypted archive is open. Run oblivion lock first: an ephemeral session starts only with the archive closed."
         );
         runtime.finished();
         assert!(runtime.events.is_empty());
