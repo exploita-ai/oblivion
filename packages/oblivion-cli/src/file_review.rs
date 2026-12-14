@@ -88,8 +88,9 @@ pub fn write(
     if summary.skipped_links > 0 {
         writeln!(
             output,
-            "{} symbolic links are left out: links are not copied.",
-            summary.skipped_links
+            "{} symbolic link{} left out: links are not copied.",
+            summary.skipped_links,
+            if summary.skipped_links == 1 { " is" } else { "s are" }
         )?;
     }
     writeln!(output, "Manifest SHA-256 {}", summary.manifest_sha256)

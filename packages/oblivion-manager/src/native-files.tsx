@@ -534,7 +534,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
         </Show>
         <Show when={copyReview()}>{(review) => <>
           <text fg={theme.text.base}>{`${review().summary.files.toLocaleString("en-US")} selected files · ${review().summary.directories.toLocaleString("en-US")} selected folders\n${review().summary.bytes.toLocaleString("en-US")} B total · ${review().summary.entries.toLocaleString("en-US")} manifest entries`}</text>
-          <Show when={review().summary.skipped_links}><text fg={theme.feedback.warning}>{`${review().summary.skipped_links.toLocaleString("en-US")} symbolic links are left out: links are not copied.`}</text></Show>
+          <Show when={review().summary.skipped_links}><text fg={theme.feedback.warning}>{`${review().summary.skipped_links.toLocaleString("en-US")} symbolic ${review().summary.skipped_links === 1 ? "link is" : "links are"} left out: links are not copied.`}</text></Show>
           <text fg={theme.text.muted}>{`Manifest SHA-256\n${review().summary.manifest_sha256}`}</text>
         </>}</Show>
         <Show when={copyStage() === "review"}><text fg={theme.feedback.info}>These counts cover the recursive selection. File contents are not transferred until you approve this manifest.</text></Show>

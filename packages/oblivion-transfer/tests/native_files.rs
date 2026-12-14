@@ -155,6 +155,26 @@ fn links_are_left_out_and_an_existing_name_is_refused_before_the_payload() {
     );
 }
 #[test]
+fn an_export_refuses_an_existing_name_before_asking_for_the_files() {
+    let target = Tree::new();
+    fs::write(target.0.join("project"), b"mine").unwrap();
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    let error = stream::PreparedDownload::prepare(
+        channel(receiver),
+        &["workspace/project".into()],
+        &target.0,
+        context(Direction::Export),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.to_string(), "destination_exists");
+    let mut asked = Vec::new();
+    sender.read_to_end(&mut asked).unwrap();
+    assert!(asked.is_empty());
+    assert_eq!(fs::read(target.0.join("project")).unwrap(), b"mine");
+    assert!(!target.0.join(".oblivion-transfers").exists());
+}
+#[test]
 fn import_ack_loss_after_publication_reconciles_without_recopy_or_deleting_edits() {
     let source = source();
     let inbox = Tree::new();

@@ -229,5 +229,8 @@ test("settings delete one closed Safe and report a cancelled deletion", async ()
     await remove()
     expect((await fixture.status()).sessions).toEqual(initial.sessions.slice(1))
     expect(app.captureCharFrame()).toContain("Safe deleted.")
+    await app.mockInput.pressKey("F2")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain(initial.session_titles[initial.sessions[0]]!)
   } finally { await app.dispose() }
 })

@@ -119,6 +119,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       setHostReceived(performance.now())
       setError("")
       setSelected((before) => page() === "safes" && beforeId ? Math.max(0, safeIds().indexOf(beforeId)) : Math.min(before, Math.max(0, items().length - 1)))
+      if (!props.overlay && next.app_open && context() && !safeIds().includes(context()!)) setContext(undefined)
       if (!context() && next.sessions[0]) setContext(next.sessions[0])
       const id = safe()
       if (page() !== "network" && id && next.open_sessions.some((opened) => opened.id === id)) {

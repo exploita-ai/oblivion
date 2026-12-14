@@ -334,6 +334,7 @@ impl<T: Transport> PreparedDownload<T> {
         let target = Directory::open(target)?;
         target.require_controlled()?;
         target.identity()?;
+        require_free_name(&target, &context.name)?;
         let (manifest, plan) =
             request_selection(&mut channel, selected, &context.id, selection_plan)?;
         #[cfg(windows)]
@@ -512,6 +513,15 @@ pub fn download_open_file<T: Transport>(
     Ok(receipt)
 }
 
+/// Publication never replaces a file. Say so before the payload is sent, so a
+/// repeated copy neither runs for nothing nor leaves a second private copy.
+fn require_free_name(target: &Directory, name: &str) -> io::Result<()> {
+    match target.source(name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(invalid("destination_exists")),
+    }
+}
+
 /// The local launcher chooses both roots, name and ceiling. The peer supplies
 /// only one declared top-level file/directory, never an archive to extract.
 #[cfg(unix)]
@@ -548,12 +558,7 @@ pub fn receive_directory<T: Transport>(
     let selected = manifest.entries()[0].path().to_owned();
     require(!selected.contains('/'), "invalid_source_selection")?;
     require_selection(&manifest, &selected)?;
-    // Publication never replaces a file. Say so before the payload is sent, so
-    // a repeated import does not leave a second private copy in the Safe.
-    match target.source(name) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(invalid("destination_exists")),
-    }
+    require_free_name(&target, name)?;
     // Reject an import that already exceeds its staging filesystem before the
     // sender starts writing to the virtio channel.
     if !guard.has_space(manifest.bytes())? {
