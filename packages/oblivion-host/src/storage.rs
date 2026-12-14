@@ -834,7 +834,10 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     } else if matches!(op, "status" | "create" | "create-prepare-agent" | "enter-documents" | "prepare-agent" | "prepare-agent-ephemeral" | "session-storage" | "start-agent" | "close-idle" | "agent-release") {
         admission_lock()?
     } else {
-        lock()?
+        // A manager reads the status every few seconds and owns this lock for
+        // about a tenth of a second. A person's command must wait for it, not
+        // fail after the password was typed.
+        wait_for_storage_lock(Duration::from_secs(3))?
     };
     // Disk tools must keep the worker's lock if the worker is killed.
     inherit_lock(&lock)?;

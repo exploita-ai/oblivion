@@ -77,6 +77,14 @@ pub fn parse(args: &[String]) -> Result<Command> {
     Ok(Command { action })
 }
 
+impl Command {
+    /// A change ends with a JSON receipt on standard output. A person at a
+    /// terminal reads the sentence instead.
+    pub fn prints_receipt(&self) -> bool {
+        matches!(self.action, Action::Change { .. } | Action::Recover { .. })
+    }
+}
+
 pub fn execute<R: Runtime>(
     runtime: &mut R,
     command: Command,
@@ -125,7 +133,7 @@ pub fn execute<R: Runtime>(
             writeln!(
                 diagnostics,
                 "{} the password change for every Safe listed here.",
-                if complete { "Complete" } else { "Roll back" }
+                if complete { "Complete" } else { "Undo" }
             )?;
             if !runtime.confirm(if complete { "COMPLETE" } else { "ROLLBACK" })? {
                 return Ok(130);
@@ -272,9 +280,9 @@ fn show(members: &[family_rotation::Member], diagnostics: &mut impl Write) -> Re
 
 fn label(outcome: family_rotation::Outcome) -> &'static str {
     match outcome {
-        family_rotation::Outcome::Pending => "Recovery required",
-        family_rotation::Outcome::Complete => "Complete",
-        family_rotation::Outcome::RolledBack => "Rolled back",
+        family_rotation::Outcome::Pending => "Not finished",
+        family_rotation::Outcome::Complete => "Completed",
+        family_rotation::Outcome::RolledBack => "Undone",
     }
 }
 
@@ -289,7 +297,7 @@ fn finish(
         Err(error) => {
             writeln!(
                 diagnostics,
-                "Read `oblivion safe password status` before another attempt. A pending update must be explicitly completed or rolled back."
+                "Run oblivion safe password status before trying again. A change that did not finish must be completed or undone first."
             )?;
             return Err(error);
         }
@@ -305,9 +313,18 @@ fn finish(
     writeln!(output, "{}", serde_json::to_string(&entry)?)?;
     writeln!(
         diagnostics,
-        "{} for {} local Safes.",
-        label(entry.outcome),
-        entry.members.len()
+        "{} Safes: {}",
+        if entry.outcome == family_rotation::Outcome::Complete {
+            "Password changed."
+        } else {
+            "Password change undone. The previous password works again."
+        },
+        entry
+            .members
+            .iter()
+            .map(|member| member.title.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     )?;
     Ok(0)
 }

@@ -164,7 +164,7 @@ impl Controller {
 
     pub(crate) fn configure(&self, preferences: Preferences) -> Result<()> {
         preferences.validate().map_err(Error)?;
-        let _lock = crate::storage::lock_named("storage.lock")?;
+        let _lock = crate::storage::admission_lock()?;
         let snapshot = crate::storage::idle_snapshot()?;
         let path = if snapshot.writable { PathBuf::from(SAVED) } else { Path::new(RUN).join("app-settings.json") };
         write_preferences(&path, preferences)?;

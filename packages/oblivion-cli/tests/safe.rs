@@ -323,7 +323,7 @@ fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_requ
     assert_eq!(&*password, "synthetic unlock password");
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        "Safe storage increased to 2048 MiB\n"
+        "Making the Safe larger. This takes about a minute.\nSafe storage is now 2048 MiB.\n"
     );
 }
 
@@ -464,7 +464,7 @@ fn rejected_grow_does_not_report_success_and_invalid_peer_id_is_static() {
         "storage_unavailable"
     );
     runtime.finished();
-    assert!(output.is_empty());
+    assert!(!String::from_utf8(output).unwrap().contains("is now"));
     let mut value = closed();
     value["sessions"] = json!(["unsafe-peer-canary"]);
     value["session_titles"] = json!({"unsafe-peer-canary":"GB"});
