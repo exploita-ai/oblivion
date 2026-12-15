@@ -240,7 +240,11 @@ fn copy(
     } else {
         "Inspect its status; do not recopy automatically."
     };
-    match result.map_err(|error| format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id))? {
+    match result.map_err(|error| {
+        crate::explain::file_copy(&error.to_string()).unwrap_or_else(|| {
+            format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
+        })
+    })? {
         Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Exported(received) => { println!("{}", files::completed(&received.finish(), std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },

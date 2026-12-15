@@ -453,9 +453,13 @@ pub fn file_permissions(file: &File, owner_sid: &str, policy: FilePolicy<'_>) ->
         || unsafe { IsValidSecurityDescriptor(descriptor.0) } == 0
         || acl.is_null()
         || unsafe { IsValidAcl(acl) } == 0
-        || !(if policy == FilePolicy::ControlledDestination
-            || matches!(policy, FilePolicy::PrivateDirectory(Some(_)))
-        {
+        || !(if policy == FilePolicy::ControlledDestination {
+            // A folder made from an elevated prompt or Explorer belongs to
+            // Administrators, who can already change anything on this
+            // computer. The DACL below still refuses every other writer.
+            let owner = sid_text(owner)?;
+            owner == owner_sid || owner == "S-1-5-32-544"
+        } else if matches!(policy, FilePolicy::PrivateDirectory(Some(_))) {
             sid_text(owner)? == owner_sid
         } else {
             let owner = sid_text(owner)?;

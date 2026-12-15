@@ -347,6 +347,9 @@ pub fn file_copy(error: &str) -> Option<String> {
         "source_not_found" => {
             return Some("A selected file or folder does not exist. Nothing was copied.".into());
         }
+        "destination_not_controlled" => {
+            return Some("Oblivion copies only into a folder that belongs to your account (or to Administrators) and that other accounts cannot change. Nothing was copied. Choose a folder in your home folder, such as Documents or Downloads. (destination_not_controlled)".into());
+        }
         "safe_full" => {
             return Some("This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)".into());
         }

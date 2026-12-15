@@ -148,7 +148,7 @@ impl Directory {
             self.0.identity.sid(),
             FilePolicy::ControlledDestination,
         )
-        .map_err(native_error)
+        .map_err(|_| invalid("destination_not_controlled"))
     }
     pub fn source(&self, name: &str) -> io::Result<File> {
         let file = self.child(

@@ -38,7 +38,7 @@ impl Directory {
         let metadata = self.0.metadata()?;
         require(
             metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
-            "unsafe_publish_root",
+            "destination_not_controlled",
         )
     }
 
