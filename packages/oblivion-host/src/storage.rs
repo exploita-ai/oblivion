@@ -3741,8 +3741,50 @@ fn move_deleted(path: &Path, trash: &Path) -> Result<()> {
 
 fn clear_deleted(trash: &Path) -> Result<()> {
     if !private_directory(trash, false)? { return Ok(()) }
+    erase_deleted_volumes(trash)?;
     fs::remove_dir_all(trash).map_err(|_| Error("safe_delete_failed"))?;
     sync_directory(Path::new(MOUNT))
+}
+
+/// Every volume in the trash loses its header and keyslots before any block of
+/// it is freed. A deleted Safe carved from General's free space then stays
+/// sealed even for someone who knows its password.
+fn erase_deleted_volumes(directory: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory).map_err(|_| Error("safe_delete_failed"))? {
+        let path = entry.map_err(|_| Error("safe_delete_failed"))?.path();
+        let kind = fs::symlink_metadata(&path).map_err(|_| Error("safe_delete_failed"))?.file_type();
+        if kind.is_dir() {
+            erase_deleted_volumes(&path)?;
+        } else if kind.is_file() && (path.extension().is_some_and(|value| value == "luks") || luks_file(&path)?) {
+            erase_volume_keys(&path)?;
+        }
+    }
+    Ok(())
+}
+
+fn luks_file(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::FileExt;
+    let mut magic = [0u8; 6];
+    let file = File::open(path).map_err(|_| Error("safe_delete_failed"))?;
+    Ok(file.read_exact_at(&mut magic, 0).is_ok() && &magic == b"LUKS\xba\xbe")
+}
+
+/// Overwrite a volume's LUKS2 headers and keyslots before its file is freed.
+/// Its data stays encrypted with a key that no longer exists anywhere.
+pub(crate) fn erase_volume_keys(path: &Path) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| Error("volume_erase_failed"))?;
+    let meta = file.metadata().map_err(|_| Error("metadata_failed"))?;
+    require(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0 && meta.nlink() == 1,
+        "unsafe_file",
+    )?;
+    oblivion_host::volume::erase_header(&file).map_err(|_| Error("volume_erase_failed"))?;
+    Ok(())
 }
 
 fn discard_growth(id: &str) -> Result<()> {
@@ -3936,6 +3978,61 @@ fn format_derived_volume(path: &Path, credential: &[u8]) -> Result<()> {
         "--pbkdf-force-iterations", "1000", "--key-file", "-",
         path.to_str().ok_or(Error("invalid_path"))?,
     ], Some(credential))
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::*;
+    use std::os::unix::fs::FileExt;
+
+    fn sealed(path: &Path) -> bool {
+        Command::new("/usr/sbin/cryptsetup").arg("isLuks").arg(path).status().is_ok_and(|status| status.success())
+    }
+
+    fn volume(path: &Path) {
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).unwrap();
+        file.set_len(20 * 1024 * 1024).unwrap();
+        file.write_all_at(b"ENCRYPTED-DATA", 16 * 1024 * 1024).unwrap();
+        drop(file);
+        format_derived_volume(path, &[7; 64]).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(sealed(path));
+    }
+
+    #[test]
+    #[ignore = "requires root, cryptsetup and a disposable /tmp; no production state"]
+    fn deleted_and_replaced_volumes_lose_their_real_luks2_keys_before_their_blocks_are_freed() {
+        assert_eq!(std::env::var("OBLIVION_VOLUME_ERASE_TEST").as_deref(), Ok("1"));
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        let trash = std::env::temp_dir().join(format!("oblivion-erase-{}", random_id().unwrap_or_else(|error| panic!("{}", error.0))));
+        private_directory(&trash, true).unwrap_or_else(|error| panic!("{}", error.0));
+        // A deleted Safe, and a restored one moved to the trash in its folder.
+        let deleted = trash.join(format!("{}.luks", "a".repeat(32)));
+        private_directory(&trash.join("transfer"), true).unwrap_or_else(|error| panic!("{}", error.0));
+        let restored = trash.join("transfer/volume.luks");
+        // A LUKS volume under another name is found by its header.
+        let unnamed = trash.join("growing-copy");
+        for path in [&deleted, &restored, &unnamed] { volume(path); }
+        fs::write(trash.join("title"), b"Research").unwrap();
+        erase_deleted_volumes(&trash).unwrap_or_else(|error| panic!("{}", error.0));
+        for path in [&deleted, &restored, &unnamed] {
+            assert!(!sealed(path));
+            let file = File::open(path).unwrap();
+            let mut header = vec![0u8; 16 * 1024 * 1024];
+            file.read_exact_at(&mut header, 0).unwrap();
+            assert!(header.iter().all(|byte| *byte == 0));
+            let mut data = [0u8; 14];
+            file.read_exact_at(&mut data, 16 * 1024 * 1024).unwrap();
+            assert_eq!(&data, b"ENCRYPTED-DATA");
+        }
+        assert_eq!(fs::read(trash.join("title")).unwrap(), b"Research");
+        // A file with a second name is never overwritten through either name.
+        let shared = trash.join("shared.luks");
+        volume(&shared);
+        fs::hard_link(&shared, trash.join("alias")).unwrap();
+        assert!(matches!(erase_volume_keys(&shared), Err(Error("unsafe_file"))));
+        assert!(sealed(&shared));
+        fs::remove_dir_all(&trash).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -4637,6 +4734,8 @@ fn publish(pending: &Path, destination: &Path) -> Result<()> {
 fn discard_pending(path: &Path) -> Result<()> {
     require(!mapping_open("oblivion-session")?, "volume_busy")?;
     trusted_file(path)?;
+    // After a grow this is the old copy, with the old header and keyslots.
+    erase_volume_keys(path)?;
     fs::remove_file(path).map_err(|_| Error("discard_failed"))?;
     sync_directory(path.parent().ok_or(Error("invalid_path"))?)
 }

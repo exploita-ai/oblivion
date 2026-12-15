@@ -410,7 +410,11 @@ impl Repository {
             for entry in fs::read_dir(&safe).map_err(|_| Error("share_import_cleanup_required"))? {
                 let entry = entry.map_err(|_| Error("share_import_cleanup_required"))?;
                 match entry.file_name().to_str() {
-                    Some("volume.luks" | "title") => { trusted_file(&entry.path())?; fs::remove_file(entry.path()).map_err(|_| Error("share_import_cleanup_required"))?; }
+                    Some(name @ ("volume.luks" | "title")) => {
+                        trusted_file(&entry.path())?;
+                        if name == "volume.luks" { crate::storage::erase_volume_keys(&entry.path())?; }
+                        fs::remove_file(entry.path()).map_err(|_| Error("share_import_cleanup_required"))?;
+                    }
                     Some("profile") => {
                         private_directory(&entry.path(), false)?;
                         let access = entry.path().join("access.json");

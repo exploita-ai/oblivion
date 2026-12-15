@@ -41,3 +41,135 @@ impl Usage {
             && self.available <= self.capacity - self.used
     }
 }
+
+/// Every volume Oblivion formats keeps its LUKS2 headers and keyslots in the
+/// first 16 MiB, before the encrypted data.
+#[cfg(unix)]
+pub const HEADER_BYTES: u64 = 16 * MIB;
+
+/// Overwrite the LUKS2 headers and keyslots of a volume file that is about to
+/// be freed. Its blocks can then be carved from free space but never opened
+/// again, not even with the right password. Returns the bytes overwritten:
+/// the whole header area, at least 16 MiB, or the whole file if smaller.
+#[cfg(unix)]
+pub fn erase_header(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::fs::FileExt;
+    let length = file.metadata()?.len();
+    let end = header_end(file).unwrap_or(0).max(HEADER_BYTES).min(length);
+    let zeros = vec![0u8; MIB as usize];
+    let mut offset = 0;
+    while offset < end {
+        let count = (end - offset).min(MIB) as usize;
+        file.write_all_at(&zeros[..count], offset)?;
+        offset += count as u64;
+    }
+    file.sync_data()?;
+    Ok(end)
+}
+
+/// Where the data starts in a LUKS2 file, read from its own header. A header
+/// that cannot be read still gets the default 16 MiB erased.
+#[cfg(unix)]
+fn header_end(file: &std::fs::File) -> Option<u64> {
+    use std::os::unix::fs::FileExt;
+    let mut binary = [0u8; 4096];
+    file.read_exact_at(&mut binary, 0).ok()?;
+    if &binary[..8] != b"LUKS\xba\xbe\x00\x02" {
+        return None;
+    }
+    let size = u64::from_be_bytes(binary[8..16].try_into().ok()?);
+    if !(16 * 1024..=4 * MIB).contains(&size) {
+        return None;
+    }
+    let mut json = vec![0u8; (size - 4096) as usize];
+    file.read_exact_at(&mut json, 4096).ok()?;
+    let json = &json[..json.iter().position(|byte| *byte == 0).unwrap_or(json.len())];
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let number = |value: &serde_json::Value| value.as_str()?.parse::<u64>().ok();
+    let keyslots = number(value.get("config")?.get("keyslots_size")?)?;
+    let data = value
+        .get("segments")?
+        .as_object()?
+        .values()
+        .filter_map(|segment| number(segment.get("offset")?))
+        .min()
+        .unwrap_or(0);
+    Some(data.max(size.checked_mul(2)?.checked_add(keyslots)?))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{HEADER_BYTES, MIB, erase_header};
+    use std::os::unix::fs::FileExt;
+
+    fn volume(length: u64, data_offset: u64) -> (std::path::PathBuf, std::fs::File) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "oblivion-erase-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        file.set_len(length).unwrap();
+        let size = 16 * 1024u64;
+        let json = format!(
+            r#"{{"keyslots":{{"0":{{"type":"luks2","area":{{"offset":"32768","size":"258048"}}}}}},"segments":{{"0":{{"type":"crypt","offset":"{data_offset}","size":"dynamic"}}}},"config":{{"json_size":"12288","keyslots_size":"16744448"}}}}"#
+        );
+        for at in [0, size] {
+            let mut binary = vec![0u8; 4096];
+            binary[..8].copy_from_slice(if at == 0 { b"LUKS\xba\xbe\x00\x02" } else { b"SKUL\xba\xbe\x00\x02" });
+            binary[8..16].copy_from_slice(&size.to_be_bytes());
+            file.write_all_at(&binary, at).unwrap();
+            file.write_all_at(json.as_bytes(), at + 4096).unwrap();
+        }
+        // Wrapped key material, and the start of the encrypted data.
+        file.write_all_at(b"KEYSLOT-MATERIAL", 32768).unwrap();
+        file.write_all_at(b"KEYSLOT-END", data_offset - 11).unwrap();
+        file.write_all_at(b"ENCRYPTED-DATA", data_offset).unwrap();
+        (path, file)
+    }
+
+    fn zero_until(file: &std::fs::File, end: u64) -> bool {
+        let mut buffer = vec![0u8; MIB as usize];
+        let mut offset = 0;
+        while offset < end {
+            let count = (end - offset).min(MIB) as usize;
+            file.read_exact_at(&mut buffer[..count], offset).unwrap();
+            if buffer[..count].iter().any(|byte| *byte != 0) {
+                return false;
+            }
+            offset += count as u64;
+        }
+        true
+    }
+
+    #[test]
+    fn a_freed_volume_keeps_no_header_or_keyslot_and_its_data_area_is_untouched() {
+        for (length, data_offset) in [(20 * MIB, HEADER_BYTES), (24 * MIB, 20 * MIB)] {
+            let (path, file) = volume(length, data_offset);
+            assert_eq!(erase_header(&file).unwrap(), data_offset);
+            assert!(zero_until(&file, data_offset));
+            let mut data = [0u8; 14];
+            file.read_exact_at(&mut data, data_offset).unwrap();
+            assert_eq!(&data, b"ENCRYPTED-DATA");
+            assert_eq!(file.metadata().unwrap().len(), length);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unreadable_header_still_loses_its_first_16_mib_or_the_whole_small_file() {
+        let (path, file) = volume(20 * MIB, HEADER_BYTES);
+        file.write_all_at(b"DAMAGED!", 0).unwrap();
+        file.write_all_at(b"SECONDARY-KEYS", 4 * MIB).unwrap();
+        assert_eq!(erase_header(&file).unwrap(), HEADER_BYTES);
+        assert!(zero_until(&file, HEADER_BYTES));
+        std::fs::remove_file(path).unwrap();
+
+        let (path, file) = volume(20 * MIB, HEADER_BYTES);
+        file.set_len(MIB).unwrap();
+        assert_eq!(erase_header(&file).unwrap(), MIB);
+        assert!(zero_until(&file, MIB));
+        std::fs::remove_file(path).unwrap();
+    }
+}

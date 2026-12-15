@@ -134,7 +134,10 @@ impl Repository {
                 _ => return Err(Error("restore_cleanup_required")),
             }
         }
-        if has_volume { fs::remove_file(volume).map_err(|_| Error("restore_cleanup_required"))?; }
+        if has_volume {
+            crate::storage::erase_volume_keys(&volume)?;
+            fs::remove_file(volume).map_err(|_| Error("restore_cleanup_required"))?;
+        }
         // A retry can observe a previous unlink before it reached disk.
         sync(&directory)?;
         for file in files { fs::remove_file(file).map_err(|_| Error("restore_cleanup_required"))?; }

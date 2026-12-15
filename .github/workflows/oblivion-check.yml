@@ -315,6 +315,7 @@ jobs:
             share_import::tests::retained_request_nonce_expires_at_the_real_host_opening_authorization_boundary \
             storage::agent_safe_tests::closed_ram_child_is_counted_once_and_parent_close_fences_private_lookup \
             storage::agent_safe_tests::an_agent_created_child_starts_with_its_parents_network_and_a_person_with_host_defaults \
+            storage::erase_tests::deleted_and_replaced_volumes_lose_their_real_luks2_keys_before_their_blocks_are_freed \
             ipc::family_tests::child_task_requests_cannot_supply_execution_facts_or_unscoped_authority \
             ipc::family_tests::backup_rpc_rejects_unscoped_sources_paths_and_attachment_secrets \
             ipc::family_tests::backup_metadata_failure_does_not_claim_a_live_volume_owner \
@@ -327,7 +328,7 @@ jobs:
               --mount "type=bind,src=$storage_worker,dst=/storage-worker,readonly" \
               --env OBLIVION_SHARE_IMPORT_TEST=1 --env OBLIVION_SHARE_IMPORT_AUTH_TEST=1 --env OBLIVION_RAM_CHILD_TEST=1 --env OBLIVION_CHILD_TASK_RPC_TEST=1 \
               --env OBLIVION_BACKUP_RPC_TEST=1 --env OBLIVION_BACKUP_PROCESS_TEST=1 --env OBLIVION_BACKUP_WORKER_BINARY=/storage-worker \
-              --env OBLIVION_IDLE_CONTROLLER_TEST=1 \
+              --env OBLIVION_IDLE_CONTROLLER_TEST=1 --env OBLIVION_VOLUME_ERASE_TEST=1 \
               oblivion-native-guest-fixture /bin/sh -ec '
                 fixture_listing=$(/storage-tests --list --exact "$1")
                 case "$fixture_listing" in
