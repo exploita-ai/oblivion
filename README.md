@@ -154,6 +154,7 @@ oblivion run --safe research --proxy-profile office opencode2
 # Change the selected Safe from another terminal
 oblivion network set --safe research --policy offline
 oblivion network set --safe research --tor
+oblivion network rule allow --safe research api.example.com
 ```
 
 The address above is a documentation example. Named proxy profiles keep their
@@ -166,8 +167,11 @@ with sudo, pass through its gateway. DNS for requested destinations is resolved
 through the selected transport. UDP is blocked; Tor and this SOCKS5 integration
 provide TCP connectivity. Open Internet permits public TCP destinations while
 retaining explicit blocks and address restrictions. Strict permits only
-destinations with an allow rule; this release has no command to add one, so
-Strict currently blocks every destination. Offline denies provider and tool traffic.
+destinations with an allow rule. Oblivion does not add your agent's provider for
+you, so Strict blocks every destination until you allow one with
+`oblivion network rule allow --safe SAFE HOST[:PORT]` or under **Network → Edit
+rules** in the manager. Offline denies provider and tool traffic.
+[Rules and proxies](docs/CLI.md#allow-and-block-rules)
 
 Changing transport or rotating Tor interrupts the selected Safe's existing
 connections. The application route stays blocked until verification succeeds;

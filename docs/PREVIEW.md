@@ -76,8 +76,10 @@ builds of this preview:
 - **The first connection can be slow.** A Safe usually connects through Tor in
   less than a minute; we also saw almost three. Some sites and providers refuse or
   limit Tor exits, including the free models of OpenCode.
-- **Strict has no screen for its allow rules.** With no rules it blocks every
-  destination.
+- **Strict does not know your provider.** It blocks every destination until you
+  allow one with `oblivion network rule allow` or under Network → Edit rules.
+  Oblivion does not yet list the hostnames each agent needs, or the ones it
+  refused.
 - **Copies leave out symbolic links and the executable bit**, and stop at 16,384
   files and folders. Pack a larger project in an archive first.
 - **A backup opens with the password the Safe had when you made it**, also after

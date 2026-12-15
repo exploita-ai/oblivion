@@ -73,6 +73,10 @@ oblivion network status --safe research --json
 oblivion network set --safe research --tor
 oblivion network set --safe research --proxy-prompt
 oblivion network set --safe research --policy strict
+oblivion network rule allow --safe research api.example.com
+oblivion network rule block --safe research '*.example.org:80'
+oblivion network rule list --safe research
+oblivion network rule remove --safe research api.example.com
 oblivion proxy add office
 oblivion proxy list --json
 oblivion network set --safe research --proxy-profile office
@@ -83,24 +87,94 @@ oblivion settings idle --safe-minutes 15 --host-minutes 30
 
 Each Safe defaults to Tor and the `open-internet` policy. `offline` blocks
 agent network access. `strict` permits only destinations with an allow rule.
-This release has no command to add one, so `strict` currently blocks every
-destination, provider requests included. To choose a transport
-or policy on launch, put `--tor`, `-x socks5h://HOST:PORT`,
+Oblivion does not add any for you, so until you allow your agent's provider,
+`strict` blocks every destination, provider requests included. To choose a
+transport or policy on launch, put `--tor`, `-x socks5h://HOST:PORT`,
 `--proxy-profile NAME`, or `--policy MODE` before the agent. Use `network set`
 to change one setting at a time on an already open Safe. Tor and SOCKS5 carry
 TCP traffic without direct fallback.
 
+### Allow and block rules
+
+Rules belong to one Safe and apply to every agent, shell and tool in it. Change
+them on an open Safe with `network rule`, or in the manager under **Network →
+Edit rules (E)**.
+
+| Command | What it does |
+| --- | --- |
+| `network rule allow --safe SAFE DESTINATION[:PORT]` | Lets the Safe reach the destination under `strict`. |
+| `network rule block --safe SAFE DESTINATION[:PORT]` | Blocks the destination under every policy, `open-internet` included. |
+| `network rule remove --safe SAFE DESTINATION[:PORT]` | Removes the rule for that destination and port. |
+| `network rule list --safe SAFE` | Prints one rule per line. `--json` prints the controller's record, in which a block rule has the action `deny`. |
+
+DESTINATION is a public hostname such as `api.example.com`, `*.example.com` for
+every subdomain of `example.com` but not `example.com` itself, or a public IPv4
+or IPv6 address. Put an IPv6 address in brackets when you add a port, as in
+`[IPV6]:8443`. A rule covers one port; PORT defaults to 443. A destination can
+have one rule per port: allowing a blocked one replaces the block. When a
+wildcard and an exact rule both match, a block wins. Local, private and reserved
+names and addresses, such as `localhost`, `printer.local` or `192.168.1.20`,
+cannot have a rule, because a Safe never reaches them. A Safe has at most 128
+rules. With a persistent archive the rules are saved with the Safe; with a
+read-only archive or in ephemeral mode they are not saved.
+
+Changing the rules of a Safe whose agent is running interrupts its open
+connections, as a transport change does.
+
+Which destinations an agent needs depends on the client, its version and how
+you sign in: an API key uses the provider's API hostname, while a browser or
+device-code login also uses its sign-in pages. Oblivion has not yet qualified
+these lists for the pinned clients and does not add them. Allow the hostnames
+your provider documents. The gateway does not yet tell you which destinations
+it refused.
+
+### Proxies
+
 `proxy add NAME` and `network set --safe SAFE --proxy-prompt` accept a SOCKS5
 URL or `HOST:PORT:USER:PASS` in a hidden terminal prompt. In the Network panel,
-use **F9 → T → Paste SOCKS5 details**. A URL with a username and no password
-opens a separate private password prompt. Use the private prompt to keep
-credentials out of shell history and process arguments.
+use **F9 → T → Paste SOCKS5 details**, or **F9 → T → Saved proxies** to use, add
+and remove saved proxies. A URL with a username and no password opens a
+separate private password prompt. Use the private prompt to keep credentials out
+of shell history and process arguments.
 
 The launcher resolves proxy hostnames using the system resolver when you enter
 them and selects a public IPv4 address. The Safe or saved profile retains that
 address and port. Enter the hostname again to refresh the address. Destination
 names continue to resolve through the configured SOCKS5 server. Removing a
 saved profile leaves active Safe connections unchanged.
+
+#### A proxy on your own computer
+
+A proxy address in `127.0.0.0/8`, such as `127.0.0.1:1080`, is refused. The
+connection to the proxy does not start on your computer: it starts in the Safe's
+gateway, a small virtual machine inside Oblivion's controller virtual machine.
+There, `127.0.0.1` is the gateway itself, which also runs the Safe's Tor. The
+link between the Safe and its gateway (`10.88.0.0` to `10.88.0.3`) is refused
+for the same reason.
+
+To use a proxy that runs on the computer where Oblivion runs, give that
+computer's address on your local network, as a number, for example
+`socks5h://192.168.1.20:1080`. A hostname must resolve to a public address, so a
+`.local` name does not work. Make the proxy listen on that address, not only on
+`127.0.0.1`, and let it accept connections there: check the proxy's own access
+list and your computer's firewall. Other devices on that network may then reach
+the proxy too, unless it requires a username and password.
+
+Oblivion forwards no port from your computer. The gateway connects through QEMU
+user networking inside the controller, and the controller reaches your network
+as follows:
+
+- **Mac:** through the Virtualization framework's NAT, for which your Mac is the
+  router.
+- **Linux:** through QEMU user networking.
+- **Windows:** through a Hyper-V network that Oblivion creates with a private
+  `/28` subnet. Your computer is that network's gateway, at the subnet's first
+  usable address.
+
+Do not use `10.0.2.2`. In QEMU it usually means the computer that runs QEMU, but
+for the gateway that is Oblivion's controller, not your computer.
+
+### Automatic lock
 
 Setting an idle timer to `0` disables that timer. A timer omitted from an
 update keeps its current value. Idle locking closes active agent sessions.
