@@ -80,6 +80,27 @@ dedicated collector domains are denied ahead of user rules. This is not a claim
 that all telemetry can be identified: traffic to a collector sharing the model
 API's encrypted destination cannot be distinguished by a hostname-only gateway.
 
+## Oblivion tools for agents
+
+Inside a Safe, Codex, Claude Code and OpenCode 2 can call six Oblivion tools
+through MCP. Each tool acts only on the Safe the agent runs in. The client's own
+permission settings still decide whether a call is allowed.
+
+| Tool | What it does |
+| --- | --- |
+| `tor_rotate` | Gets this Safe a new Tor route. It closes every open connection in the Safe, model requests included. |
+| `safe_status` | Shows this Safe, the child Safes it created and the limits on creating more. |
+| `safe_create` | Creates a child Safe with its own disk and network, and starts one task in it with the agent you name. |
+| `chat_create` | Starts a conversation without a terminal, with an agent in this Safe. It uses the Safe's files and that agent's login. |
+| `chat_status` | Shows how such a conversation is going. It never starts or resumes one. |
+| `chat_cancel` | Asks such a conversation to stop. Only the state `cancelled` confirms that it stopped. |
+
+`tor_rotate` needs a Safe that uses Tor. The other five tools appear only when
+the Safe can reach the controller. One conversation without a terminal runs at a
+time, for at most 30 minutes, and it stops when the Safe locks. Its task and
+output stay in files inside the Safe. See the
+[tool details and limits](../packages/oblivion-tools/README.md).
+
 ## Official client distribution
 
 Images contain the pinned official Codex and OpenCode 2 clients, so a prepared

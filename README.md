@@ -127,7 +127,7 @@ Your terminal / Debian Live terminal
 | **Per-Safe networking** | Tor or an explicitly configured SOCKS5 proxy; Open Internet, Strict and Offline policies. No direct fallback. |
 | **Explicit file copies** | Local selection, guest browser, reviewed manifests and verified hashes through private streams. No shared host folders. |
 | **Inactivity locking** | Human input renews the timer; generated output and background tasks do not. Locking stops active work. |
-| **Agent tools** | Scoped MCP operations for Safe status, child-Safe creation, managed chat jobs and Tor rotation. |
+| **Agent tools** | [Scoped MCP operations](docs/PROVIDERS.md#oblivion-tools-for-agents) for Safe status, child-Safe creation, managed chat jobs and Tor rotation. |
 | **Native conversations** | Each agent keeps its own chats and native resume inside the Safe. Cross-agent history conversion and synchronization are outside the 1.0 scope. |
 | **Share** | Export one Safe, a family branch or all Safes to a separate passphrase-encrypted package. Import into new offline volumes after full verification. |
 | **Personal backup** | [Copy the complete closed encrypted volume](docs/BACKUPS.md) through a revocable private stream. Restore the original identity using its original password; native credentials may be included. |
