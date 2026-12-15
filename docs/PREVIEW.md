@@ -22,6 +22,9 @@ These checks ran on an M4 Pro with macOS 15.7.3, as a person would do them, on
 builds of this preview:
 
 - installing, updating over an earlier build and keeping the Safes;
+- doing everything from the Oblivion screen alone, as a new user: storage, a
+  Safe, an agent, a backup, a password change, growing, sharing, deleting and
+  restoring;
 - creating, unlocking, locking, renaming, growing and deleting encrypted storage,
   with wrong, short and mismatched passwords;
 - opening Codex, Claude Code and OpenCode 2 up to their sign-in screen, and two
@@ -34,6 +37,8 @@ builds of this preview:
 - copying files and a project with its installed packages in both directions;
 - backing up a Safe, deleting it and restoring it, and sharing a Safe without its
   logins with a second, separate installation;
+- filling a Safe to the last byte: its files stayed intact, and it worked again
+  once space was freed;
 - RAM-only mode: after a lock, a marker written in a Safe was not found in
   Oblivion's disk image;
 - locking, the automatic lock and a simulated Mac shutdown right after writing
@@ -52,7 +57,7 @@ builds of this preview:
 - A network capture that proves no traffic leaves a Safe outside Tor or SOCKS5,
   including while a connection changes or fails. The rule is implemented and has
   component tests.
-- Copies interrupted at every stage, and a full disk.
+- Copies interrupted at every stage, and a full Mac disk.
 - Child Safes created by an agent with a real provider account.
 - Memory use over long sessions.
 - Closing the lid and shutting down a real Mac while agents work. Both were only
@@ -75,6 +80,8 @@ builds of this preview:
   destination.
 - **Copies leave out symbolic links and the executable bit**, and stop at 16,384
   files and folders. Pack a larger project in an archive first.
+- **A backup opens with the password the Safe had when you made it**, also after
+  you change the Safe's password.
 - **The disk image does not shrink** when you delete files or Safes. The space is
   reused inside Oblivion.
 - **Claude Code may wait after Ctrl+C on its first screens.** Press Ctrl+C again,
