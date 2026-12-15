@@ -96,7 +96,21 @@ pub fn run() -> Result<i32> {
             if !client.running() && !client.supervised() {
                 return controller::stopped(&command, &mut std::io::stdout().lock());
             }
-            controller::execute(&mut client, command, &mut std::io::stdout().lock())
+            match controller::execute(&mut client, command.clone(), &mut std::io::stdout().lock()) {
+                // A runtime that stops while it is asked closes the connection
+                // without an answer. Once it has stopped, say so.
+                Err(error) => {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while client.supervised() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if !client.running() && !client.supervised() {
+                        return controller::stopped(&command, &mut std::io::stdout().lock());
+                    }
+                    Err(error)
+                }
+                done => done,
+            }
         }
         command => {
             let stop = Arc::new(AtomicBool::new(false));

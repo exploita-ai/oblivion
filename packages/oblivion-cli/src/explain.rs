@@ -4,6 +4,10 @@
 /// still be matched with the source. An unknown code is returned unchanged.
 pub fn explain(error: &str) -> String {
     let text = match error {
+        // std::io's text for a connection that closed before a whole reply.
+        "failed to fill whole buffer" => {
+            return "Oblivion closed the connection before it answered, usually because it was stopping. Run the command again.".into();
+        }
         "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
