@@ -64,8 +64,10 @@ runs; so do names and paths you type in `safe rename`, `files`, `backup` and
 `share` commands. To open an existing Safe, use `--safe` with its full ID from
 `oblivion safes`. The manager never puts names, file names or paths among the
 arguments of the commands it starts, so `ps` does not show a Safe you name
-there. It passes them in those commands' environment instead; on Linux, other
-programs of your user can still read that environment.
+there. It passes them in those commands' environment instead. On macOS and
+Linux, other programs of your user and the administrator (root) can still read
+that environment while the command runs, for example with `ps -wwE` on macOS or
+in `/proc` on Linux. Other users of the computer cannot.
 
 `shell` opens the Safe's tmux Workspace. Use `--policy offline` to set the
 Safe's policy to Offline before opening the Workspace. In an interactive agent
