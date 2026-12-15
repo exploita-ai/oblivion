@@ -429,3 +429,27 @@ fn local_filesystem_requirement_is_available_before_runtime_discovery() {
         assert_eq!(command.needs_local_filesystem(), expected);
     }
 }
+
+#[test]
+fn an_option_written_with_equals_says_how_to_write_it() {
+    let said = |values: &[&str]| parse(values).err().unwrap().to_string();
+    assert_eq!(
+        said(&["network", "set", "--safe", "GB", "--proxy=socks5h://user@proxy.example:1080"]),
+        "Write an option and its value with a space between them: --proxy VALUE, not --proxy=VALUE."
+    );
+    assert_eq!(
+        said(&["run", "--safe=GB", "opencode2"]),
+        "Write an option and its value with a space between them: --safe VALUE, not --safe=VALUE."
+    );
+    // An agent's own arguments are not Oblivion's, and other errors keep
+    // their own text.
+    assert_eq!(
+        said(&["run", "--wrong", "codex", "--model=gpt"]),
+        "Expected an Oblivion option or an agent. Run oblivion --help."
+    );
+    assert_eq!(
+        said(&["network", "status", "--safe", "GB", "--safe", "X", "--x=y"]),
+        "Duplicate --safe"
+    );
+    assert_eq!(said(&["nonsense=1"]), "Unknown command. Run oblivion --help.");
+}

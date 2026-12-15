@@ -416,6 +416,11 @@ pub fn finish_attempt<C: Controller>(
                 diagnostics,
                 "Remove the unused copy with `oblivion backup discard {transaction}`."
             )?,
+            // Nothing was restored, so nothing is uncertain.
+            "invalid_session_size" => writeln!(
+                diagnostics,
+                "Nothing was restored. Remove the copy with `oblivion backup discard {transaction}`."
+            )?,
             _ => writeln!(
                 diagnostics,
                 "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."

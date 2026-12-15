@@ -334,6 +334,30 @@ fn uncertain_restore_or_wrong_slot_remains_an_error_and_cancels_only_its_origina
 }
 
 #[test]
+fn a_backup_too_small_for_a_safe_says_to_discard_it_not_that_the_restore_is_uncertain() {
+    let mut runtime = Runtime::new(vec![state("persistent"), status("copied", false)]);
+    runtime.responses.extend([
+        Err("invalid_session_size"),
+        Ok(status("copied", false).to_string()),
+        Ok(String::new()),
+    ]);
+    let mut diagnostics = vec![];
+    let error = backup::execute(
+        &mut runtime,
+        command(&["finish", TRANSACTION]),
+        &mut vec![],
+        &mut diagnostics,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "invalid_session_size");
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(diagnostics.contains(&format!(
+        "Nothing was restored. Remove the copy with `oblivion backup discard {TRANSACTION}`."
+    )));
+    assert!(!diagnostics.contains("do not repeat"));
+}
+
+#[test]
 fn malformed_password_and_peer_completion_do_not_expose_secret_bytes_or_claim_success() {
     let mut runtime = Runtime::new(vec![
         state("persistent"),

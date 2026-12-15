@@ -37,6 +37,9 @@ pub fn explain(error: &str) -> String {
         "internal_proxy_endpoint" => {
             "This address leads inside Oblivion, to the Safe's gateway or to Oblivion's controller, not to this computer. For a proxy on this computer, give the computer's address on your local network, such as 192.168.1.20:1080, and let the proxy listen on it. See \"A proxy on your own computer\" in docs/CLI.md for Mac, Linux and Windows."
         }
+        "invalid_proxy_authentication" => {
+            "The proxy user name and password must each have 1 to 255 characters, without line breaks. Check both and retry."
+        }
         "network_rule_missing" => {
             "This Safe has no rule for that destination and port. Run oblivion network rule list --safe SAFE to see its rules."
         }
@@ -64,6 +67,9 @@ pub fn explain(error: &str) -> String {
         "safe_not_found" => "There is no Safe with this ID. Run oblivion status to list your Safes.",
         "safe_must_be_closed" => "This Safe is open. Run oblivion close NAME first.",
         "output_exists" => "A file with this name already exists. Nothing was replaced. Choose another name.",
+        "invalid_session_size" => {
+            "A Safe holds from 128 to 1048576 MiB. A backup of another size is incomplete or damaged."
+        }
         "not_a_personal_backup" | "invalid_encrypted_volume" => {
             "This file is not a personal backup of a Safe. Nothing was imported."
         }
@@ -532,6 +538,14 @@ mod tests {
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
         assert!(explain("insufficient_restore_space").contains("Nothing was imported"));
+        assert_eq!(
+            explain("invalid_proxy_authentication"),
+            "The proxy user name and password must each have 1 to 255 characters, without line breaks. Check both and retry. (invalid_proxy_authentication)"
+        );
+        assert_eq!(
+            explain("invalid_session_size"),
+            "A Safe holds from 128 to 1048576 MiB. A backup of another size is incomplete or damaged. (invalid_session_size)"
+        );
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
         assert_eq!(

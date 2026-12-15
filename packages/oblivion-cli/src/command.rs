@@ -119,6 +119,15 @@ pub fn parse<F, S>(
     if let Some(command) = storage::Command::parse(args)? {
         return Ok(Command::Storage(command));
     }
+    subcommand(first, args, files_copy, share).map_err(|error| spaced(args, error))
+}
+
+fn subcommand<F, S>(
+    first: &str,
+    args: &[String],
+    files_copy: impl FnOnce(&[String]) -> Result<F>,
+    share: impl FnOnce(&[String]) -> Result<S>,
+) -> Result<Command<F, S>> {
     Ok(match first {
         "activity" if args.len() == 1 => Command::Activity,
         "runtime" => Command::Runtime(runtime(&args[1..])?),
@@ -145,6 +154,36 @@ pub fn parse<F, S>(
         "share" => Command::Share(share(&args[1..])?),
         _ => return Err("Unknown command. Run oblivion --help.".into()),
     })
+}
+
+/// An option takes its value as the next argument. Someone who wrote
+/// --proxy=URL learns how to write it, not only that the option is unknown.
+/// An agent's own arguments, after its name, are not Oblivion's.
+fn spaced(args: &[String], error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    let text = error.to_string();
+    if !(text.starts_with("Unknown") && text.contains("option")
+        || text.starts_with("Expected an Oblivion option"))
+    {
+        return error;
+    }
+    let written = args
+        .iter()
+        .take_while(|arg| !matches!(arg.as_str(), "codex" | "claude" | "opencode2" | "--"))
+        .find_map(|arg| {
+            let (name, _) = arg.strip_prefix("--")?.split_once('=')?;
+            (!name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-'))
+            .then_some(name)
+        });
+    match written {
+        Some(name) => format!(
+            "Write an option and its value with a space between them: --{name} VALUE, not --{name}=VALUE."
+        )
+        .into(),
+        None => error,
+    }
 }
 
 impl<F, S> Command<F, S> {
