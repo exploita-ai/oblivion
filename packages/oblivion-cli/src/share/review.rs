@@ -62,9 +62,39 @@ pub(super) fn validate_reply(reply: Reply, request: &str) -> Result<(Review, Man
                     return Err(conflict.into());
                 }
             }
+            if reply.version == 1
+                && !reply.ok
+                && reply.request_id.as_deref() == Some(request)
+                && unreadable_conversation(&reply.error)
+            {
+                return Err(format!(
+                    "A saved conversation in this Safe could not be read, so nothing was shared. Your Safe is unchanged. Turn off Include conversations, or add --no-chats, to share only files. ({})",
+                    reply.error
+                )
+                .into());
+            }
             Err("The Safe could not prepare this Share selection".into())
         }
     }
+}
+
+/// The agents' own conversation files are read as they are. One that the
+/// pinned agent version does not write, or that is still being written, stops
+/// the whole Share; files alone can still be shared.
+fn unreadable_conversation(error: &str) -> bool {
+    error.len() <= 80
+        && error
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        && (error.starts_with("unsupported_") && error.ends_with("_format")
+            || error.starts_with("native_history_")
+            || error.starts_with("invalid_native_")
+            || matches!(
+                error,
+                "invalid_claude_identity"
+                    | "invalid_claude_artifact_path"
+                    | "invalid_opencode_message"
+            ))
 }
 
 #[derive(Deserialize)]
@@ -373,4 +403,33 @@ pub fn validate_review(review: &mut Review, request: &str) -> io::Result<Manifes
         return Err(io::Error::other("share_review_changed"));
     }
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rejected(request: &str, error: &str) -> String {
+        let reply: Reply = serde_json::from_str(&format!(
+            r#"{{"version":1,"request_id":"{request}","ok":false,"error":"{error}"}}"#
+        ))
+        .unwrap();
+        validate_reply(reply, request).err().unwrap().to_string()
+    }
+
+    #[test]
+    fn an_unreadable_conversation_says_how_to_share_only_files() {
+        let request = "0".repeat(32);
+        let error = rejected(&request, "unsupported_claude_format");
+        assert!(
+            error.contains("Turn off Include conversations, or add --no-chats")
+                && error.ends_with("(unsupported_claude_format)"),
+            "{error}"
+        );
+        assert!(rejected(&request, "native_history_incomplete_or_limit").contains("--no-chats"));
+        assert_eq!(
+            rejected(&request, "share_stage_unavailable"),
+            "The Safe could not prepare this Share selection"
+        );
+    }
 }

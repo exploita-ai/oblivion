@@ -37,6 +37,13 @@ def claude(root, *, identity=None):
     rows = [
         {"type": "user", "uuid": str(uuid.uuid4()), "parentUuid": None, "sessionId": identity, "version": VERSIONS["claude"], "cwd": "/vault/workspace/project", "timestamp": "2026-11-04T12:00:00Z", "message": {"role": "user", "content": "Native Claude question"}},
         {"type": "assistant", "uuid": str(uuid.uuid4()), "parentUuid": "original-parent", "sessionId": identity, "version": VERSIONS["claude"], "cwd": "/vault/workspace/project", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "native thinking", "signature": "original-signature"}, {"type": "tool_use", "id": "claude-tool", "name": "Bash", "input": {"command": "printf hi"}}], "stop_reason": "tool_use"}},
+        # Records that Claude Code 2.1.302 adds for each request.
+        {"type": "attachment", "uuid": str(uuid.uuid4()), "parentUuid": None, "isSidechain": False, "sessionId": identity, "version": VERSIONS["claude"], "cwd": "/vault/workspace/project", "attachment": {"type": "date"}},
+        {"type": "api-request-shape", "sessionId": identity, "version": VERSIONS["claude"], "shapeHash": "shape", "shape": {}},
+        {"type": "api-request-blob", "sessionId": identity, "hash": "blob", "message": {"role": "user"}},
+        {"type": "api-request", "sessionId": identity, "version": VERSIONS["claude"], "id": str(uuid.uuid4()), "shapeHash": "shape", "params": {}},
+        {"type": "atis-latch", "sessionId": identity, "atis": ""},
+        {"type": "cost-state", "sessionId": identity, "totalCostUSD": 0},
         {"type": "custom-title", "sessionId": identity, "customTitle": "Claude research"},
     ]
     path = directory / (identity + ".jsonl")

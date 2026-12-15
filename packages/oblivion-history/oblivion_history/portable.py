@@ -24,7 +24,9 @@ MAX_RECORDS = 100000
 NAMESPACE = uuid.UUID("47a8d7ec-9838-4eac-b2fc-10f4c853822d")
 CODEX_TYPES = {"session_meta", "response_item", "turn_context", "event_msg", "compacted", "compaction"}
 OPENCODE_TYPES = {"agent-switched", "model-switched", "location-switched", "user", "synthetic", "system", "skill", "shell", "assistant", "compaction"}
-CLAUDE_TYPES = {"user", "assistant", "system", "progress", "summary", "custom-title", "agent-name", "agent-color", "file-history-snapshot", "queue-operation", "last-prompt", "pr-link", "saved_hook_context", "attribution-snapshot"}
+CLAUDE_TYPES = {"user", "assistant", "system", "progress", "summary", "custom-title", "agent-name", "agent-color", "file-history-snapshot", "queue-operation", "last-prompt", "pr-link", "saved_hook_context", "attribution-snapshot",
+                # Written by the same version for every request, also with --print.
+                "attachment", "atis-latch", "api-request", "api-request-blob", "api-request-shape", "cost-state"}
 
 
 def encode(value):
