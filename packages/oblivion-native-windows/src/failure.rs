@@ -58,7 +58,22 @@ pub const CODES: &[&str] = &[
     "runtime_worker_start_failed",
     "runtime_worker_cleanup_unconfirmed",
     UNKNOWN,
+    // The supervisor's own failures, so that a start that fails after the
+    // controller is ready still names its step.
+    "supervisor_request_failed",
+    "supervisor_reply_failed",
+    "invalid_supervision_request",
+    "runtime_control_unavailable",
+    "runtime_busy",
+    "supervision_journal_write_failed",
+    "supervision_journal_unavailable",
+    "runtime_process_observation_failed",
+    "private_pipe_cancellation_failed",
+    SUPERVISOR,
 ];
+
+/// The supervisor stopped on an error that is not one of the codes above.
+pub const SUPERVISOR: &str = "supervisor_failed";
 
 /// What is read from the helper's stderr is bounded; the rest is drained
 /// unread so that the helper never blocks or fails on a full pipe.

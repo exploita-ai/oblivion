@@ -174,6 +174,23 @@ pub fn controller_start(code: &str) -> Option<&'static str> {
             "A part of the Oblivion VM helper stopped working."
         }
         "runtime_helper_failed" => "The Oblivion VM helper stopped without giving a reason.",
+        "supervisor_request_failed" => "Oblivion could not send a request to its VM supervisor.",
+        "supervisor_reply_failed" => "Its VM supervisor stopped answering Oblivion.",
+        "invalid_supervision_request" => {
+            "Its VM supervisor refused a request it did not expect."
+        }
+        "runtime_control_unavailable" => "Oblivion could not reach it to stop it cleanly.",
+        "runtime_busy" => "It was still busy when Oblivion asked it to stop.",
+        "supervision_journal_write_failed" | "supervision_journal_unavailable" => {
+            "Its VM supervisor could not save its state on this PC."
+        }
+        "runtime_process_observation_failed" => {
+            "Its VM supervisor could not check the Oblivion VM helper."
+        }
+        "private_pipe_cancellation_failed" => {
+            "Windows did not close one of its private connections."
+        }
+        "supervisor_failed" => "Its VM supervisor stopped on an unexpected error.",
         _ => return None,
     })
 }
@@ -373,6 +390,16 @@ mod tests {
         "runtime_worker_start_failed",
         "runtime_worker_cleanup_unconfirmed",
         "runtime_helper_failed",
+        "supervisor_request_failed",
+        "supervisor_reply_failed",
+        "invalid_supervision_request",
+        "runtime_control_unavailable",
+        "runtime_busy",
+        "supervision_journal_write_failed",
+        "supervision_journal_unavailable",
+        "runtime_process_observation_failed",
+        "private_pipe_cancellation_failed",
+        "supervisor_failed",
     ];
 
     #[test]

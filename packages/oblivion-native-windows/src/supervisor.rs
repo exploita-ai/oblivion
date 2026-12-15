@@ -682,17 +682,23 @@ pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) 
     if record.phase == Phase::Stopped {
         return Ok(());
     }
-    let reply = exchange(
+    // A failed stop replies with this generic error; its cause is recorded.
+    let reply = match exchange(
         settings,
         Action::Stop,
         &record.generation,
         cancelled,
         deadline,
         None,
-    )?
-    .1;
+    ) {
+        Ok((_, reply)) => reply,
+        Err(Error("runtime_recovery_required")) => {
+            return Err(recorded_error(settings, &identity, &record.generation));
+        }
+        Err(error) => return Err(error),
+    };
     if reply.phase != Phase::Stopped {
-        return Err(Error("runtime_recovery_required"));
+        return Err(recorded_error(settings, &identity, &record.generation));
     }
     Ok(())
 }
@@ -965,12 +971,12 @@ fn exchange(
         action,
     };
     let bytes = serde_json::to_vec(&request).map_err(|_| Error("invalid_supervision_request"))?;
-    agent::write_frame(&mut channel, 0, &bytes).map_err(|_| Error("supervisor_exchange_failed"))?;
+    agent::write_frame(&mut channel, 0, &bytes).map_err(|_| Error("supervisor_request_failed"))?;
     channel
         .flush()
-        .map_err(|_| Error("supervisor_exchange_failed"))?;
+        .map_err(|_| Error("supervisor_request_failed"))?;
     let (kind, bytes) =
-        agent::read_frame(&mut channel).map_err(|_| Error("supervisor_exchange_failed"))?;
+        agent::read_frame(&mut channel).map_err(|_| Error("supervisor_reply_failed"))?;
     if kind != 1 || bytes.len() > LIMIT {
         return Err(Error("invalid_supervision_response"));
     }
@@ -986,7 +992,7 @@ fn exchange(
             "runtime_busy" => "runtime_busy",
             "runtime_initialization_required" => "runtime_initialization_required",
             "runtime_initialization_unavailable" => "runtime_initialization_unavailable",
-            _ => "supervisor_exchange_failed",
+            code => failure::known(code).unwrap_or("supervisor_exchange_failed"),
         }));
     }
     Ok((channel, reply))
@@ -1101,6 +1107,10 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                         } else {
                             Phase::Recovery
                         };
+                        if let Err(error) = &result {
+                            record.failure =
+                                Some(failure::known(error.0).unwrap_or(failure::UNKNOWN).into());
+                        }
                         journal.save(&record)?;
                         result.err().map(|_| "runtime_recovery_required")
                     }
@@ -1180,7 +1190,11 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     record.phase = match outcome {
                         Ok(()) => Phase::Stopped,
                         Err(Error("runtime_busy")) => Phase::Ready,
-                        Err(_) => Phase::Recovery,
+                        Err(error) => {
+                            record.failure =
+                                Some(failure::known(error.0).unwrap_or(failure::UNKNOWN).into());
+                            Phase::Recovery
+                        }
                     };
                     next_probe = Instant::now() + Duration::from_secs(1);
                     journal.save(&record)?;
@@ -1215,6 +1229,8 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
     if let Err(error) = &result {
         if record.phase == Phase::Starting {
             record.failure = failure::known(error.0).map(str::to_owned);
+        } else if record.failure.is_none() {
+            record.failure = Some(failure::known(error.0).unwrap_or(failure::SUPERVISOR).into());
         }
         record.phase = Phase::Recovery;
         record.resident = false;
