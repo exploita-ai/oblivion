@@ -73,6 +73,27 @@ fn live_usb_help_does_not_leak_into_desktop_profiles() {
 }
 
 #[test]
+fn every_desktop_help_lists_the_software_cleanup_the_launcher_accepts() {
+    use command::HelpProfile;
+
+    // The Debian package guide asks for runtime uninstall before apt remove.
+    for profile in [HelpProfile::Desktop, HelpProfile::PackagedLinux, HelpProfile::Windows] {
+        let help = command::help(profile);
+        for line in ["oblivion runtime gc ", "oblivion runtime uninstall "] {
+            assert!(help.contains(line), "{line}");
+        }
+    }
+    for line in ["runtime gc", "runtime uninstall"] {
+        assert!(!command::help(HelpProfile::Live).contains(line), "{line}");
+    }
+    assert!(matches!(parse(&["runtime", "gc"]).unwrap(), Command::Runtime(RuntimeCommand::Gc)));
+    assert!(matches!(
+        parse(&["runtime", "uninstall"]).unwrap(),
+        Command::Runtime(RuntimeCommand::Uninstall)
+    ));
+}
+
+#[test]
 fn usb_transfer_grammar_accepts_only_a_device_identity_and_relative_sources() {
     let device = "a".repeat(64);
     let opening = "b".repeat(32);

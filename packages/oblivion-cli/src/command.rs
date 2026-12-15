@@ -219,7 +219,9 @@ const PACKAGED_HELP: &str = "
 Desktop runtime (APT)
   oblivion repair-backing          Review and repair the runtime storage filesystem
   oblivion runtime start|stop|recover
-  Manage the system package through APT.
+  oblivion runtime gc              Remove stopped, verified old software
+  oblivion runtime uninstall       Remove your copy of the software; keep encrypted data
+  Install, update and remove the package itself through APT.
 ";
 
 const WINDOWS_HELP: &str = "

@@ -177,9 +177,11 @@ discard TRANSACTION` to remove incomplete staging. [Share selection and recovery
   `runtime update BUNDLE` for updates. The standalone macOS/Linux profile also
   exposes `runtime install BUNDLE` and `runtime deploy BUNDLE`. APT-managed
   desktop installs use the package manager for installation and updates.
-- On standalone desktop installations, `oblivion runtime gc` removes verified
-  obsolete software and `oblivion runtime uninstall` removes managed software
-  while preserving encrypted data. Stop the runtime first.
+- On desktop installations, including the Debian package, `oblivion runtime gc`
+  removes verified obsolete software and `oblivion runtime uninstall` removes
+  your copy of the software while preserving encrypted data. Stop the runtime
+  first. With the Debian package, run `runtime uninstall` before `apt remove`
+  if you also want that copy gone.
 - On Live, `oblivion runtime choose-storage` lets you select a different
   storage mode after closing active work and stopping the controller.
 
