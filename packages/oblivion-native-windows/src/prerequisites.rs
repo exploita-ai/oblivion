@@ -62,6 +62,10 @@ struct Hardware {
     firmware: bool,
     slat: bool,
     dep: bool,
+    /// Windows' own hypervisor already runs (for example for memory integrity
+    /// or other virtualization-based security). Windows then reports firmware
+    /// virtualization and SLAT as absent, although that hypervisor needs both.
+    windows_hypervisor: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -89,10 +93,10 @@ fn decision(feature: Feature, hardware: Hardware, hcs: Hcs) -> Outcome {
     // A zero PF flag can also mean that HAL cannot report it. Positive HCS
     // nested/schema evidence is stronger than these coarse hardware flags.
     if !matches!(hcs, Hcs::Ready) {
-        if !hardware.firmware {
+        if !hardware.firmware && !hardware.windows_hypervisor {
             return blocked(Reason::FirmwareUnavailable);
         }
-        if !hardware.slat {
+        if !hardware.slat && !hardware.windows_hypervisor {
             return blocked(Reason::SlatUnavailable);
         }
         if !hardware.dep {
@@ -193,11 +197,35 @@ fn decode(bytes: &[u8]) -> crate::Result<String> {
     Err(Error("invalid_windows_feature_output"))
 }
 
+/// CPUID leaf 1 ECX bit 31 says a hypervisor runs; leaf 0x40000000 names it.
+/// Only Microsoft's own hypervisor proves firmware virtualization and SLAT,
+/// because it cannot start without them. Another vendor's hypervisor keeps
+/// the ordinary checks.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn windows_hypervisor() -> bool {
+    use std::arch::x86_64::__cpuid;
+    #[allow(unused_unsafe)]
+    let (features, vendor) = unsafe { (__cpuid(1), __cpuid(0x4000_0000)) };
+    if features.ecx & (1 << 31) == 0 {
+        return false;
+    }
+    let mut name = [0u8; 12];
+    name[..4].copy_from_slice(&vendor.ebx.to_le_bytes());
+    name[4..8].copy_from_slice(&vendor.ecx.to_le_bytes());
+    name[8..].copy_from_slice(&vendor.edx.to_le_bytes());
+    &name == b"Microsoft Hv"
+}
+
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+fn windows_hypervisor() -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod native {
     use super::{
         Feature, Hardware, Hcs, OUTPUT_LIMIT, Outcome, Reason, blocked, decision, parse_feature,
-        supported_build,
+        supported_build, windows_hypervisor,
     };
     use crate::security::Identity;
     use crate::{Error, Result, hcs};
@@ -278,6 +306,7 @@ mod native {
             firmware: unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) } != 0,
             slat: unsafe { IsProcessorFeaturePresent(PF_SECOND_LEVEL_ADDRESS_TRANSLATION) } != 0,
             dep: unsafe { IsProcessorFeaturePresent(PF_NX_ENABLED) } != 0,
+            windows_hypervisor: windows_hypervisor(),
         };
         let Some(feature) = query(stop, deadline)? else {
             return Ok(blocked(Reason::FeatureUnavailable));
@@ -581,6 +610,7 @@ mod tests {
             firmware: true,
             slat: true,
             dep: true,
+            windows_hypervisor: false,
         }
     }
 
@@ -717,6 +747,7 @@ mod tests {
             firmware: false,
             slat: false,
             dep: false,
+            windows_hypervisor: false,
         };
         assert_eq!(
             decision(Feature::Enabled, unavailable, Hcs::Ready),
@@ -774,6 +805,39 @@ mod tests {
             ),
             Outcome::Blocked {
                 reason: Reason::DepUnavailable
+            }
+        );
+    }
+
+    #[test]
+    fn running_windows_hypervisor_vouches_for_firmware_and_slat_but_not_dep() {
+        let hidden = Hardware {
+            firmware: false,
+            slat: false,
+            dep: true,
+            windows_hypervisor: true,
+        };
+        assert_eq!(
+            decision(Feature::Disabled, hidden, Hcs::Unavailable),
+            Outcome::EnableRequired
+        );
+        assert_eq!(
+            decision(
+                Feature::Disabled,
+                Hardware {
+                    dep: false,
+                    ..hidden
+                },
+                Hcs::Unavailable
+            ),
+            Outcome::Blocked {
+                reason: Reason::DepUnavailable
+            }
+        );
+        assert_eq!(
+            decision(Feature::Enabled, hidden, Hcs::Unavailable),
+            Outcome::Blocked {
+                reason: Reason::HcsUnavailable
             }
         );
     }
