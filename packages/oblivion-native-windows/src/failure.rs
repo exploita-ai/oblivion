@@ -80,6 +80,17 @@ pub const SUPERVISOR: &str = "supervisor_failed";
 pub const READ_LIMIT: usize = 16 * 1024;
 const LINE_LIMIT: usize = 256;
 
+/// A static error code as the supervisor records it: lowercase ASCII words
+/// joined by underscores, never a path, a document or other free text. Codes
+/// not in `CODES` are kept for diagnosis and shown as `SUPERVISOR`.
+pub fn code(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_lowercase()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 /// The static code for a known failure, or None for anything else.
 pub fn known(code: &str) -> Option<&'static str> {
     CODES.iter().copied().find(|known| *known == code)
@@ -154,7 +165,25 @@ impl Capture {
 
 #[cfg(test)]
 mod tests {
-    use super::{CODES, Capture, LINE_LIMIT, READ_LIMIT, UNKNOWN, known};
+    use super::{CODES, Capture, LINE_LIMIT, READ_LIMIT, UNKNOWN, code, known};
+
+    #[test]
+    fn a_recorded_code_is_a_static_word_list_never_free_text() {
+        assert!(CODES.iter().all(|value| code(value)));
+        assert!(code("private_pipe_accept_failed"));
+        for value in [
+            "",
+            "_failed",
+            "9_failed",
+            "Hcs_failed",
+            "failed with 5",
+            r"C:\ProgramData\Oblivion\vm.json",
+            "{\"error\":1}",
+            &"a".repeat(65),
+        ] {
+            assert!(!code(value), "{value}");
+        }
+    }
 
     fn capture(chunks: &[&[u8]]) -> Option<&'static str> {
         let mut capture = Capture::default();

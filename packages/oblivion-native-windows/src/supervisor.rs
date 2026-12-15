@@ -297,8 +297,8 @@ struct Record {
     phase: Phase,
     resident: bool,
     boot: Boot,
-    /// Why this generation's controller VM did not start or stopped: a code
-    /// from `failure::CODES`, kept until the next generation replaces it.
+    /// Why this generation's controller VM did not start or stopped: a static
+    /// code (see `failure::code`), kept until the next generation replaces it.
     /// Present only when one was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     failure: Option<String>,
@@ -308,12 +308,20 @@ impl Record {
     /// The error for a generation that needs recovery: its recorded cause
     /// when there is one, so the person sees why the VM did not start.
     fn recovery_error(&self) -> Error {
-        Error(
-            self.failure
-                .as_deref()
-                .and_then(failure::known)
-                .unwrap_or("runtime_recovery_required"),
-        )
+        Error(match self.failure.as_deref() {
+            Some(code) => failure::known(code).unwrap_or(failure::SUPERVISOR),
+            None => "runtime_recovery_required",
+        })
+    }
+}
+
+/// The code a failed step records: its own static code, which stays in the
+/// journal for diagnosis even when it has no plain text of its own.
+fn recorded(error: Error) -> String {
+    if failure::code(error.0) {
+        error.0.into()
+    } else {
+        failure::SUPERVISOR.into()
     }
 }
 
@@ -682,7 +690,8 @@ pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) 
     if record.phase == Phase::Stopped {
         return Ok(());
     }
-    // A failed stop replies with this generic error; its cause is recorded.
+    // A failed stop replies with a generic error, and a supervisor that ends
+    // on an error closes the pipe; both save the cause before that.
     let reply = match exchange(
         settings,
         Action::Stop,
@@ -692,10 +701,17 @@ pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) 
         None,
     ) {
         Ok((_, reply)) => reply,
-        Err(Error("runtime_recovery_required")) => {
-            return Err(recorded_error(settings, &identity, &record.generation));
+        Err(error) => {
+            return Err(match Journal::read(settings, &identity) {
+                Ok(Some(current))
+                    if current.generation == record.generation
+                        && current.phase == Phase::Recovery =>
+                {
+                    current.recovery_error()
+                }
+                _ => error,
+            });
         }
-        Err(error) => return Err(error),
     };
     if reply.phase != Phase::Stopped {
         return Err(recorded_error(settings, &identity, &record.generation));
@@ -1107,9 +1123,8 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                         } else {
                             Phase::Recovery
                         };
-                        if let Err(error) = &result {
-                            record.failure =
-                                Some(failure::known(error.0).unwrap_or(failure::UNKNOWN).into());
+                        if let Err(error) = result {
+                            record.failure = Some(recorded(error));
                         }
                         journal.save(&record)?;
                         result.err().map(|_| "runtime_recovery_required")
@@ -1142,10 +1157,12 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     .is_some()
                     && !matches!(record.phase, Phase::Stopped | Phase::Recovery)
                 {
-                    if record.phase == Phase::Starting {
-                        // Saved with Recovery, before any client can observe it.
-                        record.failure = backend.failure().map(str::to_owned);
-                    }
+                    // Saved with Recovery, before any client can observe it.
+                    record.failure = match (backend.failure(), record.phase) {
+                        (Some(cause), _) => Some(cause.into()),
+                        (None, Phase::Starting) => None,
+                        (None, _) => Some(failure::UNKNOWN.into()),
+                    };
                     record.phase = Phase::Recovery;
                     record.resident = false;
                     journal.save(&record)?;
@@ -1191,8 +1208,7 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                         Ok(()) => Phase::Stopped,
                         Err(Error("runtime_busy")) => Phase::Ready,
                         Err(error) => {
-                            record.failure =
-                                Some(failure::known(error.0).unwrap_or(failure::UNKNOWN).into());
+                            record.failure = Some(recorded(error));
                             Phase::Recovery
                         }
                     };
@@ -1227,10 +1243,8 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
         }
     })();
     if let Err(error) = &result {
-        if record.phase == Phase::Starting {
-            record.failure = failure::known(error.0).map(str::to_owned);
-        } else if record.failure.is_none() {
-            record.failure = Some(failure::known(error.0).unwrap_or(failure::SUPERVISOR).into());
+        if record.failure.is_none() {
+            record.failure = Some(recorded(*error));
         }
         record.phase = Phase::Recovery;
         record.resident = false;
@@ -1760,7 +1774,7 @@ fn read_record_for(file: &mut File, bindings: &[&Binding]) -> Result<Option<Reco
         || record
             .failure
             .as_deref()
-            .is_some_and(|code| failure::known(code).is_none())
+            .is_some_and(|code| !failure::code(code))
     {
         return Err(Error("invalid_supervision_journal"));
     }
@@ -2797,6 +2811,22 @@ mod tests {
         assert_eq!(
             recovery_reason(&settings).unwrap(),
             Some("runtime_recovery_required")
+        );
+        // A supervisor's own code without plain text stays in the journal
+        // for diagnosis and is reported as the supervisor's failure.
+        record.failure = Some("private_pipe_accept_failed".into());
+        journal.save(&record).unwrap();
+        assert_eq!(
+            recovery_reason(&settings).unwrap(),
+            Some("supervisor_failed")
+        );
+        assert_eq!(
+            Journal::read(&settings, &identity)
+                .unwrap()
+                .unwrap()
+                .failure
+                .as_deref(),
+            Some("private_pipe_accept_failed")
         );
         record.phase = Phase::Stopped;
         record.failure = Some("hcs_create_failed".into());
