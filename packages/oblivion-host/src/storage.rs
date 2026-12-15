@@ -3446,7 +3446,24 @@ fn write_transport_profile(path: &Path, profile: &egress::Profile, durable: bool
 pub(crate) fn tor_state(
     purpose: oblivion_host::tor_profile::Purpose,
 ) -> Result<Option<oblivion_tor_state::State>> {
-    oblivion_host::tor_profile::load(&network_profile()?, purpose).map_err(Error)
+    oblivion_host::tor_profile::load(&tor_profile()?, purpose).map_err(Error)
+}
+
+/// Where this Safe keeps Tor's saved guards. The gateway and onion owners can
+/// write only under PROFILE, so a restored or Share-imported Safe, whose other
+/// network settings live in its collection, keeps its guards where an
+/// ordinary Safe keeps them.
+fn tor_profile() -> Result<PathBuf> {
+    let Some((id, mode)) = session_info()? else { return Ok(PathBuf::from(PROFILE)); };
+    if mode == "share" || ephemeral_session()? {
+        return network_profile();
+    }
+    validate_id(&id)?;
+    let path = Path::new(PROFILE).join("sessions").join(&id);
+    fs::create_dir_all(&path).map_err(|_| Error("profile_unavailable"))?;
+    let metadata = fs::symlink_metadata(&path).map_err(|_| Error("profile_unavailable"))?;
+    require(metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o077 == 0, "unsafe_profile")?;
+    Ok(path)
 }
 
 pub(crate) fn tor_state_writable() -> Result<bool> {
@@ -3463,7 +3480,7 @@ pub(crate) fn save_tor_state(
     state: &oblivion_tor_state::State,
 ) -> Result<()> {
     require(tor_state_writable()?, "general_not_writable")?;
-    oblivion_host::tor_profile::save(&network_profile()?, purpose, state).map_err(Error)
+    oblivion_host::tor_profile::save(&tor_profile()?, purpose, state).map_err(Error)
 }
 
 fn close_session() -> Result<()> {
@@ -3750,6 +3767,8 @@ fn delete_session(id: &str) -> Result<()> {
         }
         for path in [volume, title.with_extension("title-tmp"), title, profile] { move_deleted(&path, &trash)?; }
     }
+    // A restored or imported Safe keeps its Tor guards outside its collection.
+    move_deleted(&Path::new(PROFILE).join("sessions").join(id), &trash)?;
     clear_deleted(&trash)
 }
 
