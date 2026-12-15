@@ -37,7 +37,7 @@ pub fn explain(error: &str) -> String {
         | "documents_vm_failed"
         | "session_channel_failed"
         | "session_channel_unavailable" => {
-            "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed."
+            "This Safe did not finish starting, so it was closed. Its files were not changed. Open it again. If it stops again, the Safe may be full: make it larger with oblivion safe grow SAFE MIB."
         }
         "vm_shutdown_timeout" => {
             "This Safe is not answering and could not close. Run oblivion lock to stop it and lock everything; unsaved work in it is lost."
@@ -573,7 +573,7 @@ mod tests {
         );
         assert_eq!(
             explain("session_channel_failed"),
-            "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed. (session_channel_failed)"
+            "This Safe did not finish starting, so it was closed. Its files were not changed. Open it again. If it stops again, the Safe may be full: make it larger with oblivion safe grow SAFE MIB. (session_channel_failed)"
         );
         let paused = explain("documents_vm_paused");
         assert!(paused.starts_with("This Safe did not finish starting, so it was closed."));

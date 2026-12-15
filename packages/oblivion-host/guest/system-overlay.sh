@@ -11,6 +11,10 @@ case " $(cat /proc/cmdline) " in *" oblivion.resize=1 "*|*" oblivion.share=1 "*)
 local_device_setup /dev/vdb "Oblivion session volume"
 mkdir -p /run/oblivion-system/base /run/oblivion-system/volume
 mount -t ext4 -o rw,nodev,nosuid,noatime /dev/vdb /run/oblivion-system/volume || panic "Cannot mount the session volume"
+# Empty the previous opening's /tmp before anything writes to the volume. A
+# /tmp that used every inode or block left no room to start the system, and
+# the Safe could not open again. prepare.sh recreates it.
+rm -rf /run/oblivion-system/volume/.oblivion-tmp || :
 umask 077
 mkdir -p /run/oblivion-system/volume/.oblivion-system/upper /run/oblivion-system/volume/.oblivion-system/work
 chmod 0700 /run/oblivion-system /run/oblivion-system/volume/.oblivion-system
