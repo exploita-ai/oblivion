@@ -144,6 +144,10 @@ impl Directory {
         file_permissions(&self.0.file, self.0.identity.sid(), FilePolicy::Private)
             .map_err(native_error)
     }
+    /// Windows has no private group to allow: the same rule applies.
+    pub fn require_destination(&self) -> io::Result<()> {
+        self.require_controlled()
+    }
     pub fn require_controlled(&self) -> io::Result<()> {
         file_permissions(
             &self.0.file,

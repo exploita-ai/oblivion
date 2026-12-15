@@ -36,7 +36,7 @@ pub fn begin(inbox: &Path, target: &Path, context: &Context) -> io::Result<()> {
 pub(super) fn begin_at(root: &Directory, target: &Directory, context: &Context) -> io::Result<()> {
     context.validate()?;
     root.require_private()?;
-    target.require_controlled()?;
+    target.require_destination()?;
     let target = target.identity()?;
     let operations = match root.create_directory("operations") {
         Ok(value) => value,
@@ -278,7 +278,7 @@ pub fn manage(
     root.require_private()?;
     root.lock()?;
     let target_directory = Directory::open(target)?;
-    target_directory.require_controlled()?;
+    target_directory.require_destination()?;
     let status = inspect(&root, &target_directory, id, safe, opening, direction)?;
     match action {
         Action::Status => Ok(status),
@@ -318,7 +318,7 @@ pub fn inventory(inbox: &Path, target: &Path, query: &TransfersQuery) -> io::Res
         skipped: 0,
     };
     let target = Directory::open(target)?;
-    target.require_controlled()?;
+    target.require_destination()?;
     let target_identity = target.identity()?;
     let Some(root) = optional(Directory::open(inbox))? else {
         return Ok(page);

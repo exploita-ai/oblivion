@@ -332,7 +332,7 @@ impl<T: Transport> PreparedDownload<T> {
         selection::validate_paths(selected)?;
         require_document_paths(selected)?;
         let target = Directory::open(target)?;
-        target.require_controlled()?;
+        target.require_destination()?;
         target.identity()?;
         require_free_name(&target, &context.name)?;
         let (manifest, plan) =
@@ -671,7 +671,7 @@ pub fn receive_directory<T: Transport>(
     guard.require_private()?;
     guard.lock()?;
     let target = Directory::open(target)?;
-    target.require_controlled()?;
+    target.require_destination()?;
     operations::require_active(&guard, &target, context)?;
     let request: ReceiveRequest = read_message(channel, 1024)?;
     validate_id(&request.approval.id)?;
@@ -799,7 +799,7 @@ fn finish_publication(
     target: &Directory,
     publication: &Publication,
 ) -> io::Result<()> {
-    target.require_controlled()?;
+    target.require_destination()?;
     let current = target.source(&publication.name);
     match current {
         Ok(file) => {

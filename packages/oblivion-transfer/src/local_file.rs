@@ -71,7 +71,7 @@ impl Target {
             path.parent()
                 .ok_or_else(|| invalid("invalid_output_destination"))?,
         )?;
-        parent.require_controlled()?;
+        parent.require_destination()?;
         match parent.source(&name) {
             Ok(_) => {
                 return Err(io::Error::new(

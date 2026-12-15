@@ -83,7 +83,19 @@ impl Directory {
         )
     }
 
+    /// Only this account may write here. In a Safe the agent shares the
+    /// receiver's group, so group write is refused too.
     pub fn require_controlled(&self) -> io::Result<()> {
+        let metadata = self.0.metadata()?;
+        require(
+            metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
+            "destination_not_controlled",
+        )
+    }
+
+    /// A destination on the person's own computer, where their private group
+    /// may also write.
+    pub fn require_destination(&self) -> io::Result<()> {
         require(
             owner_controlled(&self.0.metadata()?),
             "destination_not_controlled",
