@@ -428,7 +428,12 @@ pub fn execute<B: Backend>(
                 )?;
             }
             for entry in page.entries {
-                writeln!(output, "{}\t{:?}", entry.operation_id, entry.name)?;
+                writeln!(
+                    output,
+                    "{}\t{}",
+                    entry.operation_id,
+                    crate::file_review::shown(&entry.name)
+                )?;
             }
             if let Some(cursor) = page.next_cursor {
                 writeln!(

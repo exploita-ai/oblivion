@@ -122,7 +122,11 @@ where
                 copied(runtime, &prepared.transaction, slot)?;
                 let path = runtime.publish_export(publication)?;
                 writeln!(output, "{}", serde_json::to_string(&receipt)?)?;
-                writeln!(diagnostics, "Personal backup saved to {path:?}")?;
+                writeln!(
+                    diagnostics,
+                    "Personal backup saved to {}",
+                    crate::file_review::shown(&path)
+                )?;
                 Ok(0)
             })();
             finish_attempt(runtime, &prepared.transaction, slot, result, diagnostics)
