@@ -15,6 +15,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const DEVICE: &str = "/dev/mapper/oblivion-session";
+/// Serial of the read-only disk with the first-use clients that the desktop
+/// installer downloaded from their official registry. See install-agents.py.
+const CLIENT_SERIAL: &str = "oblivion-clients";
 pub const VM_UID: u32 = 1100;
 pub const GATEWAY_UID: u32 = 1101;
 pub const IMPORT_UID: u32 = 1102;
@@ -218,6 +221,16 @@ impl Config {
     }
 
     fn launch(&self, role: Role, network: bool, documents: bool, resize: bool, native: bool, share: bool, live_export: bool) -> Result<()> {
+        // A Safe that runs agents reads the desktop's copy of the clients that
+        // Oblivion may not ship. It holds public packages only, so every Safe
+        // may read it and none may write it. Each Safe checks the SHA-512.
+        let clients = if matches!(role, Role::Session) && native {
+            client_copy(std::path::Path::new("/sys")).filter(|device| {
+                fs::set_permissions(device, fs::Permissions::from_mode(0o444)).is_ok()
+            })
+        } else {
+            None
+        };
         require(!share || matches!(role, Role::Session) && documents && !network && !resize && !native, "invalid_share_launch")?;
         if matches!(role, Role::OnionUplink) {
             require(!network && !documents && !resize, "invalid_onion_launch")?;
@@ -318,6 +331,12 @@ impl Config {
                 "--property=Before=oblivion-controller.service".to_owned(),
                 format!("--property=BindPaths={DEVICE}:/dev/oblivion-session"),
                 format!("--property=DeviceAllow={DEVICE} rw"),
+            ]);
+        }
+        if let Some(device) = &clients {
+            args.extend([
+                format!("--property=BindReadOnlyPaths={}:/dev/oblivion-clients", device.display()),
+                format!("--property=DeviceAllow={} r", device.display()),
             ]);
         }
         if matches!(role, Role::Gateway) {
@@ -460,6 +479,15 @@ impl Config {
                     "socket,id=safe-tools,path=/run/oblivion-session/safe-tools.sock,server=on,wait=off".to_owned(),
                     "-device".to_owned(),
                     "virtserialport,chardev=safe-tools,bus=oblivion-serial.0,name=oblivion.safe-tools".to_owned(),
+                ]);
+            }
+            if clients.is_some() {
+                // After the vault, so the vault stays /dev/vdb in the Safe.
+                args.extend([
+                    "-drive".to_owned(),
+                    "file=/dev/oblivion-clients,format=raw,if=none,id=clients,readonly=on".to_owned(),
+                    "-device".to_owned(),
+                    format!("virtio-blk-pci,drive=clients,serial={CLIENT_SERIAL}"),
                 ]);
             }
         }
@@ -633,6 +661,82 @@ impl Config {
                 .map_err(Error)?,
         );
         start_command(role, &args)
+    }
+}
+
+/// Find the desktop's read-only client disk. Anything else is not attached,
+/// and a Safe then downloads its client through its own network.
+fn client_copy(sysfs: &std::path::Path) -> Option<PathBuf> {
+    let mut found = None;
+    for entry in fs::read_dir(sysfs.join("class/block")).ok()?.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Ok(disk) = fs::canonicalize(entry.path()) else { continue };
+        if !fs::read_to_string(disk.join("serial")).is_ok_and(|value| value.trim() == CLIENT_SERIAL) {
+            continue;
+        }
+        let virtio_block = disk.ancestors().any(|device| {
+            fs::read_link(device.join("driver")).is_ok_and(|link| link.ends_with("virtio_blk"))
+        });
+        let whole = name.strip_prefix("vd").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_lowercase())
+        }) && !disk.join("partition").exists();
+        if found.is_some()
+            || !virtio_block
+            || !whole
+            || !fs::read_to_string(disk.join("ro")).is_ok_and(|value| value.trim() == "1")
+        {
+            return None;
+        }
+        found = Some(PathBuf::from("/dev").join(name));
+    }
+    found
+}
+
+#[cfg(test)]
+mod client_copy_tests {
+    use super::*;
+
+    fn disk(sysfs: &std::path::Path, name: &str, serial: &str, read_only: &str, driver: &str) {
+        let device = sysfs.join("devices/pci0000:00").join(format!("virtio-{name}"));
+        let block = device.join("block").join(name);
+        fs::create_dir_all(&block).unwrap();
+        fs::create_dir_all(sysfs.join("bus/virtio/drivers").join(driver)).unwrap();
+        std::os::unix::fs::symlink(sysfs.join("bus/virtio/drivers").join(driver), device.join("driver")).unwrap();
+        fs::write(block.join("serial"), format!("{serial}\n")).unwrap();
+        fs::write(block.join("ro"), format!("{read_only}\n")).unwrap();
+        fs::create_dir_all(sysfs.join("class/block")).unwrap();
+        std::os::unix::fs::symlink(&block, sysfs.join("class/block").join(name)).unwrap();
+    }
+
+    fn sysfs(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("oblivion-client-copy-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn only_one_whole_read_only_virtio_disk_is_the_client_copy() {
+        let root = sysfs("valid");
+        assert_eq!(client_copy(&root), None);
+        disk(&root, "vda", "oblivion-root", "1", "virtio_blk");
+        disk(&root, "vdb", "", "0", "virtio_blk");
+        assert_eq!(client_copy(&root), None);
+        disk(&root, "vdc", CLIENT_SERIAL, "1", "virtio_blk");
+        assert_eq!(client_copy(&root), Some(PathBuf::from("/dev/vdc")));
+        disk(&root, "vdd", CLIENT_SERIAL, "1", "virtio_blk");
+        assert_eq!(client_copy(&root), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_writable_or_foreign_disk_is_not_attached() {
+        for (name, read_only, driver) in [("vdc", "0", "virtio_blk"), ("sda", "1", "virtio_blk"), ("vdc", "1", "nvme")] {
+            let root = sysfs(&format!("{name}-{read_only}-{driver}"));
+            disk(&root, name, CLIENT_SERIAL, read_only, driver);
+            assert_eq!(client_copy(&root), None, "{name} {read_only} {driver}");
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }
 

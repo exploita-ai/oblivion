@@ -8,6 +8,8 @@ struct RuntimeConfig: Decodable {
     struct Disk: Decodable {
         let path: String
         let readOnly: Bool
+        // The guest reads it as the virtio disk serial, e.g. oblivion-clients.
+        let identifier: String?
     }
 
     let version: Int
@@ -172,7 +174,12 @@ final class Runtime: NSObject, VZVirtualMachineDelegate {
                 cachingMode: .cached,
                 synchronizationMode: .full
             )
-            return VZVirtioBlockDeviceConfiguration(attachment: attachment)
+            let device = VZVirtioBlockDeviceConfiguration(attachment: attachment)
+            if let identifier = disk.identifier {
+                try VZVirtioBlockDeviceConfiguration.validateBlockDeviceIdentifier(identifier)
+                device.blockDeviceIdentifier = identifier
+            }
+            return device
         }
         if config.network {
             let ethernet = VZVirtioNetworkDeviceConfiguration()

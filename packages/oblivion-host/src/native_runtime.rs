@@ -6,6 +6,8 @@ mod live;
 mod identity;
 #[path = "native_lifecycle.rs"]
 mod lifecycle;
+#[path = "native_clients.rs"]
+mod clients;
 use crate::control::Result;
 use crate::desktop_bundle::{self, Binding, Bundle};
 use serde::{Deserialize, Serialize};
@@ -673,6 +675,8 @@ fn install_runtime(path: &Path, updating: bool, deploy: bool) -> Result<()> {
     reserve_desktop(&root, &desktop)?;
     change_bundle(&root, &socket_directory()?, &bundle, updating, deploy)?;
     bind_desktop(&root, &desktop)?;
+    #[cfg(target_os = "macos")]
+    clients::ensure(&root);
     if collect_locked(&root, &desktop, false).is_err() {
         eprintln!(
             "Installation completed; old software cleanup remains pending. Stop the runtime and run oblivion runtime gc."
@@ -1192,6 +1196,15 @@ fn cleanup_plan(
         }
     }
     let mut plan = Cleanup::default();
+    // Software, not Safe data: the downloaded client goes with the releases.
+    if uninstall {
+        if let Some((directory, files)) = clients::files(root)? {
+            for file in files {
+                plan.files.push(Removal::file(file)?);
+            }
+            plan.directories.insert(directory);
+        }
+    }
     if desktop.releases().try_exists()? {
         private_directory(&desktop.releases())?;
         for (index, entry) in fs::read_dir(desktop.releases())?.enumerate() {
@@ -1444,9 +1457,18 @@ pub fn atomic() -> Result<()> {
 /// fixed VM projection is generated.
 fn write_projection(root: &Path, settings: &Settings) -> Result<()> {
     let mut wire = serde_json::to_value(settings)?;
-    wire.as_object_mut()
-        .ok_or("invalid_runtime_configuration")?
-        .remove("bundle");
+    let object = wire.as_object_mut().ok_or("invalid_runtime_configuration")?;
+    object.remove("bundle");
+    // The Mac helper names this read-only disk for the guest. It is added after
+    // the runtime's own disks, so their order in the guest does not change.
+    #[cfg(target_os = "macos")]
+    if let Some(path) = clients::ready(root) {
+        object
+            .get_mut("disks")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("invalid_runtime_configuration")?
+            .push(serde_json::json!({"path": path, "readOnly": true, "identifier": clients::SERIAL}));
+    }
     write_record(root, "vm.json", &wire)
 }
 
@@ -1687,6 +1709,8 @@ pub fn install_bundle(path: &Path) -> Result<()> {
     let desktop = DesktopPaths::current()?;
     let _installation = desktop.lock_installation()?;
     publish_bundle(&directory()?, &socket_directory()?, &desktop, &bundle)?;
+    #[cfg(target_os = "macos")]
+    clients::ensure(&directory()?);
     if desktop.manage_entry {
         eprintln!(
             "Development bundle installed. Run ~/.local/bin/oblivion; add ~/.local/bin to PATH if needed."

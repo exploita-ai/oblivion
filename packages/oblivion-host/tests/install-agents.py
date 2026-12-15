@@ -114,12 +114,12 @@ class OfficialClients(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one bundled"):
             builder.install_selected(self.lock_path, "arm64", ["claude"], self.work / "other", True, opener=self.open)
 
-    def first_use(self, opener=None):
+    def first_use(self, opener=None, cache=None):
         (self.root / "run").mkdir(exist_ok=True)
         umask = os.umask(0o077)
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as messages:
-                builder.install_first_use("claude", "arm64", self.root, opener=opener or self.open)
+                builder.install_first_use("claude", "arm64", self.root, opener=opener or self.open, cache=cache)
             return messages.getvalue()
         finally:
             os.umask(umask)
@@ -156,6 +156,95 @@ class OfficialClients(unittest.TestCase):
         self.assertEqual((packages / "bin/claude").read_bytes(), self.members[("claude", "arm64")][source["executable"]])
         self.assertFalse((packages / "claude/partial").exists())
         self.assertEqual(list(packages.glob(".claude-build-*")), [])
+
+    def desktop_copy(self, data=None, **changes):
+        """Write the read-only disk image that the desktop installer gives a Safe."""
+        metadata = self.lock["agents"]["claude"]
+        archive = self.archives[metadata["architectures"]["arm64"]["url"]]
+        data = archive if data is None else data
+        identity = builder.cache_identity("claude", "arm64", metadata) | {"size": len(archive)} | changes
+        header = builder.CACHE_MAGIC + json.dumps(identity).encode() + b"\n"
+        path = self.work / "clients.img"
+        path.write_bytes(header.ljust(builder.CACHE_HEADER, b"\0") + data + bytes(-len(data) % 4096))
+        return path
+
+    def offline(self, url, timeout):
+        self.requests.append(url)
+        raise OSError("this Safe is offline")
+
+    def test_first_use_installs_the_desktop_copy_without_network(self):
+        self.install(["codex", "claude"])
+        self.requests.clear()
+        messages = self.first_use(self.offline, self.desktop_copy())
+        source = self.lock["agents"]["claude"]["architectures"]["arm64"]
+        self.assertEqual(self.requests, [])
+        self.assertIn("Installing the copy that Oblivion's installer downloaded", messages)
+        self.assertIn("https://code.claude.com/docs/en/legal-and-compliance", messages)
+        self.assertEqual((self.root / "usr/lib/oblivion/agents/bin/claude").read_bytes(),
+                         self.members[("claude", "arm64")][source["executable"]])
+        self.assertEqual((self.root / builder.DOCUMENTATION / "claude/LICENSE.md").stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.first_use(self.offline, self.desktop_copy()), "")
+
+    def test_first_use_downloads_when_the_desktop_copy_is_another_client(self):
+        self.install(["codex", "claude"])
+        self.requests.clear()
+        source = self.lock["agents"]["claude"]["architectures"]["arm64"]
+        for changes in ({"version": "0.0.1"}, {"integrity": "sha512-other"}, {"architecture": "amd64"},
+                        {"size": 0}, {"size": builder.ARCHIVE_LIMIT + 1}, {"extra": True}):
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(OSError, "offline"):
+                    self.first_use(self.offline, self.desktop_copy(**changes))
+        self.assertEqual(self.requests, [source["url"]] * 6)
+        path = self.desktop_copy()
+        path.write_bytes(b"not a desktop copy".ljust(builder.CACHE_HEADER, b"\0"))
+        messages = self.first_use(cache=path)
+        self.assertIn("through this Safe's network", messages)
+        self.assertTrue((self.root / "usr/lib/oblivion/agents/bin/claude").is_symlink())
+
+    def test_first_use_rejects_a_changed_or_incomplete_desktop_copy(self):
+        self.install(["codex", "claude"])
+        self.requests.clear()
+        archive = self.archives[self.lock["agents"]["claude"]["architectures"]["arm64"]["url"]]
+        changed = bytearray(archive)
+        changed[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "archive differs"):
+            self.first_use(self.offline, self.desktop_copy(bytes(changed)))
+        path = self.desktop_copy()
+        path.write_bytes(path.read_bytes()[:builder.CACHE_HEADER + len(archive) // 2])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.first_use(self.offline, path)
+        self.assertEqual(self.requests, [])
+        self.assertFalse((self.root / "usr/lib/oblivion/agents/bin/claude").is_symlink())
+        self.assertFalse((self.root / "usr/lib/oblivion/agents/claude").exists())
+
+    def test_the_desktop_copy_is_only_a_whole_read_only_disk(self):
+        sysfs = self.work / "sys"
+        def disk(name, serial, read_only="1", partition=False):
+            path = sysfs / "class/block" / name
+            path.mkdir(parents=True)
+            (path / "serial").write_text(serial + "\n")
+            (path / "ro").write_text(read_only + "\n")
+            if partition:
+                (path / "partition").write_text("1\n")
+            return path
+        self.assertIsNone(builder.local_cache(sysfs))
+        disk("vda", "oblivion-root")
+        disk("vdb", "oblivion-vault", "0")
+        (sysfs / "class/block/loop0").mkdir()
+        self.assertIsNone(builder.local_cache(sysfs))
+        copy = disk("vdc", "oblivion-clients")
+        self.assertEqual(builder.local_cache(sysfs), Path("/dev/vdc"))
+        (copy / "ro").write_text("0\n")
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            builder.local_cache(sysfs)
+        (copy / "ro").write_text("1\n")
+        disk("vdd", "oblivion-clients")
+        with self.assertRaisesRegex(ValueError, "More than one"):
+            builder.local_cache(sysfs)
+        shutil.rmtree(sysfs)
+        disk("sda", "oblivion-clients")
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            builder.local_cache(sysfs)
 
     def test_inventory_contains_only_installed_subset_and_architecture(self):
         evidence = self.install(["codex", "codex"], "amd64")

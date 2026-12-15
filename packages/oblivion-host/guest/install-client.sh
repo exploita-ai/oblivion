@@ -1,7 +1,8 @@
 #!/bin/sh
-# Claude Code's terms do not cover redistribution, so no image contains it. The
-# pinned package is downloaded through this Safe's gateway on first use and
-# kept in its encrypted system layer. Codex and OpenCode 2 are in the image.
+# Claude Code's terms do not cover redistribution, so no image contains it. On
+# first use the pinned package is installed in this Safe's encrypted system
+# layer, from the copy that the desktop installer downloaded (a read-only disk)
+# or through this Safe's gateway. Codex and OpenCode 2 are in the image.
 set -eu
 umask 077
 case "${1:-}" in
@@ -9,8 +10,12 @@ case "${1:-}" in
     *) printf 'The requested official agent is not installed in this Safe image.\n' >&2; exit 127 ;;
 esac
 . /usr/lib/oblivion/guest/safe-environment.sh
-if [ ! -r /run/oblivion-network/token ]; then
-    printf 'Claude Code is downloaded the first time a Safe uses it, and this Safe is offline.\nOpen it with a network connection and run the command again.\n' >&2
+local_copy=
+for serial in /sys/class/block/*/serial; do
+    if [ "$(cat "$serial" 2>/dev/null)" = oblivion-clients ]; then local_copy=1; fi
+done
+if [ -z "$local_copy" ] && [ ! -r /run/oblivion-network/token ]; then
+    printf 'Claude Code is installed the first time a Safe uses it. This Safe is offline,\nand Oblivion could not download Claude Code when it was installed.\nOpen this Safe with a network connection, or install Oblivion again while online.\n' >&2
     exit 69
 fi
 exec /usr/bin/sudo -n /usr/bin/python3 -I -B /usr/lib/oblivion/client-installer/install-agents.py first-use "$1" >&2

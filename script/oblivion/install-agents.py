@@ -3,8 +3,9 @@
 
 Clients with a permissive license are installed in the Safe image. A client whose
 terms do not cover redistribution is never included: the image carries this
-installer, and the Safe downloads the pinned package from its official registry
-the first time the user starts that client.
+installer, and the Safe installs the pinned package the first time the user
+starts that client. It reads the copy that the desktop installer downloaded from
+the official registry, from a read-only disk, or downloads it itself.
 
 Archive integrity identifies upstream bytes. It does not establish legal
 acceptance. The separate distribution inventory records the applicable license
@@ -42,6 +43,13 @@ POLICIES = {
 DOCUMENTATION = Path("usr/share/doc/oblivion-agents")
 EVIDENCE = Path("usr/lib/oblivion/build-evidence.json")
 INSTALLER = Path("usr/lib/oblivion/client-installer")
+# The desktop installer downloads first-use clients from their official registry
+# and gives each Safe the copy on a read-only disk with this serial. The header
+# names the archive; its SHA-512 is checked against this image's lock.
+CACHE_SERIAL = "oblivion-clients"
+CACHE_MAGIC = b"OBLIVION-CLIENT-CACHE-1\n"
+CACHE_HEADER = 4096
+ARCHIVE_LIMIT = 512 * 1024 * 1024
 
 
 def sha256(path):
@@ -186,7 +194,89 @@ def verify_installed(root):
     return evidence
 
 
-def install(agent, architecture, metadata, notices, root, verify, *, opener=urllib.request.urlopen):
+def cache_identity(agent, architecture, metadata):
+    source = metadata["architectures"][architecture]
+    return {"agent": agent, "architecture": architecture, "integrity": source["integrity"],
+            "package": source["package"], "version": source["version"]}
+
+
+def local_cache(sysfs=Path("/sys")):
+    """Return the read-only disk that holds the desktop's copy of first-use clients."""
+    found = []
+    blocks = sysfs / "class/block"
+    for entry in sorted(blocks.iterdir()) if blocks.is_dir() else ():
+        try:
+            serial = (entry / "serial").read_text().strip()
+        except OSError:
+            continue
+        if serial != CACHE_SERIAL:
+            continue
+        if (re.fullmatch(r"vd[a-z]+", entry.name) is None or (entry / "partition").exists()
+                or (entry / "ro").read_text().strip() != "1"):
+            raise ValueError("The local client disk is not a whole read-only disk")
+        found.append(Path("/dev") / entry.name)
+    if len(found) > 1:
+        raise ValueError("More than one local client disk")
+    return found[0] if found else None
+
+
+def cached_size(cache, agent, architecture, metadata):
+    """Return the archive size when the local disk holds this exact client, else None."""
+    with open(cache, "rb") as source:
+        header = source.read(CACHE_HEADER)
+    if len(header) != CACHE_HEADER or not header.startswith(CACHE_MAGIC):
+        return None
+    line, newline, padding = header[len(CACHE_MAGIC):].partition(b"\n")
+    if not newline or padding.strip(b"\0"):
+        return None
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    if type(value) is not dict:
+        return None
+    size = value.pop("size", None)
+    if type(size) is not int or not 0 < size <= ARCHIVE_LIMIT or value != cache_identity(agent, architecture, metadata):
+        return None
+    return size
+
+
+def download(source, output, opener):
+    digest = hashlib.sha512()
+    size = 0
+    with opener(source["url"], timeout=60) as response:
+        if urllib.parse.urlsplit(response.url).scheme != "https" or urllib.parse.urlsplit(response.url).netloc != "registry.npmjs.org":
+            raise ValueError("Agent download left the official npm registry")
+        while chunk := response.read(65536):
+            size += len(chunk)
+            if size > ARCHIVE_LIMIT:
+                raise ValueError("Agent archive exceeds the download limit")
+            digest.update(chunk)
+            output.write(chunk)
+            if sys.stderr.isatty():
+                print(f"\rDownloaded {size // 1_000_000} MB", end="", file=sys.stderr, flush=True)
+    if sys.stderr.isatty():
+        print(file=sys.stderr)
+    return digest
+
+
+def copy_cached(cache, size, output):
+    digest = hashlib.sha512()
+    with open(cache, "rb") as source:
+        source.seek(CACHE_HEADER)
+        remaining = size
+        while remaining:
+            chunk = source.read(min(65536, remaining))
+            if not chunk:
+                raise ValueError("The local copy of the client is incomplete")
+            remaining -= len(chunk)
+            digest.update(chunk)
+            output.write(chunk)
+    return digest
+
+
+def install(agent, architecture, metadata, notices, root, verify, *, opener=urllib.request.urlopen, cache=None):
+    """Install a client from its registry, or from a local copy of cache=(disk, size)."""
     version = metadata["version"]
     source = metadata["architectures"][architecture]
     target = root / "usr/lib/oblivion/agents" / agent
@@ -198,21 +288,8 @@ def install(agent, architecture, metadata, notices, root, verify, *, opener=urll
     native.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{agent}-build-", dir=target.parent) as directory:
         work = Path(directory)
-        digest = hashlib.sha512()
-        size = 0
-        with opener(source["url"], timeout=60) as response, (work / "agent.tgz").open("wb") as output:
-            if urllib.parse.urlsplit(response.url).scheme != "https" or urllib.parse.urlsplit(response.url).netloc != "registry.npmjs.org":
-                raise ValueError("Agent download left the official npm registry")
-            while chunk := response.read(65536):
-                size += len(chunk)
-                if size > 512 * 1024 * 1024:
-                    raise ValueError("Agent archive exceeds the download limit")
-                digest.update(chunk)
-                output.write(chunk)
-                if sys.stderr.isatty():
-                    print(f"\rDownloaded {size // 1_000_000} MB", end="", file=sys.stderr, flush=True)
-        if sys.stderr.isatty():
-            print(file=sys.stderr)
+        with (work / "agent.tgz").open("wb") as output:
+            digest = download(source, output, opener) if cache is None else copy_cached(*cache, output)
         integrity = "sha512-" + base64.b64encode(digest.digest()).decode("ascii")
         if integrity != source["integrity"]:
             raise ValueError(f"{agent} archive differs from install-agents.json")
@@ -286,8 +363,12 @@ def install_selected(lock_path, architecture, agents, root, verify, *, opener=ur
     return verify_installed(root)
 
 
-def install_first_use(agent, architecture, root, *, opener=urllib.request.urlopen):
-    """Install one staged client in this Safe's encrypted system layer."""
+def install_first_use(agent, architecture, root, *, opener=urllib.request.urlopen, cache=None):
+    """Install one staged client in this Safe's encrypted system layer.
+
+    cache is the read-only disk with the desktop's copy, if this Safe has one.
+    A copy of another version is ignored and the registry is used instead.
+    """
     lock_path = root / INSTALLER / "install-agents.json"
     metadata = json.loads(lock_path.read_text())["agents"][agent]
     if distribution(agent, metadata)["delivery"] != "first-use":
@@ -305,10 +386,14 @@ def install_first_use(agent, architecture, root, *, opener=urllib.request.urlope
         for stale in (*packages.glob(f".{agent}-build-*"), packages / agent, root / DOCUMENTATION / agent):
             if stale.exists():
                 shutil.rmtree(stale)
+        size = cached_size(cache, agent, architecture, metadata) if cache is not None else None
+        origin = ("Installing the copy that Oblivion's installer downloaded from the official npm registry."
+                  if size is not None else "Downloading it from the official npm registry through this Safe's network.")
         print(f"""{metadata["name"]} {metadata["version"]} is not included in Oblivion.
-Downloading it from the official npm registry through this Safe's network.
+{origin}
 Its own terms apply: {metadata["distribution"]["integration_url"]}""", file=sys.stderr, flush=True)
-        install(agent, architecture, metadata, notices, root, True, opener=opener)
+        install(agent, architecture, metadata, notices, root, True, opener=opener,
+                cache=None if size is None else (cache, size))
 
 
 def main():
@@ -328,7 +413,8 @@ def main():
         return
     signal.alarm(1800)
     try:
-        install_first_use(args.agent, {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine], Path("/"))
+        install_first_use(args.agent, {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine], Path("/"),
+                          cache=local_cache())
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
         raise SystemExit(f"""The client was not installed: {reason}

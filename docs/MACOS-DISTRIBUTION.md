@@ -46,6 +46,13 @@ complete inventory and hardware capabilities and owns installation, activation
 and current-format recovery. Missing nested virtualization remains a native
 preflight error. The bootstrap cleans its temporary downloads on exit.
 
+The native installer then downloads Claude Code, which Oblivion may not include,
+from `registry.npmjs.org` over HTTPS with the system curl, and keeps it only if
+it matches the SHA-512 pinned in the build. This is a direct connection from the
+Mac, like the download of Oblivion itself. Safes install that copy from a
+read-only disk the first time Claude is started there. A failed download does
+not stop the installation; see [Providers](PROVIDERS.md#official-client-distribution).
+
 The command is installed at `~/.local/bin/oblivion`. No shell startup file is
 edited automatically. If that directory is absent from `PATH`, invoke the full
 path or add it through your normal shell configuration. Existing unrelated

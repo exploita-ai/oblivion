@@ -50,7 +50,7 @@ class Workspace(unittest.TestCase):
         result = subprocess.run(["/usr/bin/claude", "--version"], cwd="/vault/workspace", env={"PATH":"/usr/bin:/bin"}, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 69, result.stderr)
         self.assertEqual(result.stdout, "")
-        self.assertIn("this Safe is offline", result.stderr)
+        self.assertIn("This Safe is offline", result.stderr)
 
     def test_foreground_tmux_server_and_independent_shell_panes(self):
         self.server = subprocess.Popen(["/usr/lib/oblivion/guest/workspace-server.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
