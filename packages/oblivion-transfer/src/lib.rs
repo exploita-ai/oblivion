@@ -37,6 +37,8 @@ mod windows_destination;
 pub mod windows_source;
 
 #[cfg(unix)]
+pub use directory::owner_controlled;
+#[cfg(unix)]
 pub use filesystem::{ExportMode, Selection, publish, receive, receive_external};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

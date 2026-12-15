@@ -16,7 +16,9 @@ oblivion close research
 
 Imported files enter the Safe only through an explicit copy. Export destinations
 must already exist and belong to your account, and no other account may write to
-them. On Windows a folder owned by Administrators is also accepted, as is any
+them. On Linux, write access for your own private group is allowed: Debian and
+Ubuntu give each account one, so folders made there with `mkdir` are accepted.
+On Windows a folder owned by Administrators is also accepted, as is any
 folder made from an elevated prompt. Otherwise the export stops before copying
 and names `destination_not_controlled`. Files shared by agents in one Safe remain shared by those
 agents; they can read and modify them according to guest permissions.

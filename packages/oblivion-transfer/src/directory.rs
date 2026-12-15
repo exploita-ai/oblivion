@@ -7,6 +7,55 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
+/// Whether only this account can change the file or folder: it owns it, and no
+/// other account may write. Group write is allowed only for the account's own
+/// private group, which Debian and Ubuntu give each user (umask 002), so a
+/// folder made with mkdir there is accepted.
+pub fn owner_controlled(metadata: &std::fs::Metadata) -> bool {
+    metadata.uid() == unsafe { libc::geteuid() }
+        && metadata.mode() & 0o002 == 0
+        && (metadata.mode() & 0o020 == 0 || personal_group(metadata.gid()))
+}
+
+/// A user private group: the account's primary group, with its name and no
+/// listed members.
+fn personal_group(gid: libc::gid_t) -> bool {
+    let mut account: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut group: libc::group = unsafe { std::mem::zeroed() };
+    let mut account_buffer = vec![0u8; 16384];
+    let mut group_buffer = vec![0u8; 16384];
+    let mut found_account = std::ptr::null_mut();
+    let mut found_group = std::ptr::null_mut();
+    if unsafe {
+        libc::getpwuid_r(
+            libc::geteuid(),
+            &mut account,
+            account_buffer.as_mut_ptr().cast(),
+            account_buffer.len(),
+            &mut found_account,
+        )
+    } != 0
+        || found_account.is_null()
+        || account.pw_gid != gid
+        || unsafe {
+            libc::getgrgid_r(
+                gid,
+                &mut group,
+                group_buffer.as_mut_ptr().cast(),
+                group_buffer.len(),
+                &mut found_group,
+            )
+        } != 0
+        || found_group.is_null()
+        || account.pw_name.is_null()
+        || group.gr_name.is_null()
+    {
+        return false;
+    }
+    let named = unsafe { CStr::from_ptr(group.gr_name) == CStr::from_ptr(account.pw_name) };
+    named && (group.gr_mem.is_null() || unsafe { (*group.gr_mem).is_null() })
+}
+
 /// All peer paths are resolved one component at a time from pinned descriptors.
 pub(crate) struct Directory(File);
 
@@ -35,9 +84,8 @@ impl Directory {
     }
 
     pub fn require_controlled(&self) -> io::Result<()> {
-        let metadata = self.0.metadata()?;
         require(
-            metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o022 == 0,
+            owner_controlled(&self.0.metadata()?),
             "destination_not_controlled",
         )
     }
@@ -594,5 +642,28 @@ mod tests {
         assert!(!root.join("source").exists());
         assert!(root.join("unused").is_dir());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::{owner_controlled, personal_group};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn only_the_owner_or_its_private_group_may_write() {
+        let directory = std::env::temp_dir().join(format!("oblivion-owner-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::fs::metadata(&directory).unwrap()
+        };
+        assert!(owner_controlled(&mode(0o700)));
+        assert!(owner_controlled(&mode(0o755)));
+        assert!(!owner_controlled(&mode(0o757)));
+        assert!(!owner_controlled(&mode(0o777)));
+        let group_write = mode(0o775);
+        assert_eq!(owner_controlled(&group_write), personal_group(group_write.gid()));
+        std::fs::remove_dir(&directory).unwrap();
     }
 }

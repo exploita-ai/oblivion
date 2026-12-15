@@ -1859,7 +1859,8 @@ fn publish_bundle(
                 .create(directory)?;
         }
         let info = fs::symlink_metadata(directory)?;
-        if !info.is_dir() || info.uid() != unsafe { libc::getuid() } || info.mode() & 0o022 != 0 {
+        // ~/.local/bin may predate Oblivion, made with Debian's umask 002.
+        if !info.is_dir() || !oblivion_transfer::owner_controlled(&info) {
             return Err("unsafe_desktop_command_directory".into());
         }
         desktop.entry_release()?;
