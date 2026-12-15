@@ -83,9 +83,10 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
     if result.agent.is_empty() {
         return Err("Choose codex, claude or opencode2");
     }
-    if (result.ephemeral && (result.safe.is_some() || result.name.is_some()))
-        || (result.safe.is_some() && result.name.is_some())
-    {
+    if result.safe.is_some() && result.name.is_some() {
+        return Err("Choose --safe NAME to open an existing Safe or --name NAME to create one, not both");
+    }
+    if result.ephemeral && (result.safe.is_some() || result.name.is_some()) {
         return Err("A named Safe and --ephemeral cannot be combined");
     }
     for name in result.safe.iter().chain(result.name.iter()) { oblivion_wire::session_title::validate(name)?; }

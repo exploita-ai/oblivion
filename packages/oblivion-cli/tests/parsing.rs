@@ -109,6 +109,30 @@ fn missing_values_unknown_agents_and_conflicting_options_are_rejected() {
 }
 
 #[test]
+fn conflicting_safe_selectors_name_the_options_actually_given() {
+    for args in [
+        vec!["--safe", "GB", "--name", "other", "codex"],
+        vec!["--name", "other", "--safe", "GB", "codex"],
+    ] {
+        assert_eq!(
+            parse(&args).err(),
+            Some(
+                "Choose --safe NAME to open an existing Safe or --name NAME to create one, not both"
+            )
+        );
+    }
+    for args in [
+        vec!["--safe", "GB", "--ephemeral", "codex"],
+        vec!["--ephemeral", "--name", "GB", "codex"],
+    ] {
+        assert_eq!(
+            parse(&args).err(),
+            Some("A named Safe and --ephemeral cannot be combined")
+        );
+    }
+}
+
+#[test]
 fn explicit_credentials_decode_once_without_dns_form_decoding_or_shell_expansion() {
     for scheme in ["socks5://", "socks5h://"] {
         let proxy::Request::Ready(Transport::Socks5 {
