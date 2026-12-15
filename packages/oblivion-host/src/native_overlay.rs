@@ -173,7 +173,7 @@ pub fn bridge(
     let mut chrome = viewport.map(|size| Chrome::new(size, safe, name));
     let result = forward(stream, viewport, safe, saved, activity, chrome.as_mut());
     if let Some(chrome) = chrome.as_mut() {
-        chrome.finish(&mut std::io::stdout())?;
+        chrome.finish(&mut std::io::stdout(), result.as_ref().ok().copied())?;
     }
     result
 }

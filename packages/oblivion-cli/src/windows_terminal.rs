@@ -239,7 +239,7 @@ impl Terminal {
         let chrome_finished = attachment
             .chrome
             .as_mut()
-            .map(|chrome| chrome.finish(&mut &self.output))
+            .map(|chrome| chrome.finish(&mut &self.output, result.as_ref().ok().copied()))
             .transpose();
         let restored = modes.restore();
         stopped?;

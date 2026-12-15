@@ -15,6 +15,7 @@ pub fn guest_size(size: Size) -> Size {
 }
 
 pub struct Chrome {
+    agent: Option<&'static str>,
     screen: Screen,
     guard: Guard,
     physical: Size,
@@ -30,12 +31,13 @@ pub struct Chrome {
 
 impl Chrome {
     pub fn new(physical: Size, safe: &str, agent: &str) -> Self {
-        let label = match agent {
-            "codex" => "Codex",
-            "claude" => "Claude",
-            "opencode2" => "OpenCode",
-            _ => "Workspace",
+        let agent = match agent {
+            "codex" => Some("Codex"),
+            "claude" => Some("Claude"),
+            "opencode2" => Some("OpenCode"),
+            _ => None,
         };
+        let label = agent.unwrap_or("Workspace");
         let safe: String = safe
             .chars()
             .take(8)
@@ -45,6 +47,7 @@ impl Chrome {
         let mut screen = parser(size.rows, size.cols);
         screen.enable_synchronized_output();
         Self {
+            agent,
             screen,
             guard: Guard::virtual_viewport(),
             physical,
@@ -194,7 +197,8 @@ impl Chrome {
         Ok(())
     }
 
-    pub fn finish(&mut self, output: &mut impl Write) -> io::Result<()> {
+    /// `code` is the agent's exit code, when it ended by itself.
+    pub fn finish(&mut self, output: &mut impl Write, code: Option<i32>) -> io::Result<()> {
         self.suspend(output)?;
         // Preserve what a command such as `claude -p` printed, and early errors.
         // Interactive screens stay in the alternate buffer, including when an
@@ -202,6 +206,18 @@ impl Chrome {
         if let Some(bytes) = self.inline_output.take().filter(|bytes| !bytes.is_empty()) {
             output.write_all(&bytes)?;
             output.write_all(b"\x1b[0m")?;
+            output.flush()?;
+            return Ok(());
+        }
+        // Its screen, and the reason it gave there, are gone: say what happened.
+        // 130 is the agent stopped with Ctrl+C.
+        if let (Some(agent), Some(code)) =
+            (self.agent, code.filter(|code| !matches!(code, 0 | 130)))
+        {
+            writeln!(
+                output,
+                "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE."
+            )?;
             output.flush()?;
         }
         Ok(())
@@ -411,7 +427,7 @@ mod tests {
         let mut chrome = Chrome::new(size, "17d803c9", "codex");
         chrome.process(b"\x1b[32mcodex-cli 0.159.2\x1b[0m\r\n");
         let mut output = Vec::new();
-        chrome.finish(&mut output).unwrap();
+        chrome.finish(&mut output, Some(0)).unwrap();
         assert_eq!(output, b"\x1b[32mcodex-cli 0.159.2\x1b[0m\r\n\x1b[0m");
 
         // Claude shows the cursor again when it ends, and its help is long.
@@ -422,7 +438,7 @@ mod tests {
         }
         chrome.process(b"\x1b[?2004l\x1b[<u\x1b[>4m\x1b[?25h");
         output.clear();
-        chrome.finish(&mut output).unwrap();
+        chrome.finish(&mut output, Some(0)).unwrap();
         assert_eq!(output, [help.as_bytes(), b"\x1b[0m"].concat());
 
         for screen in [
@@ -435,7 +451,7 @@ mod tests {
             let mut chrome = Chrome::new(size, "17d803c9", "claude");
             chrome.process(screen.as_bytes());
             output.clear();
-            chrome.finish(&mut output).unwrap();
+            chrome.finish(&mut output, Some(0)).unwrap();
             assert!(output.is_empty(), "{screen:?}");
         }
 
@@ -444,7 +460,34 @@ mod tests {
         chrome.user_input();
         chrome.process(b"private echo");
         output.clear();
-        chrome.finish(&mut output).unwrap();
+        chrome.finish(&mut output, Some(0)).unwrap();
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn says_why_an_interactive_agent_vanished() {
+        let size = Size { rows: 24, cols: 80 };
+        let failed = |agent, code| {
+            let mut chrome = Chrome::new(size, "17d803c9", agent);
+            chrome.process(b"\x1b[2J\x1b[1;1HUnable to connect");
+            let mut output = Vec::new();
+            chrome.finish(&mut output, code).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let said = failed("claude", Some(1));
+        assert!(said.ends_with("Claude closed with exit code 1, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE.\n"));
+        // The screen itself stays out of the terminal's history.
+        assert!(!said.contains("Unable"));
+        for (agent, code) in [
+            ("claude", Some(0)),
+            ("claude", Some(130)),
+            ("claude", None),
+            ("workspace", Some(1)),
+        ] {
+            assert!(
+                !failed(agent, code).contains("closed with"),
+                "{agent} {code:?}"
+            );
+        }
     }
 }
