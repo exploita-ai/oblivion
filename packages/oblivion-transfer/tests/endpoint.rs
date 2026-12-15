@@ -35,6 +35,7 @@ fn framing_distinguishes_a_guest_failure_from_an_invalid_length() {
         (b"failmax\n", "entry_limit"),
         (b"faildup\n", "destination_exists"),
         (b"failnon\n", "source_not_found"),
+        (b"failnsp\n", "safe_full"),
         (b"fail\x1b[0m", "transfer_peer_failed"),
     ] {
         let mut frame = frame;
@@ -43,6 +44,8 @@ fn framing_distinguishes_a_guest_failure_from_an_invalid_length() {
             reason
         );
     }
+    let full = std::io::Error::from_raw_os_error(28);
+    assert_eq!(oblivion_transfer::endpoint::failure::exit_status(&full), 69);
     assert_eq!(
         read_message::<Receipt>(&mut &b"bad!"[..], 1024).unwrap_err().to_string(),
         "message_limit"

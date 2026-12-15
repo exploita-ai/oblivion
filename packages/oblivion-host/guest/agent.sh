@@ -8,6 +8,11 @@ case "$agent" in
     codex|claude|opencode2) shift ;;
     *) printf 'Choose codex, claude or opencode2.\n' >&2; exit 64 ;;
 esac
+# An agent in a full Safe often exits without saying why.
+free=$(df -Pk /vault 2>/dev/null | awk 'NR == 2 { print $4 }')
+if [ -n "$free" ] && [ "$free" -lt 65536 ]; then
+    printf 'This Safe is almost full. Delete files in it, or close it and run: oblivion safe grow SAFE MIB\n' >&2
+fi
 if [ ! -x "/usr/lib/oblivion/agents/bin/$agent" ]; then
     /usr/lib/oblivion/guest/install-client.sh "$agent"
 fi

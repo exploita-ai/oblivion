@@ -54,11 +54,12 @@ pub struct ReceiveRequest {
 /// The peer can report why it stopped with one of these fixed frames. The exit
 /// status is the one its process returns to `guest/file-channel.py`.
 pub mod failure {
-    const REASONS: [(u8, &[u8; 4], &str); 4] = [
+    const REASONS: [(u8, &[u8; 4], &str); 5] = [
         (65, b"src\n", "unsupported_source"),
         (66, b"max\n", "entry_limit"),
         (67, b"dup\n", "destination_exists"),
         (68, b"non\n", "source_not_found"),
+        (69, b"nsp\n", "safe_full"),
     ];
 
     pub(crate) fn reason(frame: &[u8; 4]) -> &'static str {
@@ -75,7 +76,15 @@ pub mod failure {
         {
             return 68;
         }
+        if error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+            error.kind() == std::io::ErrorKind::StorageFull || error.raw_os_error() == Some(28)
+        }) {
+            return 69;
+        }
         let error = error.to_string();
+        if error.contains("No space left on device") {
+            return 69;
+        }
         REASONS
             .iter()
             .find(|(_, _, reason)| *reason == error)

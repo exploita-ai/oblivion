@@ -308,9 +308,11 @@ pub fn execute<R: Runtime>(
             || options.proxy_profile.is_some()
             || options.policy.is_some()
         {
-            return Err(
-                "Safe is active. Change its network through the trusted network controls.".into(),
-            );
+            return Err(format!(
+                "This Safe is already open, so its network cannot change here. Use oblivion network set --safe {} with --tor, -x or --proxy-profile.",
+                options.safe.as_deref().unwrap_or("SAFE")
+            )
+            .into());
         }
         let id = existing.as_deref().ok_or("Safe failed to open")?;
         start_agent(runtime, opened.slot, id)?;

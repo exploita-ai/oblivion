@@ -93,6 +93,9 @@ pub fn file_copy(error: &str) -> Option<String> {
         "source_not_found" => {
             return Some("A selected file or folder does not exist. Nothing was copied.".into());
         }
+        "safe_full" => {
+            return Some("This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)".into());
+        }
         _ => return None,
     };
     Some(format!(
@@ -108,6 +111,7 @@ mod tests {
     fn only_copies_that_published_nothing_are_explained() {
         assert!(file_copy("unsupported_source").unwrap().contains("Nothing was copied"));
         assert!(file_copy("destination_exists").unwrap().contains("--name"));
+        assert!(file_copy("safe_full").unwrap().contains("oblivion safe grow"));
         assert!(file_copy("transfer_peer_failed").is_none());
         assert!(file_copy("interrupted").is_none());
     }

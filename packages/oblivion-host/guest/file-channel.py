@@ -16,7 +16,7 @@ import time
 
 # Fixed frames for the failures a person can correct. The statuses come from
 # endpoint.rs; every other failure stays a plain "failed!".
-FAILURES = {65: b"failsrc\n", 66: b"failmax\n", 67: b"faildup\n", 68: b"failnon\n"}
+FAILURES = {65: b"failsrc\n", 66: b"failmax\n", 67: b"faildup\n", 68: b"failnon\n", 69: b"failnsp\n"}
 
 
 def command(fd):

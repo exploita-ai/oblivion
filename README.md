@@ -142,7 +142,9 @@ manager, have their own disk and network, and stop when you lock the parent. See
 
 ## Networking
 
-Tor is the default transport. You can select a SOCKS5 proxy when opening a Safe:
+Tor is the default transport. You can select a SOCKS5 proxy when opening a Safe.
+The Safe remembers that choice for the next time; open it with `--tor` to go back
+to Tor:
 
 ```sh
 oblivion run --safe research --tor codex

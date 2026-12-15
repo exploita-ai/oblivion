@@ -276,7 +276,7 @@ fn storage_mode_guards_and_active_network_override_refuse_before_mutation() {
         (
             active(),
             vec!["--safe", "GB", "--tor", "codex"],
-            "Safe is active. Change its network through the trusted network controls.",
+            "This Safe is already open, so its network cannot change here. Use oblivion network set --safe GB with --tor, -x or --proxy-profile.",
         ),
         (
             starting,
