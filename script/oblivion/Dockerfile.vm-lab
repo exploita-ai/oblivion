@@ -109,6 +109,8 @@ COPY packages/oblivion-transfer/ /oblivion-transfer/
 COPY packages/oblivion-share/ /oblivion-share/
 COPY packages/oblivion-history/ /oblivion-history/
 COPY packages/oblivion-host/ ./
+# native_clients.rs embeds the pinned client lock from this relative path.
+COPY script/oblivion/install-agents.json /script/oblivion/install-agents.json
 COPY packages/oblivion-tools/dist/server.mjs /oblivion-tools/dist/server.mjs
 COPY packages/oblivion-gateway/ /oblivion-gateway/
 COPY packages/oblivion-onion/ /oblivion-onion/
