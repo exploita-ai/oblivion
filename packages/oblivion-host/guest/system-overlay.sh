@@ -20,3 +20,8 @@ chmod 0755 /run/oblivion-system/volume/.oblivion-system/upper
 mount -o move "${rootmnt}" /run/oblivion-system/base
 mount -t overlay overlay -o rw,nodev,lowerdir=/run/oblivion-system/base,upperdir=/run/oblivion-system/volume/.oblivion-system/upper,workdir=/run/oblivion-system/volume/.oblivion-system/work "${rootmnt}" || panic "Cannot prepare the session system"
 mount --bind /run/oblivion-system/volume "${rootmnt}/vault"
+# Leave the volume reachable only through /vault. The overlay keeps its own
+# reference to it. A root-only mount of the same volume listed first made
+# tools that resolve bind mounts, such as Codex's sandbox, choose paths under
+# /run/oblivion-system that the session user cannot reach.
+umount -l /run/oblivion-system/volume || :
