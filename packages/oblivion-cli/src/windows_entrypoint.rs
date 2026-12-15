@@ -327,7 +327,7 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             Err(crate::explain::windows_setup_start(cause, cleaned).into())
         }
         Outcome::Discarded { cleanup, .. } => {
-            println!("{}", serde_json::to_string(&cleanup)?);
+            println!("{}", cleanup_summary(&cleanup));
             if !cleanup.software_removed {
                 eprintln!(
                     "Removal of the unfinished installation is incomplete. Close Oblivion programs, then run the same command again. Unknown files were preserved."
@@ -358,14 +358,14 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             ))
         }
         Outcome::Collected { cleanup, .. } => {
-            println!("{}", serde_json::to_string(&cleanup)?);
+            println!("{}", cleanup_summary(&cleanup));
             Ok(0)
         }
         Outcome::Uninstalled {
             runtime_id,
             cleanup,
         } => {
-            println!("{}", serde_json::to_string(&cleanup)?);
+            println!("{}", cleanup_summary(&cleanup));
             println!(
                 "Encrypted data and runtime identity are retained at \"{}\".",
                 Root::current()?.path().display()
@@ -383,7 +383,7 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             Ok(command)
         }
         Outcome::Atomic { runtime_id, cleanup } => {
-            println!("{}", serde_json::to_string(&cleanup)?);
+            println!("{}", cleanup_summary(&cleanup));
             if !cleanup.software_removed {
                 eprintln!(
                     "Removal is incomplete. Close installed Oblivion programs and retry from a verified external copy of the matching bundle."
@@ -410,6 +410,21 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             Err(format!("Windows setup prerequisites are unavailable: {reason}").into())
         }
     }
+}
+
+/// The software cleanup in one plain sentence, as on macOS and Linux.
+fn cleanup_summary(cleanup: &oblivion_native_windows::installation::Cleanup) -> String {
+    let mut summary = format!(
+        "Removed {} software releases and {} boot files.",
+        cleanup.releases_removed, cleanup.boot_files_removed
+    );
+    if cleanup.retained > 0 || cleanup.in_use > 0 {
+        summary.push_str(&format!(
+            " Kept {} unknown entries and {} files still in use.",
+            cleanup.retained, cleanup.in_use
+        ));
+    }
+    summary
 }
 
 fn command_registration(result: oblivion_native_windows::Result<Change>, success: &str) -> i32 {
