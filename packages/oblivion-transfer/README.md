@@ -89,7 +89,9 @@ lost final acknowledgment, only the records stay, with no file content, so
 `files status` can still prove the verified publication. After success they
 stay until the command can report the export complete, after the controller
 released the copy: a refused release keeps them too. The launcher turns SIGINT, SIGTERM and SIGHUP into a stop that
-takes this path; a second signal exits at once. A stopped export then closes its
+takes this path. Further signals wait until the staging is removed, about a
+tenth of a second, so two at once, as from a logout or a signal to a script's
+process group, cannot leave plaintext. A stopped export then closes its
 file attachment without asking the controller to release it, and ends: the
 controller releases a closed attachment by itself. Only a process killed outright
 leaves staging, and the next export to that destination removes it under the

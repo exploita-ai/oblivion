@@ -271,11 +271,13 @@ enum Copied {
 static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// The first signal asks the export to stop and clean up; a second one ends
-/// the process at once, and the next export to that folder cleans up.
+/// The first signal asks the export to stop. It removes its staged plaintext
+/// before it returns, in about a tenth of a second, so further signals change
+/// nothing until then: a script's process group, a logout or a closed
+/// terminal often sends two at once. Afterwards they take their usual effect.
 extern "C" fn stop_export(_: libc::c_int) {
     if STOP_REQUESTED.swap(true, Ordering::SeqCst) {
-        unsafe { libc::_exit(130) }
+        return;
     }
     let descriptor = STOP_PIPE.load(Ordering::SeqCst);
     if descriptor >= 0 {
@@ -718,15 +720,19 @@ fn console_progress(
     {
         return Ok(());
     }
-    eprint!(
+    // A closed terminal fails this write. eprint! would panic and skip the
+    // removal of staged plaintext; an error stops the export and removes it.
+    let mut stderr = std::io::stderr().lock();
+    write!(
+        stderr,
         "\r{} · {bytes}/{total} bytes",
         if phase == Phase::Copying {
             "Copying"
         } else {
             "Finalizing"
         }
-    );
-    std::io::stderr().flush()?;
+    )?;
+    stderr.flush()?;
     *previous = Some((phase, Instant::now()));
     Ok(())
 }
@@ -784,8 +790,12 @@ mod tests {
         let watch = stop.watch().unwrap();
         let mut ready = libc::pollfd { fd: watch.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0);
-        // SIGHUP is what closing the terminal sends.
+        // SIGHUP is what closing the terminal sends. A logout or a signal to
+        // a script's process group adds another at the same instant: the
+        // export must stay alive to remove its staged plaintext.
         assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
         assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
         assert!(stop.restore());
         let current = unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
