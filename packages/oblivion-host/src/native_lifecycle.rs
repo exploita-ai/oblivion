@@ -160,8 +160,8 @@ impl Registry {
         write_record(&self.root, "generation.json", value)
     }
 
-    fn owners(&self, generation: &Generation) -> Result<Vec<(String, Owner)>> {
-        let directory = self.root.join(&generation.id);
+    fn owners(&self, generation: &str) -> Result<Vec<(String, Owner)>> {
+        let directory = self.root.join(generation);
         private_directory(&directory)?;
         let mut owners = Vec::new();
         let mut count = 0;
@@ -180,7 +180,7 @@ impl Registry {
                 return Err("invalid_runtime_owner".into());
             }
             let owner: Owner = read(&entry.path())?;
-            if owner.version != 1 || owner.generation != generation.id {
+            if owner.version != 1 || owner.generation != generation {
                 return Err("invalid_runtime_owner".into());
             }
             if owner.alive()? {
@@ -261,7 +261,7 @@ impl Registry {
         };
         private_directory(&self.root.join(&value.id))?;
         if let Some(previous) = previous {
-            for (name, mut owner) in self.owners(&previous)? {
+            for (name, mut owner) in self.owners(&previous.id)? {
                 if !owner.manager {
                     continue;
                 }
@@ -270,7 +270,28 @@ impl Registry {
             }
         }
         self.save(&value)?;
+        // Leftovers never block a start; the next generation retries them.
+        let _ = self.sweep(&value.id);
         Ok(value)
+    }
+
+    /// Each start makes a generation folder in /tmp. An earlier one is removed
+    /// once no process it recorded is still running.
+    fn sweep(&self, current: &str) -> Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name != current
+                && super::hex(&name, 32)
+                && entry.file_type()?.is_dir()
+                && self.owners(&name)?.is_empty()
+            {
+                fs::remove_dir(entry.path())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -699,7 +720,7 @@ fn supervise_backend(
             return Err("runtime_supervisor_changed".into());
         }
         if generation.phase.admitting().is_err()
-            || !generation.resident && registry.owners(&generation)?.is_empty()
+            || !generation.resident && registry.owners(&generation.id)?.is_empty()
         {
             generation.phase = Phase::Stopping;
             generation.supervisor = None;
@@ -745,7 +766,7 @@ fn supervise_backend(
             ) {
                 return Ok(Decision::Wait);
             }
-            if generation.resident || !registry.owners(&generation)?.is_empty() {
+            if generation.resident || !registry.owners(&generation.id)?.is_empty() {
                 return Ok(Decision::Wait);
             }
             if generation.phase == Phase::Starting {
@@ -1188,11 +1209,49 @@ mod tests {
         assert!(
             fixture
                 .registry
-                .owners(&fixture.generation)
+                .owners(&fixture.generation.id)
                 .unwrap()
                 .is_empty()
         );
         assert!(fixture.phase() == Phase::Stopping);
+    }
+
+    #[test]
+    fn a_new_generation_removes_earlier_folders_that_no_running_process_uses() {
+        let fixture = Fixture::new(Phase::Stopping);
+        let mut exited = Client::new();
+        let running = Client::new();
+        let dead = exited.identity();
+        exited.close();
+        let (old, used) = (random_id().unwrap(), random_id().unwrap());
+        for (generation, process) in [(&old, dead.clone()), (&used, running.identity())] {
+            let directory = fixture.registry.root.join(generation);
+            private_directory(&directory).unwrap();
+            let owner = Owner {
+                version: 1,
+                generation: generation.clone(),
+                process,
+                depends_on: Vec::new(),
+                manager: false,
+            };
+            write_record(&directory, &random_id().unwrap(), &owner).unwrap();
+        }
+        let unrelated = fixture.registry.root.join("unrelated");
+        private_directory(&unrelated).unwrap();
+        let mut stopped = fixture.generation.clone();
+        stopped.supervisor = Some(dead);
+        fixture.registry.save(&stopped).unwrap();
+
+        let current = {
+            let _lock = fixture.registry.lock().unwrap();
+            fixture.registry.active().unwrap()
+        };
+        assert_ne!(current.id, fixture.generation.id);
+        assert!(fixture.registry.root.join(&current.id).is_dir());
+        assert!(!fixture.registry.root.join(&fixture.generation.id).exists());
+        assert!(!fixture.registry.root.join(&old).exists());
+        assert_eq!(fixture.registry.owners(&used).unwrap().len(), 1);
+        assert!(unrelated.is_dir());
     }
 
     #[test]
@@ -1205,7 +1264,14 @@ mod tests {
         let mut second = Client::new();
         fixture.owner(second.identity(), None, false);
         first.close();
-        fixture.wait_for(|| fixture.registry.owners(&fixture.generation).unwrap().len() == 1);
+        fixture.wait_for(|| {
+            fixture
+                .registry
+                .owners(&fixture.generation.id)
+                .unwrap()
+                .len()
+                == 1
+        });
         assert!(!supervisor.is_finished());
         second.close();
         supervisor.join().unwrap().unwrap();
@@ -1678,7 +1744,7 @@ mod tests {
         assert_eq!(query(&mut connection)["Ok"], token);
         {
             let _lock = fixture.registry.lock().unwrap();
-            let owners = fixture.registry.owners(&fixture.generation).unwrap();
+            let owners = fixture.registry.owners(&fixture.generation.id).unwrap();
             assert!(owners.iter().any(|(name, _)| name == token));
             if let Some(root) = &root_token {
                 assert!(owners.iter().any(|(name, _)| name == root));
@@ -1693,7 +1759,7 @@ mod tests {
         assert_eq!(query(&mut connection)["Err"], "manager_handoff_abandoned");
         {
             let _lock = fixture.registry.lock().unwrap();
-            let owners = fixture.registry.owners(&fixture.generation).unwrap();
+            let owners = fixture.registry.owners(&fixture.generation.id).unwrap();
             assert_eq!(owners.len(), usize::from(nested));
             if let Some(root) = &root_token {
                 assert_eq!(&owners[0].0, root);
