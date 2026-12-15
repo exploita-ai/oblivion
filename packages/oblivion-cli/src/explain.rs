@@ -11,6 +11,9 @@ pub fn explain(error: &str) -> String {
         "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
+        "runtime_not_installed" => {
+            "Oblivion is not set up for this account. Run oblivion init. If you removed it with oblivion runtime uninstall, install Oblivion again: your encrypted Safes were kept."
+        }
         "safe_has_children" => {
             "Other Safes were created from this one. Delete them first."
         }
@@ -463,6 +466,8 @@ mod tests {
             "The controller VM needs recovery: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
+        assert!(explain("runtime_not_installed").starts_with("Oblivion is not set up"));
+        assert!(explain("runtime_not_installed").ends_with("(runtime_not_installed)"));
         // Other setup codes keep their own text.
         assert_eq!(windows_setup("setup_timeout"), windows("setup_timeout"));
         assert_eq!(
