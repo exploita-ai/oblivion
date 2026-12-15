@@ -129,7 +129,10 @@ syntax and currently unavailable local endpoints fail before installation
 discovery, private prompts or VM startup.
 
 The standalone Windows x64 development bundle is a ZIP that includes
-`install.cmd`. Run it from a normal terminal in the bundle directory. It invokes
+`install.cmd`. Download the ZIP with its `.sha256` file, check the checksum,
+extract it (Explorer's Extract All into Downloads is enough) and run
+`install.cmd` from a normal terminal in the extracted folder; see
+[Desktop](DESKTOP.md#windows-development-setup-and-maintenance). It invokes
 the same `runtime install-bundle`
 operation. PowerShell 7, Python, Rust and the Windows SDK are builder dependencies,
 not installer prerequisites. The native setup requests UAC only for its helper;
@@ -137,9 +140,19 @@ the terminal and any later manager remain unelevated. Starting setup as a normal
 user also preserves that user's identity when UAC asks for another administrator's
 credentials.
 
+The source bundle is the downloaded folder. Its user, SYSTEM and
+Administrators may own and change it, which is what a normal or elevated
+extraction into the user's profile gives. Any write, delete, DACL or owner
+right for another account or group (Users, Authenticated Users, Everyone,
+another user) is refused, because that account could swap files.
+Administrators can already change any file, so admitting them removes no
+protection. Verification pins every source file without write or delete
+sharing, keeps its folders from being renamed or deleted, and hashes the bytes
+it copies.
+
 Before UAC, the caller verifies the source bundle and copies only its software
-into a fresh pinned staging directory. Its owner and SYSTEM retain full access;
-administrators receive read/execute access. No Safe data or provider profiles
+into a fresh pinned staging directory. The staging owner and SYSTEM retain full
+access; administrators receive read/execute access. No Safe data or provider profiles
 enter this staging tree. The parent retains the exact process handle returned by
 `ShellExecuteExW` and verifies the connected pipe server before sending. After a
 bounded read, the helper authenticates the actual pipe caller's token against
@@ -195,9 +208,15 @@ joins its owned worker. The parent removes staging only after actual helper exit
 cancelled DISM operation is not reported as a rollback; another attempt re-queries
 Windows. Normal launch starts the service through limited SCM rights. Update,
 collection and removal use the same authenticated UAC handoff from the ordinary
-CLI; only their helper is elevated. The source bundle must
-also meet the private ACL contract; arbitrary extraction into a broadly writable
-directory is not accepted as a trusted installation source.
+CLI; only their helper is elevated. The source policy applies only to the
+downloaded folder given to `install.cmd` or `runtime update`, and to a
+user-owned download that `runtime gc`, `uninstall` or `atomic` runs from.
+Staging, installed releases and private runtime data keep their own owner and
+DACL checks unchanged. An installed release is owned by Administrators and
+never grants the user write access, so a maintenance command run from an
+Administrators-owned download is refused: extract that copy as the normal
+user. A folder that another account can change, such as a new folder directly
+under `C:\`, is refused too, and the CLI says how to extract a usable copy.
 
 This native setup is source implementation, not an installed-Windows result.
 Acceptance must include both same-account consent and a standard user entering a
@@ -269,8 +288,9 @@ inherited PATH cannot be changed: open a new terminal after installation/update.
 ## Permanent removal with Atomic
 
 Close all Safes and run `oblivion runtime stop`. Exit the manager and other
-Oblivion processes. From the matching verified bundle extracted outside the
-managed installation, open a normal terminal and run:
+Oblivion processes. Extract the matching bundle ZIP as your normal user into a
+new folder in your profile, as for installation, open a normal terminal in it
+and run:
 
 ```powershell
 & .\bin\oblivion.exe runtime atomic

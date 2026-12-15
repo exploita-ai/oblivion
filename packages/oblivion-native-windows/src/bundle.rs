@@ -52,11 +52,18 @@ impl VerifiedBundle {
         Self::read(root, expected_source, identity)
     }
 
-    /// Explicit update input uses the current manifest, but its own source
-    /// identity: the installed old CLI must not impose the old compiler hash.
-    pub fn update_input(root: &str) -> Result<Self> {
-        let (root, owner) = Directory::open_published(root, &Identity::current()?)?;
-        Self::read(root, None, &owner)
+    /// A downloaded bundle selected for install or update. Setup copies it
+    /// into private staging before UAC; until then it is pinned and hashed,
+    /// and only its user, SYSTEM and Administrators may change it. Update
+    /// input passes no source: the installed old CLI must not impose the old
+    /// compiler hash on the current manifest.
+    pub fn download(root: &str, expected_source: Option<&str>) -> Result<Self> {
+        let identity = Identity::current()?;
+        Self::read(
+            Directory::open_source(root, &identity)?,
+            expected_source,
+            &identity,
+        )
     }
 
     pub fn current_launcher(expected_source: &str) -> Result<Self> {
@@ -500,10 +507,12 @@ pub(crate) mod tests {
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT, SetSecurityInfo,
     };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
-        SECURITY_ATTRIBUTES,
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
     };
-    use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, READ_CONTROL, WRITE_DAC};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    };
 
     pub(crate) struct Fixture {
         source: Option<Directory>,
@@ -880,6 +889,167 @@ pub(crate) mod tests {
         assert!(!std::path::Path::new(&fixture.destination()).exists());
     }
 
+    /// Replace owner and DACL of one entry. Directories get the inheritable
+    /// flags a profile folder gives its children.
+    fn set_acl(path: &std::path::Path, owner: &str, grants: &[(&str, &str)]) {
+        let flags = if path.is_dir() { "OICI" } else { "" };
+        let dacl = grants
+            .iter()
+            .map(|(rights, sid)| format!("(A;{flags};{rights};;;{sid})"))
+            .collect::<String>();
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap();
+        let mut descriptor = null_mut();
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide(&format!("O:{owner}D:P{dacl}")).as_ptr(),
+                    1,
+                    &mut descriptor,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        let mut sid = null_mut();
+        let mut acl = null_mut();
+        let mut present = 0;
+        let mut defaulted = 0;
+        assert_ne!(
+            unsafe { GetSecurityDescriptorOwner(descriptor, &mut sid, &mut defaulted) },
+            0
+        );
+        assert_ne!(
+            unsafe {
+                GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted)
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                SetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION
+                        | DACL_SECURITY_INFORMATION
+                        | PROTECTED_DACL_SECURITY_INFORMATION,
+                    sid,
+                    null_mut(),
+                    acl,
+                    null_mut(),
+                )
+            },
+            0
+        );
+        unsafe {
+            LocalFree(descriptor);
+        }
+    }
+
+    fn set_tree(path: &std::path::Path, owner: &str, grants: &[(&str, &str)]) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                set_tree(&entry.unwrap().path(), owner, grants);
+            }
+        }
+        set_acl(path, owner, grants);
+    }
+
+    #[test]
+    fn extracted_download_admits_administrators_but_never_another_writer() {
+        let fixture = Fixture::new();
+        let root = PathBuf::from(fixture.source().path());
+        let user = fixture.identity.sid().to_owned();
+        let source = Some(fixture.manifest.source_sha256.as_str());
+        let launcher = fixture.path("bin/oblivion.exe");
+        // Explorer's Extract All into Downloads: inherited full control for
+        // SYSTEM, Administrators and the user, who owns every entry.
+        let downloads = [("FA", "SY"), ("FA", "BA"), ("FA", user.as_str())];
+        set_tree(&root, &user, &downloads);
+        // Installed and staged trees keep the strict policy for the same ACL.
+        assert_eq!(
+            fixture.open().err().unwrap().0,
+            "private_runtime_file_required"
+        );
+        // The download can also run runtime atomic directly.
+        drop(VerifiedBundle::launcher(&launcher, source.unwrap(), &fixture.identity).unwrap());
+        let download = VerifiedBundle::download(fixture.source().path(), source).unwrap();
+        // Administrators' write access never reaches the private copies.
+        let stage_path = fixture.area.join("setup").to_str().unwrap().to_owned();
+        let stage = download.stage(&stage_path, &fixture.identity).unwrap();
+        for asset in stage.files.values() {
+            crate::security::file_permissions(
+                &asset.reader().unwrap(),
+                fixture.identity.sid(),
+                crate::security::FilePolicy::Immutable,
+            )
+            .unwrap();
+        }
+        stage.remove(&fixture.identity).unwrap();
+        let destination = fixture.destination();
+        download
+            .publish(&destination, &fixture.identity, &fixture.identity)
+            .unwrap();
+        VerifiedBundle::open(&destination, source, &fixture.identity).unwrap();
+        // Read access for other accounts is harmless.
+        set_tree(
+            &root,
+            &user,
+            &[
+                ("FA", "SY"),
+                ("FA", "BA"),
+                ("FA", &user),
+                ("0x1200a9", "BU"),
+            ],
+        );
+        VerifiedBundle::download(fixture.source().path(), source).unwrap();
+        // Any other account or group that can change one file is refused.
+        for writer in [
+            "BU",
+            "AU",
+            "WD",
+            "S-1-5-21-100000001-100000002-100000003-1002",
+        ] {
+            set_acl(
+                &root.join(r"runtime\kernel"),
+                &user,
+                &[
+                    ("FA", "SY"),
+                    ("FA", "BA"),
+                    ("FA", &user),
+                    ("0x1301bf", writer),
+                ],
+            );
+            assert_eq!(
+                VerifiedBundle::download(fixture.source().path(), source)
+                    .err()
+                    .unwrap()
+                    .0,
+                "private_runtime_file_required",
+                "{writer}"
+            );
+            assert!(
+                VerifiedBundle::launcher(&launcher, source.unwrap(), &fixture.identity).is_err()
+            );
+        }
+        set_tree(&root, &user, &downloads);
+        // An elevated extraction makes Administrators the owner. Only an
+        // elevated token may assign that owner, as in CI.
+        if crate::security::elevated().unwrap() {
+            set_tree(&root, "BA", &downloads);
+            VerifiedBundle::download(fixture.source().path(), source).unwrap();
+            assert!(fixture.open().is_err());
+            // Administrators also own installed releases, which never let
+            // the user write: a launcher keeps that strict check.
+            assert!(
+                VerifiedBundle::launcher(&launcher, source.unwrap(), &fixture.identity).is_err()
+            );
+        }
+    }
+
     #[test]
     fn setup_stage_keeps_the_exact_inventory_pinned_and_administrator_access_read_only() {
         let fixture = Fixture::new();
@@ -938,7 +1108,7 @@ pub(crate) mod tests {
         drop(admitted);
         // Explicit update input accepts a different current-format source; it
         // does not translate any old schema or rewrite its target identity.
-        let incoming = VerifiedBundle::update_input(fixture.source().path()).unwrap();
+        let incoming = VerifiedBundle::download(fixture.source().path(), None).unwrap();
         assert_eq!(incoming.source(), source);
     }
 }

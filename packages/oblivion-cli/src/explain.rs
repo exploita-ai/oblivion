@@ -91,6 +91,47 @@ pub fn explain(error: &str) -> String {
     format!("{text} ({error})")
 }
 
+/// Text for a Windows bundle folder that setup refused: the folder given to
+/// install.cmd or runtime update, or the one a runtime command runs from.
+/// `next` finishes the sentence "extract the ZIP again ... and", for example
+/// "run install.cmd in the new folder". Any other error is returned unchanged.
+pub fn windows_bundle(error: &str, next: &str) -> String {
+    let text = match error {
+        "private_runtime_file_required" | "untrusted_published_software_owner" => format!(
+            "Other accounts on this PC can change files in this folder, so Oblivion will not use it. Extract the ZIP again as your normal Windows user into a new folder inside your own user folder, for example Downloads, and {next}."
+        ),
+        "regular_runtime_asset_required" => format!(
+            "This folder contains a link, or files kept by a sync service such as OneDrive, so Oblivion will not use it. Extract the ZIP again into a new folder that is not synced, for example in Downloads, and {next}."
+        ),
+        "invalid_runtime_asset_path"
+        | "runtime_asset_path_alias"
+        | "runtime_directory_traverse_unavailable" => format!(
+            "Oblivion cannot use a folder on a network location, a mapped drive or a path through a link. Extract the ZIP again into a new folder on this PC, for example in Downloads, and {next}."
+        ),
+        "desktop_bundle_unlisted_entry" | "runtime_inventory_limit" => format!(
+            "This folder has files or folders that are not part of the Oblivion download. Extract the ZIP again into a new, empty folder and {next}."
+        ),
+        "desktop_bundle_file_missing"
+        | "desktop_bundle_file_changed"
+        | "desktop_bundle_checksum_failed"
+        | "desktop_bundle_file_alias"
+        | "desktop_bundle_file_invalid"
+        | "desktop_bundle_manifest_limit"
+        | "desktop_bundle_manifest_unavailable"
+        | "desktop_bundle_read_failed"
+        | "desktop_bundle_does_not_match_this_build"
+        | "invalid_desktop_bundle"
+        | "invalid_desktop_bundle_inventory" => format!(
+            "Files in this folder are missing or differ from the Oblivion download. Download the ZIP again, check its checksum, extract it into a new, empty folder and {next}."
+        ),
+        "runtime_file_unavailable" | "runtime_asset_changed" => {
+            "Oblivion could not read this folder. Check that it is the folder you extracted, wait until extraction has finished and close programs that use its files. Then try again.".into()
+        }
+        _ => return error.into(),
+    };
+    format!("{text} ({error})")
+}
+
 /// A copy that stopped before anything was published, in terms of the files the
 /// person chose. Any other failure needs the recorded outcome of the operation.
 pub fn file_copy(error: &str) -> Option<String> {
@@ -122,7 +163,40 @@ pub fn file_copy(error: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{explain, file_copy};
+    use super::{explain, file_copy, windows_bundle};
+
+    #[test]
+    fn refused_windows_bundle_folders_say_how_to_extract_a_usable_one() {
+        let install = "run install.cmd in the new folder";
+        assert_eq!(
+            windows_bundle("private_runtime_file_required", install),
+            "Other accounts on this PC can change files in this folder, so Oblivion will not use it. Extract the ZIP again as your normal Windows user into a new folder inside your own user folder, for example Downloads, and run install.cmd in the new folder. (private_runtime_file_required)"
+        );
+        assert!(
+            windows_bundle("untrusted_published_software_owner", "UPDATE")
+                .contains("for example Downloads, and UPDATE.")
+        );
+        assert!(windows_bundle("regular_runtime_asset_required", install).contains("OneDrive"));
+        assert!(windows_bundle("runtime_asset_path_alias", install).contains("network location"));
+        assert!(
+            windows_bundle("desktop_bundle_unlisted_entry", install).contains("new, empty folder")
+        );
+        for code in ["desktop_bundle_checksum_failed", "invalid_desktop_bundle"] {
+            let text = windows_bundle(code, install);
+            assert!(text.contains("check its checksum"), "{text}");
+            assert!(text.ends_with(&format!("{install}. ({code})")), "{text}");
+        }
+        assert!(
+            windows_bundle("runtime_file_unavailable", install)
+                .ends_with("Then try again. (runtime_file_unavailable)")
+        );
+        // Codes from setup itself, not from the folder, stay unchanged.
+        assert_eq!(
+            windows_bundle("setup_cancelled", install),
+            "setup_cancelled"
+        );
+        assert_eq!(windows_bundle("No such file", install), "No such file");
+    }
 
     #[test]
     fn only_copies_that_published_nothing_are_explained() {

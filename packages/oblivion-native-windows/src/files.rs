@@ -438,6 +438,8 @@ struct DirectoryPin {
     id: FileId,
     ancestors: Vec<Parent>,
     parent: Option<Directory>,
+    /// Read-only entries below a downloaded bundle use FilePolicy::Source.
+    source: bool,
 }
 
 pub(crate) struct Asset {
@@ -453,19 +455,30 @@ impl Directory {
     /// Ancestors need only traversal handles to prevent deletion/renaming; their
     /// private ACLs are not software authority. Root and every leaf still pass
     /// the ordinary immutable owner/DACL and file-identity boundary below.
+    /// Administrators own every installed release. A tree the caller owns is
+    /// a downloaded bundle run directly, as for runtime atomic, and uses
+    /// FilePolicy::Source like install input.
     pub(crate) fn open_published(path: &str, caller: &Identity) -> Result<(Self, Identity)> {
         let ancestors = pin_parents_access(path, true)?;
         let file = open_raw(path, READ_CONTROL | FILE_READ_ATTRIBUTES, true, true)?;
         let (id, _) = inspect(&file, path, true)?;
         let owner = crate::security::file_owner(&file)?;
-        let expected = if matches!(owner.sid(), "S-1-5-18" | "S-1-5-32-544") {
-            Identity::administrators()?
+        let (expected, source) = if matches!(owner.sid(), "S-1-5-18" | "S-1-5-32-544") {
+            (Identity::administrators()?, false)
         } else if owner.sid() == caller.sid() {
-            caller.clone()
+            (caller.clone(), true)
         } else {
             return Err(Error("untrusted_published_software_owner"));
         };
-        permissions(&file, expected.sid(), false)?;
+        if source {
+            crate::security::file_permissions(
+                &file,
+                expected.sid(),
+                crate::security::FilePolicy::Source,
+            )?;
+        } else {
+            permissions(&file, expected.sid(), false)?;
+        }
         Ok((
             Self(Arc::new(DirectoryPin {
                 path: path.into(),
@@ -473,6 +486,7 @@ impl Directory {
                 id,
                 ancestors,
                 parent: None,
+                source,
             })),
             expected,
         ))
@@ -507,22 +521,41 @@ impl Directory {
                 id,
                 ancestors,
                 parent: None,
+                source: false,
             })),
             owner,
         ))
     }
 
     pub(crate) fn open(path: &str, identity: &Identity, private: bool) -> Result<Self> {
+        let directory = Self::pin_root(path, false)?;
+        directory_permissions(&directory.0.file, identity.sid(), private)?;
+        Ok(directory)
+    }
+
+    /// A downloaded bundle the user selected, read only until setup copies
+    /// it. Installed software and private runtime trees never use this.
+    pub(crate) fn open_source(path: &str, identity: &Identity) -> Result<Self> {
+        let directory = Self::pin_root(path, true)?;
+        crate::security::file_permissions(
+            &directory.0.file,
+            identity.sid(),
+            crate::security::FilePolicy::Source,
+        )?;
+        Ok(directory)
+    }
+
+    fn pin_root(path: &str, source: bool) -> Result<Self> {
         let ancestors = pin_parents(path)?;
         let file = open_raw(path, READ_CONTROL | FILE_READ_ATTRIBUTES, true, true)?;
         let (id, _) = inspect(&file, path, true)?;
-        directory_permissions(&file, identity.sid(), private)?;
         Ok(Self(Arc::new(DirectoryPin {
             path: path.into(),
             file,
             id,
             ancestors,
             parent: None,
+            source,
         })))
     }
 
@@ -604,13 +637,23 @@ impl Directory {
         self.verify()?;
         let file = open_raw(&path, READ_CONTROL | FILE_READ_ATTRIBUTES, true, true)?;
         let (id, _) = inspect(&file, &path, true)?;
-        directory_permissions(&file, identity.sid(), private)?;
+        let source = self.0.source && !private;
+        if source {
+            crate::security::file_permissions(
+                &file,
+                identity.sid(),
+                crate::security::FilePolicy::Source,
+            )?;
+        } else {
+            directory_permissions(&file, identity.sid(), private)?;
+        }
         Ok(Self(Arc::new(DirectoryPin {
             path,
             file,
             id,
             ancestors: vec![],
             parent: Some(self.clone()),
+            source,
         })))
     }
 
@@ -662,7 +705,15 @@ impl Directory {
         self.verify()?;
         let file = open_raw(&path, GENERIC_READ | READ_CONTROL, false, false)?;
         let (id, bytes) = inspect(&file, &path, false)?;
-        permissions(&file, identity.sid(), private)?;
+        if self.0.source && !private {
+            crate::security::file_permissions(
+                &file,
+                identity.sid(),
+                crate::security::FilePolicy::Source,
+            )?;
+        } else {
+            permissions(&file, identity.sid(), private)?;
+        }
         Ok(Asset {
             path,
             file,

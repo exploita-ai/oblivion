@@ -10,7 +10,6 @@ use crate::{
 use oblivion_native_windows::broker::{self, Action, Layout};
 use oblivion_native_windows::bundle::VerifiedBundle;
 use oblivion_native_windows::installation::Root;
-use oblivion_native_windows::security::Identity;
 use oblivion_native_windows::user_command::{self, Change};
 use oblivion_wire::idle::Activity;
 use oblivion_wire::slot::Slot;
@@ -192,7 +191,11 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
     match command {
         RuntimeCommand::InstallBundle(path) => {
             let outcome = oblivion_native_windows::setup::execute(
-                bundle_input(&path, Some(source_id()?))?,
+                bundle_input(
+                    &path,
+                    Some(source_id()?),
+                    "run install.cmd in the new folder",
+                )?,
                 oblivion_native_windows::setup::Operation::Install { bytes: DATA_BYTES },
                 stop,
                 Instant::now() + STARTUP,
@@ -213,7 +216,11 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
         }
         RuntimeCommand::Update(path) => {
             maintenance_outcome(oblivion_native_windows::setup::execute(
-                bundle_input(&path, None)?,
+                bundle_input(
+                    &path,
+                    None,
+                    "run oblivion runtime update with the new folder",
+                )?,
                 oblivion_native_windows::setup::Operation::Update {},
                 stop,
                 Instant::now() + STARTUP,
@@ -227,7 +234,11 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 oblivion_native_windows::setup::Operation::Uninstall {}
             };
             maintenance_outcome(oblivion_native_windows::setup::execute(
-                VerifiedBundle::current_launcher(source_id()?)?,
+                launcher_bundle(if command == RuntimeCommand::Gc {
+                    "gc"
+                } else {
+                    "uninstall"
+                })?,
                 operation,
                 stop,
                 Instant::now() + STARTUP,
@@ -236,7 +247,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
         }
         RuntimeCommand::Atomic => {
             maintenance_outcome(oblivion_native_windows::setup::execute_atomic(
-                VerifiedBundle::current_launcher(source_id()?)?,
+                launcher_bundle("atomic")?,
                 stop,
                 Instant::now() + STARTUP,
                 &mut |review| {
@@ -377,7 +388,9 @@ fn command_registration(result: oblivion_native_windows::Result<Change>, success
     0
 }
 
-fn bundle_input(path: &str, expected_source: Option<&str>) -> Result<VerifiedBundle> {
+/// A downloaded bundle selected by path. A refusal says how to extract one
+/// that setup accepts, then `next`.
+fn bundle_input(path: &str, expected_source: Option<&str>, next: &str) -> Result<VerifiedBundle> {
     // Resolve lexically. Canonicalizing a user-supplied UNC/junction path would
     // access it before the native bundle boundary can reject it.
     let path = std::path::absolute(path)?;
@@ -388,14 +401,20 @@ fn bundle_input(path: &str, expected_source: Option<&str>) -> Result<VerifiedBun
     if path.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
         path.replace_range(..1, &path[..1].to_ascii_uppercase());
     }
-    match expected_source {
-        Some(source) => Ok(VerifiedBundle::open(
-            &path,
-            Some(source),
-            &Identity::current()?,
-        )?),
-        None => Ok(VerifiedBundle::update_input(&path)?),
-    }
+    VerifiedBundle::download(&path, expected_source)
+        .map_err(|error| crate::explain::windows_bundle(error.0, next).into())
+}
+
+/// The bundle this executable runs from: the installed release, or an
+/// extracted download run directly, as for runtime atomic.
+fn launcher_bundle(command: &str) -> Result<VerifiedBundle> {
+    VerifiedBundle::current_launcher(source_id()?).map_err(|error| {
+        crate::explain::windows_bundle(
+            error.0,
+            &format!(r"run .\bin\oblivion.exe runtime {command} in the new folder"),
+        )
+        .into()
+    })
 }
 
 fn forward_activity() -> Result<i32> {

@@ -342,38 +342,36 @@ nested-VM acceptance on target hosts remains open.
 ## Windows development setup and maintenance
 
 The Windows delivery contains the bundle ZIP and its SHA-256 sidecar, or raw
-parts with reassembly instructions. Reassemble and verify the complete ZIP
-first when split. Extract it into a new private folder on a local NTFS volume. The ZIP
-carries the files and manifest. Windows assigns permissions on extraction.
-The following commands use the built-in Windows PowerShell as your regular
-user. Set `$archive` to the complete ZIP beside its checksum file; `VERSION` in
-its delivery filename uses `-rcN`, while the manifest keeps `~rcN`.
+parts with reassembly instructions. Reassemble the complete ZIP first when
+split. Then, as your regular Windows user:
+
+1. Download the ZIP and its `.sha256` file into the same folder, for example
+   Downloads.
+2. Check the checksum. In File Explorer, right-click an empty area of that
+   folder, choose Open in Terminal, and run the command below. It must print
+   `Checksum OK`; otherwise delete the ZIP and download it again.
+3. Extract the ZIP: right-click it, choose Extract All, and keep the suggested
+   folder.
+4. Open the extracted folder in a terminal the same way and run `.\install.cmd`.
 
 ```powershell
 & {
-    $ErrorActionPreference = 'Stop'
     $archive = Get-Item -LiteralPath '.\oblivion-VERSION-windows-x86_64.zip'
     $expected = (Get-Content -LiteralPath "$($archive.FullName).sha256" -Raw).Trim()
     $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($expected -cne "$hash  $($archive.Name)") { throw 'Bundle checksum mismatch.' }
-
-    $folder = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("Oblivion-download-" + [Guid]::NewGuid().ToString('N'))
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($identity.User)
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($sid in @($identity.User, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'))) {
-        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-        $acl.AddAccessRule($rule)
-    }
-    New-Item -ItemType Directory -Path $folder | Out-Null
-    Set-Acl -LiteralPath $folder -AclObject $acl
-    Expand-Archive -LiteralPath $archive.FullName -DestinationPath $folder
-    & (Join-Path $folder 'install.cmd')
+    if ($expected -cne "$hash  $($archive.Name)") { throw 'Checksum mismatch: do not use this ZIP.' }
+    'Checksum OK'
 }
 ```
 
-From a produced Windows bundle, run `install.cmd` in a normal terminal. The
+`VERSION` in the delivery filename uses `-rcN`, while the manifest keeps
+`~rcN`. Any new folder inside your own user folder works with the permissions
+Windows gives it on extraction, including an extraction from an administrator
+window. Setup refuses a folder that another account or group can change, such
+as a new folder directly under `C:\`, and a folder on a network location or
+reached through a link. Its message says how to extract a usable copy.
+
+Run `install.cmd` from a normal terminal, not an administrator one. The
 bundled CLI verifies and stages the software before requesting UAC for its
 one-shot setup helper. That helper authenticates the original caller; entering
 another administrator's credentials does not change the intended user. Only

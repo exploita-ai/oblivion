@@ -404,6 +404,12 @@ pub enum FilePolicy<'a> {
     /// the exact expected recipient and requires its grant with Some(sid).
     PrivateDirectory(Option<&'a str>),
     Immutable,
+    /// A downloaded bundle the user selected, before setup copies it into
+    /// private staging. Extracting it into a user profile gives Administrators
+    /// full control, and an elevated extraction makes them the owner. They can
+    /// already change any file, so admitting them removes no protection. Every
+    /// other account or group must be read-only, as for Immutable.
+    Source,
     ControlledDestination,
 }
 
@@ -452,7 +458,9 @@ pub fn file_permissions(file: &File, owner_sid: &str, policy: FilePolicy<'_>) ->
         {
             sid_text(owner)? == owner_sid
         } else {
-            trusted_sid(&sid_text(owner)?, owner_sid)
+            let owner = sid_text(owner)?;
+            trusted_sid(&owner, owner_sid)
+                || policy == FilePolicy::Source && owner == "S-1-5-32-544"
         })
     {
         return Err(Error("private_runtime_file_required"));
@@ -485,7 +493,10 @@ pub fn file_permissions(file: &File, owner_sid: &str, policy: FilePolicy<'_>) ->
     }
     for (sid, mask) in masks {
         if trusted_sid(&sid, owner_sid)
-            || policy == FilePolicy::ControlledDestination && sid == "S-1-5-32-544"
+            || matches!(
+                policy,
+                FilePolicy::ControlledDestination | FilePolicy::Source
+            ) && sid == "S-1-5-32-544"
         {
             continue;
         }
