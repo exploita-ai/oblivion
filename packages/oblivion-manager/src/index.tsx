@@ -9,7 +9,7 @@ import { createNativeUsbClient } from "./native-usb"
 import { launcherError } from "./launcher-error"
 import { launchNativeAgent, type AgentEvent } from "./native-agent"
 import { Startup } from "./startup"
-import { chooseLiveStorage, nativeLauncher, nativeOverlay, nativePreview, readNativeJson, readNativeStatus, reportNativeActivity, statusReader, type NativeRuntime } from "./native-control"
+import { chooseLiveStorage, leaveManager, nativeLauncher, nativeOverlay, nativePreview, readNativeJson, readNativeStatus, reportNativeActivity, statusReader, type NativeRuntime } from "./native-control"
 
 const demonstration = process.argv.includes("--preview")
 const overlay = nativeOverlay(process.argv.slice(2))
@@ -85,19 +85,7 @@ const runtime: NativeRuntime = demonstration ? nativePreview(exit) : {
   run: launch,
   ...(liveStorage && !overlay ? { chooseLiveStorage: () => chooseLiveStorage(fileClient.current, launch, exit,
     () => { fileClient.current = createNativeFileClient(nativeLauncher()) }) } : {}),
-  async exit() {
-    await picker?.close()
-    const usbClosed = await usb?.close().then(() => true, () => false) ?? true
-    await fileClient.current.close()
-    if (overlay) {
-      if (!usbClosed) throw new Error("USB removal was not confirmed. Check the runtime before continuing.")
-      exit(); return
-    }
-    const result = await launch(process.env.OBLIVION_RUNTIME_MODE === "desktop" ? ["runtime", "stop"] : ["lock"])
-    if (result !== 0) throw new Error("Oblivion could not lock cleanly. Check the runtime before exiting.")
-    if (!usbClosed) throw new Error("Oblivion is locked. USB removal could not be confirmed.")
-    exit()
-  },
+  exit: () => leaveManager({ files: fileClient.current, usb, picker }, exit),
 }
 const initial = intro ? runtime.status().then((state) => ({ state, received: performance.now() })) : undefined
 await render(() => intro ? <Startup runtime={runtime} initial={initial!} liveStorage={liveStorage} /> : <SafeManager runtime={runtime} preview={demonstration} overlay={overlay} liveStorage={liveStorage} />, renderer)

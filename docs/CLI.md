@@ -60,8 +60,11 @@ own login flow. [Provider setup](PROVIDERS.md)
 `shell` opens the Safe's tmux Workspace. Use `--policy offline` to set the
 Safe's policy to Offline before opening the Workspace. In an interactive agent
 or Workspace, **F7** opens Files and **F9** opens Network. **Esc** returns to the
-running client. The manager's **Ctrl+Q** locks Oblivion. In tmux, **Ctrl+B**
-then **?** lists its native shortcuts.
+running client. The manager's **Ctrl+Q** locks Oblivion, and **Esc** offers
+**Lock and exit**. A lock closes every Safe, also those whose agent you started
+with `oblivion run` in another terminal. Leaving a locked manager stops nothing;
+the runtime stops by itself once no Safe is open and no command uses it. In
+tmux, **Ctrl+B** then **?** lists its native shortcuts.
 
 ## Network and automatic lock
 

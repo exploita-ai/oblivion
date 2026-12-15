@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 import { SafeManager } from "../src/safe-manager"
-import { nativePreview } from "../src/native-control"
+import { leaveManager, nativePreview } from "../src/native-control"
 
 test.each([[80, 24], [160, 50]])("existing Safe agents distinguish New conversation and native Continue latest at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {})
@@ -174,6 +174,67 @@ test("new named Safe and confirmed global lock stay distinct from agent argument
     expect(commands.at(-1)).toEqual(["lock"])
     expect(app.captureCharFrame()).toContain("Unlock Oblivion")
   } finally { await app.dispose() }
+})
+
+test.each([[80, 24], [160, 50]])("Lock and exit says it stops agents of other terminals, then only locks and leaves at %ix%i", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  await fixture.run(["safe", "open", "0123456789abcdef0123456789abcdef"])
+  const commands: string[][] = []
+  const left = Promise.withResolvers<void>()
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => {
+    commands.push(args)
+    return fixture.run(args)
+  }, exit: () => { left.resolve() } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEscape()
+    await app.renderOnce()
+    await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    const frame = app.captureCharFrame().replace(/\s+/g, " ")
+    expect(frame).toContain("Lock and exit")
+    expect(frame).toContain("Close the open Safe and stop its agents, also those started in other terminals.")
+    expect(frame).toContain("lock encrypted storage and leave the manager.")
+    expect(commands).toEqual([])
+    await app.mockInput.pressEnter()
+    await left.promise
+    expect(commands).toEqual([["lock"]])
+  } finally { await app.dispose() }
+})
+
+test("leaving a locked manager runs no command", async () => {
+  const fixture = nativePreview(() => {})
+  const commands: string[][] = []
+  const left = Promise.withResolvers<void>()
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => {
+    commands.push(args)
+    return fixture.run(args)
+  }, exit: () => { left.resolve() } }} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Exit")
+    await app.mockInput.pressEscape()
+    await left.promise
+    expect(commands).toEqual([])
+  } finally { await app.dispose() }
+})
+
+test("leaving closes only the manager's own clients and never stops the runtime", async () => {
+  const calls: string[] = []
+  const clients = (usb: () => Promise<void>) => ({
+    picker: { close: async () => { calls.push("picker") } },
+    usb: { close: async () => { calls.push("usb"); await usb() } },
+    files: { close: async () => { calls.push("files") } },
+  })
+  await leaveManager(clients(async () => {}), () => { calls.push("exit") })
+  expect(calls).toEqual(["picker", "usb", "files", "exit"])
+  calls.length = 0
+  await expect(leaveManager(clients(async () => { throw new Error("synthetic USB failure") }), () => { calls.push("exit") }))
+    .rejects.toThrow("USB removal could not be confirmed")
+  expect(calls).toEqual(["picker", "usb", "files"])
 })
 
 test.each([[80, 24], [160, 50]])("Workspace opens a shell separately from the three-agent picker at %ix%i", async (width, height) => {

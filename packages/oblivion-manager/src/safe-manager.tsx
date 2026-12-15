@@ -288,7 +288,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
 
   async function leave() {
     try { await props.runtime.exit() }
-    catch { setNotice(props.overlay ? "The Safe panel could not close. Try again." : "Oblivion could not lock cleanly. Check the runtime before exiting.") }
+    catch (failure) { setNotice(props.overlay ? "The Safe panel could not close. Try again." : failure instanceof Error ? failure.message : "The manager could not close. Try again.") }
   }
 
   const canChooseLiveStorage = () => !!props.liveStorage && !props.overlay && !!props.runtime.chooseLiveStorage
@@ -337,12 +337,17 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       { name: "Change password", description: "Change the password of the selected Safe and of the Safes created from it, or recover an interrupted change. Old backups keep their password.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
         action: "Review family and recovery", run: () => section("password") },
       ...(safe() && state()?.app_mode === "persistent" ? [{ name: "Delete Safe", description: "Remove this Safe, its files, conversations and logins for good. The terminal asks you to type DELETE. Exported backups and Shares are not touched.", disabled: selectedOpen() ? "Close this Safe before deleting it." : undefined, action: "Delete", run: () => { void execute(["safe", "delete", safe()!], "Safe deleted.") } }] : [])]
-    if (page() === "lock") return [
-      { name: "Keep working", description: "Return to your Safes.", run: () => { setPage("safes"); setSelected(0) } },
-      { name: quitAfterLock() ? "Lock and exit" : "Lock Oblivion", description: `Close ${active().length} active Safe(s), stop their agents and lock encrypted storage.`, run: () => {
-        void execute(["lock"]).then(() => { if (quitAfterLock() && !state()?.app_open) void leave() })
-      } },
-    ]
+    if (page() === "lock") {
+      // Lock closes every Safe, including one whose agent another terminal started.
+      const count = active().length
+      const closing = count === 1 ? "Close the open Safe and stop its agents" : `Close all ${count} open Safes and stop their agents`
+      return [
+        { name: "Keep working", description: "Return to your Safes.", run: () => { setPage("safes"); setSelected(0) } },
+        { name: quitAfterLock() ? "Lock and exit" : "Lock Oblivion", description: `${count ? `${closing}, also those started in other terminals. Then lock` : "Lock"} encrypted storage${quitAfterLock() ? " and leave the manager" : ""}.`, run: () => {
+          void execute(["lock"]).then(() => { if (quitAfterLock() && !state()?.app_open) void leave() })
+        } },
+      ]
+    }
     if (page() === "agents") return agents.map((agent) => ({
       name: agent.name,
       description: agent.description,
@@ -484,7 +489,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       <Show when={page() === "rename" || page() === "grow"}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? !value.trim() || value.trim() !== value ? "Enter a name without leading or trailing spaces." : undefined : !/^\d+$/.test(value) || Number(value) < 512 ? "Enter a capacity of at least 512 MiB." : undefined }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
       <Show when={["safes", "settings", "name", "agents", "lock"].includes(page())}>
       <Show when={page() === "name"} fallback={<Menu title={page() === "settings" ? "Settings" : page() === "lock" ? "Close and lock" : page() === "agents" ? "Choose an agent" : state()?.app_open ? items().length > 1 ? `Your Safes (${items().length})` : "Your Safes" : "Welcome to Oblivion"}
-        description={page() === "settings" ? `${safeTitle()} · Automatic lock applies to every Safe.` : page() === "agents" ? target() ? `${state()?.session_titles[target()!] ?? target()!.slice(0, 8)} · Shared files, independent agent conversations\nEnter starts a new conversation. C continues the highlighted agent's latest saved conversation.` : ephemeral() ? "Create a Safe that exists only in RAM. Its contents are discarded when closed." : `${safeName() ?? "New Safe"} · Own password, encrypted files, online through Tor.` : page() === "lock" ? "Active work stops when its Safe is locked." : state()?.app_open ? "Choose a Safe to continue, or create a separate environment." : props.liveStorage ? `${props.liveStorage === "ephemeral" ? "RAM-only Live run. Persistent storage is not attached." : "Persistent Live run. Encrypted data stays on the selected boot device."} ${canChooseLiveStorage() ? "Use Change storage mode below to choose again." : "Close active work and complete recovery before changing modes."}` : "Encrypted Safes for your coding agents, online through Tor. Choose how to keep your work."}
+        description={page() === "settings" ? `${safeTitle()} · Automatic lock applies to every Safe.` : page() === "agents" ? target() ? `${state()?.session_titles[target()!] ?? target()!.slice(0, 8)} · Shared files, independent agent conversations\nEnter starts a new conversation. C continues the highlighted agent's latest saved conversation.` : ephemeral() ? "Create a Safe that exists only in RAM. Its contents are discarded when closed." : `${safeName() ?? "New Safe"} · Own password, encrypted files, online through Tor.` : page() === "lock" ? "A lock closes every Safe, wherever its agent was started." : state()?.app_open ? "Choose a Safe to continue, or create a separate environment." : props.liveStorage ? `${props.liveStorage === "ephemeral" ? "RAM-only Live run. Persistent storage is not attached." : "Persistent Live run. Encrypted data stays on the selected boot device."} ${canChooseLiveStorage() ? "Use Change storage mode below to choose again." : "Close active work and complete recovery before changing modes."}` : "Encrypted Safes for your coding agents, online through Tor. Choose how to keep your work."}
         items={items()} selected={selected()} change={setSelected} focused={area() === "list"} disabled={attached() || busy() || !!error()}
         choose={(index) => { const item = items()[index]; if (item && !item.disabled) item.run() }}
         toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}

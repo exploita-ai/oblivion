@@ -78,6 +78,18 @@ export async function chooseLiveStorage(files: Pick<NativeFileClient, "close">, 
   exit()
 }
 
+/** Leaving closes only the manager's own file, picker and USB clients. It never
+ * stops the runtime: an agent started with oblivion run in another terminal may
+ * still use it. The runtime stops by itself once no client and no Safe remain;
+ * stopping everything is what Lock is for. */
+export async function leaveManager(clients: { files: Pick<NativeFileClient, "close">; usb?: Pick<NativeUsbClient, "close">; picker?: { close: () => Promise<void> } }, exit: () => void) {
+  await clients.picker?.close()
+  const usbClosed = await clients.usb?.close().then(() => true, () => false) ?? true
+  await clients.files.close()
+  if (!usbClosed) throw new Error("USB removal could not be confirmed. Do not unplug the device yet, and try again.")
+  exit()
+}
+
 export function capacity(bytes: number) {
   return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : `${Math.floor(bytes / 1024 ** 2)} MiB`
 }
