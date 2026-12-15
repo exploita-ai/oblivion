@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { testRender } from "@opentui/solid"
 import { SafeManager } from "../src/safe-manager"
-import { leaveManager, nativePreview } from "../src/native-control"
+import { leaveManager, nativePreview, readNativeStatus, RuntimeStopped } from "../src/native-control"
 
 test.each([[80, 24], [160, 50]])("existing Safe agents distinguish New conversation and native Continue latest at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {})
@@ -219,6 +222,47 @@ test("leaving a locked manager runs no command", async () => {
     await app.mockInput.pressEscape()
     await left.promise
     expect(commands).toEqual([])
+  } finally { await app.dispose() }
+})
+
+test.skipIf(process.platform === "win32")("a status request reports a stopped runtime as stopped", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "oblivion-stopped-status-"))
+  try {
+    const launcher = path.join(root, "oblivion")
+    await writeFile(launcher, "#!/bin/sh\necho '{\"runtime\":\"stopped\"}'\n", { mode: 0o755 })
+    await expect(readNativeStatus(launcher)).rejects.toBeInstanceOf(RuntimeStopped)
+  } finally { await rm(root, { recursive: true }) }
+})
+
+test("a refresh shows a stopped runtime locked and starts it only when asked", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  let running = false
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, status: async () => {
+    if (!running) throw new RuntimeStopped()
+    return fixture.status()
+  }, run: async (args) => {
+    commands.push(args)
+    running = true
+    return fixture.run(args)
+  } }} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Research")
+    await app.mockInput.pressKey("r")
+    await Bun.sleep(0)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Oblivion is not running. Choose an option to start it again.")
+    expect(app.captureCharFrame()).toContain("Unlock Oblivion")
+    expect(app.captureCharFrame()).not.toContain("Research")
+    expect(commands).toEqual([])
+    await app.mockInput.pressEnter()
+    await Bun.sleep(0)
+    await app.renderOnce()
+    expect(commands).toEqual([["unlock"]])
+    expect(app.captureCharFrame()).not.toContain("Oblivion is not running")
   } finally { await app.dispose() }
 })
 

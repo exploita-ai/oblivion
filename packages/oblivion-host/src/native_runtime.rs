@@ -2224,7 +2224,7 @@ pub fn live_media() -> Result<()> {
 }
 
 pub fn start() -> Result<()> {
-    ensure_as(lifecycle::Kind::Resident, true)
+    ensure_as(lifecycle::Kind::Resident, true).map(drop)
 }
 
 /// Keep physical storage review on the trusted terminal, before the Live TUI.
@@ -2242,29 +2242,44 @@ pub fn prepare_manager() -> Result<()> {
         live::intro()?;
         return Ok(());
     }
-    ensure_as(lifecycle::Kind::Manager, true)
+    ensure_as(lifecycle::Kind::Manager, true).map(drop)
 }
 
 pub fn ensure() -> Result<()> {
-    ensure_as(lifecycle::Kind::Command, true)
+    ensure_as(lifecycle::Kind::Command, true).map(drop)
 }
 
 pub fn ensure_quiet() -> Result<()> {
-    ensure_as(lifecycle::Kind::Command, false)
+    ensure_as(lifecycle::Kind::Command, false).map(drop)
 }
 
-pub fn ensure_status() -> Result<()> {
-    ensure_as(lifecycle::Kind::Observation, true)
+/// Whether the runtime runs, for status. On a desktop a status request only
+/// looks: it never starts a stopped runtime. Live starts its runtime with the
+/// manager's first status request.
+pub fn ensure_status() -> Result<bool> {
+    ensure_as(
+        match mode()? {
+            Mode::Desktop => lifecycle::Kind::Look,
+            Mode::Live => lifecycle::Kind::Observation,
+        },
+        true,
+    )
 }
 
-fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
+/// Returns false only when a look found the runtime stopped. Every other
+/// caller starts the runtime or fails.
+fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
     #[cfg(target_os = "linux")]
     if mode()? == Mode::Live {
         let root = directory()?;
         live::prepare(&root, &root.join("runtime.json"))?;
     }
     let settings = prepare_connection()?;
-    lifecycle::register(&settings, kind)?;
+    if !lifecycle::register(&settings, kind)? {
+        return Ok(false);
+    }
+    // A look waits only while the runtime runs or another command starts it.
+    let looking = matches!(kind, lifecycle::Kind::Look);
     let bundle = Bundle::current()?;
     if bundle.id() != settings.bundle.bundle_id || bundle.source() != settings.bundle.source_sha256
     {
@@ -2292,7 +2307,7 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
     let socket = &settings.control_socket;
     let deadline = Instant::now() + Duration::from_secs(390);
     if crate::remote_control::probe(socket, Duration::from_secs(2)).is_ok() {
-        return ready(&settings);
+        return ready(&settings).map(|()| true);
     }
     let startup_lock = private_lock(&sidecar(socket, ".startup.lock"))?;
     let mut owns_startup = false;
@@ -2309,13 +2324,16 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
         );
     }
     loop {
+        if looking && !lifecycle::running(&settings)? {
+            return Ok(false);
+        }
         if !lifecycle::owner_alive(&settings)? { return Err("runtime_owner_lost".into()); }
         if let Some(child) = child.as_mut() {
             if child.try_wait()?.is_some() {
                 return Err("Runtime startup failed. Inspect oblivion-vm capabilities and the installed image.".into());
             }
         }
-        if !owns_startup {
+        if !owns_startup && !looking {
             owns_startup = try_lock(&startup_lock)?;
         }
         if owns_startup && child.is_none() {
@@ -2345,7 +2363,7 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
             .checked_duration_since(Instant::now())
             .ok_or("Runtime is still starting. Retry after its controller becomes ready.")?;
         if crate::remote_control::probe(socket, remaining.min(Duration::from_secs(2))).is_ok() {
-            return ready(&settings);
+            return ready(&settings).map(|()| true);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err(

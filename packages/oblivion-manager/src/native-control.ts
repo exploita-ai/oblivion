@@ -130,8 +130,30 @@ export function statusReader(read: (initial: boolean) => Promise<NativeStatus>) 
   }
 }
 
+/** A status request never starts the runtime. When it is stopped, the
+ * launcher says so instead of printing the state. */
+export class RuntimeStopped extends Error {
+  constructor() { super("Oblivion is not running.") }
+}
+
+const stoppedRuntime = z.object({ runtime: z.literal("stopped") }).strict()
+
 export async function readNativeStatus(launcher: string, timeout = 10_000) {
-  return nativeStatus.parse(await readNativeJson(launcher, ["status", "--json"], timeout))
+  const value = await readNativeJson(launcher, ["status", "--json"], timeout)
+  if (stoppedRuntime.safeParse(value).success) throw new RuntimeStopped()
+  return nativeStatus.parse(value)
+}
+
+/** A stopped runtime has every Safe and the archive locked. What the manager
+ * last saw of the archive itself stays: whether it exists, and its recovery
+ * state, decide how it can start again. */
+export function stoppedStatus(last: NativeStatus): NativeStatus {
+  return {
+    ...last, app_open: false, app_mode: "locked", general_open: false, general_readonly: false,
+    idle_lock: { ...last.idle_lock, host: null, safes: [] },
+    family_password_pending: [], sessions: [], safe_parents: [], agent_safes: [], session_titles: {}, open_sessions: [],
+    session_sizes: undefined, network_status: undefined, egress: undefined, network_policy: undefined,
+  }
 }
 
 export async function readNativeJson(launcher: string, args: string[], timeout = 10_000) {

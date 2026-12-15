@@ -141,3 +141,20 @@ fn status_tells_a_person_what_is_open_and_what_to_do_next() {
         "No encrypted archive yet. Run oblivion to create it.\n"
     );
 }
+
+#[test]
+fn status_reports_a_stopped_runtime_instead_of_starting_it() {
+    let said = |command: Command| {
+        let mut output = Vec::new();
+        assert_eq!(controller::stopped(&command, &mut output).unwrap(), 0);
+        String::from_utf8(output).unwrap()
+    };
+    assert_eq!(
+        said(Command::Status),
+        "Oblivion is not running. Run oblivion to start it.\n"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&said(Command::StatusJson)).unwrap(),
+        json!({"runtime":"stopped"})
+    );
+}

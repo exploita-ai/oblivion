@@ -6,7 +6,7 @@ import { BusyModal } from "./busy-modal"
 import { Menu, type MenuItem } from "./menu"
 import { FormView } from "./form"
 import { palette, theme } from "./theme"
-import { capacity, nativeStatus, type NativeOverlay, type NativeRuntime, type NativeStatus } from "./native-control"
+import { capacity, nativeStatus, RuntimeStopped, stoppedStatus, type NativeOverlay, type NativeRuntime, type NativeStatus } from "./native-control"
 import { NativeNetwork, NativeNetworkIndicator, NativeSystem, scopedNetworkObservation, type NetworkObservation } from "./native-network"
 import { NativeFiles } from "./native-files"
 import { createFileTransfers } from "./native-file-transfers"
@@ -26,6 +26,8 @@ const agents = [
   { id: "claude", name: "Claude Code", description: "Open the official Claude Code CLI with this Safe's files. Its first launch in a Safe downloads it from npm (130 MB)." },
   { id: "opencode2", name: "OpenCode 2", description: "Open the official OpenCode 2 TUI and choose your provider inside this Safe." },
 ] as const
+
+const notRunning = "Oblivion is not running. Choose an option to start it again."
 
 export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeStatus; initialReceived?: number; initialError?: string; preview?: boolean; overlay?: NativeOverlay; liveStorage?: "persistent" | "ephemeral" }) {
   const size = useTerminalDimensions()
@@ -118,6 +120,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       setState(next)
       setHostReceived(performance.now())
       setError("")
+      if (notice() === notRunning) setNotice("")
       setSelected((before) => page() === "safes" && beforeId ? Math.max(0, safeIds().indexOf(beforeId)) : Math.min(before, Math.max(0, items().length - 1)))
       if (!props.overlay && next.app_open && context() && !safeIds().includes(context()!)) setContext(undefined)
       if (!context() && next.sessions[0]) setContext(next.sessions[0])
@@ -128,9 +131,21 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
           if (!stopped) setObserved(observation.success ? { safe: id, state: observation.data, received: performance.now() } : undefined)
         } catch { if (!stopped) setObserved(undefined) }
       } else if (!id || !next.open_sessions.some((opened) => opened.id === id)) setObserved(undefined)
-    } catch {
+    } catch (failure) {
+      // Refreshing never starts a stopped runtime. Its locked view offers
+      // what starts it again: Unlock, storage setup or ephemeral mode.
+      if (failure instanceof RuntimeStopped && state()) {
+        if (stopped) return
+        setState(stoppedStatus(state()!))
+        setHostReceived(performance.now())
+        setObserved(undefined)
+        setError("")
+        setNotice(notRunning)
+        return
+      }
       awaitingInitialRetry = !state()
-      if (!stopped) setError("The Oblivion runtime is unavailable. In Safes, press R to retry.")
+      if (!stopped) setError(failure instanceof RuntimeStopped ? "Oblivion is not running. Leave the manager and run oblivion to start it."
+        : "The Oblivion runtime is unavailable. In Safes, press R to retry.")
     } finally {
       refreshInFlight = false
       if (!stopped) setBusy(false)

@@ -190,9 +190,11 @@ fn run(
         match &command {
             command::Command::Manager => oblivion_host::native_runtime::prepare_manager()?,
             command::Command::Controller(
-                controller::Command::Status | controller::Command::StatusJson,
+                status @ (controller::Command::Status | controller::Command::StatusJson),
             ) => {
-                oblivion_host::native_runtime::ensure_status()?
+                if !oblivion_host::native_runtime::ensure_status()? {
+                    return controller::stopped(status, &mut std::io::stdout().lock());
+                }
             }
             _ if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
             _ => oblivion_host::native_runtime::ensure()?,

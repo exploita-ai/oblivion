@@ -30,6 +30,9 @@ extern "C" fn terminated(_: libc::c_int) {
 pub(super) enum Kind {
     Command,
     Observation,
+    /// A status request on a desktop. It only looks: it never starts the
+    /// runtime, and finds a stopped runtime stopped.
+    Look,
     Manager,
     Resident,
 }
@@ -203,6 +206,24 @@ impl Registry {
     /// A closing backend normally exits within seconds. Wait for that exit, so
     /// a command typed right after the previous one starts instead of failing.
     /// Waiting never lifts a fence: active() still decides what is admitted.
+    /// The current generation's supervisor runs, or a new generation waits
+    /// for its first supervisor while another process that is not a manager
+    /// waits for it. The caller holds the lock.
+    fn running(&self) -> Result<bool> {
+        let Some(generation) = self.generation()? else {
+            return Ok(false);
+        };
+        if let Some(supervisor) = &generation.supervisor {
+            return supervisor.alive();
+        }
+        let current = identity::current()?;
+        Ok(generation.phase == Phase::Starting
+            && self
+                .owners(&generation.id)?
+                .iter()
+                .any(|(_, owner)| !owner.manager && owner.process != current))
+    }
+
     fn settled(&self, budget: Duration) -> Result<PrivateLock> {
         let deadline = Instant::now() + budget;
         loop {
@@ -356,15 +377,20 @@ fn manager(
     }
 }
 
-pub(super) fn register(settings: &Settings, kind: Kind) -> Result<()> {
+/// Returns false, and records nothing, when a look finds the runtime stopped.
+pub(super) fn register(settings: &Settings, kind: Kind) -> Result<bool> {
     if INTENT.get().is_some() {
-        return Ok(());
+        return Ok(true);
     }
     let registry = Registry::new(settings)?;
     let parent = manager(&registry)?;
+    let observing = matches!(kind, Kind::Observation | Kind::Look);
     // Status polling reports a closing runtime; only real work waits for it.
-    let budget = if matches!(kind, Kind::Observation) { 0 } else { 15 };
+    let budget = if observing { 0 } else { 15 };
     let _lock = registry.settled(Duration::from_secs(budget))?;
+    if matches!(kind, Kind::Look) && !registry.running()? {
+        return Ok(false);
+    }
     let generation = registry.active()?;
     let process = identity::current()?;
     let directory = registry.root.join(&generation.id);
@@ -387,7 +413,7 @@ pub(super) fn register(settings: &Settings, kind: Kind) -> Result<()> {
         version: 1,
         generation: generation.id.clone(),
         process: process.clone(),
-        depends_on: if matches!(kind, Kind::Observation) {
+        depends_on: if observing {
             parent
                 .map(|(_, process, creator)| {
                     if process == creator {
@@ -432,7 +458,7 @@ pub(super) fn register(settings: &Settings, kind: Kind) -> Result<()> {
     INTENT
         .set(intent)
         .map_err(|_| "runtime_owner_already_registered")?;
-    Ok(())
+    Ok(true)
 }
 
 /// An overlay's creator reserves this before spawn, then binds the exact Child
@@ -573,17 +599,11 @@ fn own_intent(generation: &Generation) -> Result<bool> {
     owner.alive()
 }
 
-/// Whether the current generation's supervisor still runs: the runtime is
-/// starting, ready or busy, but not stopped.
+/// Whether the runtime runs, or another command is starting it.
 pub(super) fn running(settings: &Settings) -> Result<bool> {
     let registry = Registry::new(settings)?;
     let _lock = registry.lock()?;
-    Ok(registry
-        .generation()?
-        .and_then(|generation| generation.supervisor)
-        .map(|supervisor| supervisor.alive())
-        .transpose()?
-        .unwrap_or(false))
+    registry.running()
 }
 
 pub(super) fn owner_alive(settings: &Settings) -> Result<bool> {
@@ -1241,10 +1261,28 @@ mod tests {
         assert!(running(&settings).unwrap());
         exited.close();
         assert!(!running(&settings).unwrap());
+        fs::remove_file(fixture.registry.root.join("generation.json")).unwrap();
+        assert!(!running(&settings).unwrap());
+    }
+
+    #[test]
+    fn a_new_generation_runs_only_while_a_command_waits_for_it() {
+        let fixture = Fixture::new(Phase::Starting);
+        let settings = fixture.settings();
+        let mut generation = fixture.generation.clone();
         generation.supervisor = None;
         fixture.registry.save(&generation).unwrap();
+        // An open manager alone does not start the runtime.
+        let manager = Client::new();
+        fixture.owner(manager.identity(), None, true);
         assert!(!running(&settings).unwrap());
-        fs::remove_file(fixture.registry.root.join("generation.json")).unwrap();
+        // Nor does the status request that is asking.
+        fixture.owner(identity::current().unwrap(), None, false);
+        assert!(!running(&settings).unwrap());
+        let mut command = Client::new();
+        fixture.owner(command.identity(), None, false);
+        assert!(running(&settings).unwrap());
+        command.close();
         assert!(!running(&settings).unwrap());
     }
 

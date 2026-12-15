@@ -204,6 +204,17 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+/// What `status` says when the runtime is stopped. A status request only
+/// looks: it never starts the runtime, so it reports it as stopped.
+pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
+    if *command == Command::StatusJson {
+        writeln!(output, r#"{{"runtime":"stopped"}}"#)?;
+    } else {
+        writeln!(output, "Oblivion is not running. Run oblivion to start it.")?;
+    }
+    Ok(0)
+}
+
 pub fn execute<C: Controller>(
     controller: &mut C,
     command: Command,
