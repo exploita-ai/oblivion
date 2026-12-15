@@ -105,7 +105,7 @@ Edit rules (E)**.
 | `network rule allow --safe SAFE DESTINATION[:PORT]` | Lets the Safe reach the destination under `strict`. |
 | `network rule block --safe SAFE DESTINATION[:PORT]` | Blocks the destination under every policy, `open-internet` included. |
 | `network rule remove --safe SAFE DESTINATION[:PORT]` | Removes the rule for that destination and port. |
-| `network rule list --safe SAFE` | Prints one rule per line. `--json` prints the controller's record, in which a block rule has the action `deny`. |
+| `network rule list --safe SAFE` | Prints one rule per line, then what the Safe recently blocked. `--json` prints the controller's record, in which a block rule has the action `deny`, with a `refused` list. |
 
 DESTINATION is a public hostname such as `api.example.com`, `*.example.com` for
 every subdomain of `example.com` but not `example.com` itself, or a public IPv4
@@ -125,8 +125,31 @@ Which destinations an agent needs depends on the client, its version and how
 you sign in: an API key uses the provider's API hostname, while a browser or
 device-code login also uses its sign-in pages. Oblivion has not yet qualified
 these lists for the pinned clients and does not add them. Allow the hostnames
-your provider documents. The gateway does not yet tell you which destinations
-it refused.
+your provider documents, or the ones the Safe blocked.
+
+#### Recently blocked
+
+While an agent runs, the Safe's gateway notes each destination it refuses
+because no rule allows it: the hostname or IP address, the port, how many times
+and when last. `network rule list` prints them under **Recently blocked**, most
+recent first:
+
+```text
+Recently blocked
+api.example.net:443	3 times	2 minutes ago
+```
+
+With `--json`, each entry in `refused` has `destination`, `port`, `count` and
+`age_seconds`. In the manager, **Network → Edit rules** lists them as
+**Blocked**; press Enter on one and confirm to allow it.
+
+The list keeps the 32 most recent destinations. Oblivion keeps these names only
+in the gateway's memory while the Safe is open: they are never written to disk,
+logs, diagnostics, backups or Shares, and they are gone when the Safe closes.
+Only destinations that a rule could open appear: a destination you allow or
+block leaves the list, and so does everything once you choose Open Internet or
+Offline. Known telemetry collectors and local or private addresses, which no
+rule can open, are not listed.
 
 ### Proxies
 

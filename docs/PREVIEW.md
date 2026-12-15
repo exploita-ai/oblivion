@@ -77,9 +77,9 @@ builds of this preview:
   less than a minute; we also saw almost three. Some sites and providers refuse or
   limit Tor exits, including the free models of OpenCode.
 - **Strict does not know your provider.** It blocks every destination until you
-  allow one with `oblivion network rule allow` or under Network → Edit rules.
-  Oblivion does not yet list the hostnames each agent needs, or the ones it
-  refused.
+  allow one with `oblivion network rule allow` or under Network → Edit rules,
+  which also list what the Safe recently blocked. Oblivion does not yet add the
+  hostnames each agent needs.
 - **Copies leave out symbolic links and the executable bit**, and stop at 16,384
   files and folders. Pack a larger project in an archive first.
 - **A backup opens with the password the Safe had when you made it**, also after

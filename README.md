@@ -173,7 +173,8 @@ retaining explicit blocks and address restrictions. Strict permits only
 destinations with an allow rule. Oblivion does not add your agent's provider for
 you, so Strict blocks every destination until you allow one with
 `oblivion network rule allow --safe SAFE HOST[:PORT]` or under **Network → Edit
-rules** in the manager. Offline denies provider and tool traffic.
+rules** in the manager. Both list what the Safe recently blocked, kept only in
+memory while it is open. Offline denies provider and tool traffic.
 [Rules and proxies](docs/CLI.md#allow-and-block-rules)
 
 Changing transport or rotating Tor interrupts the selected Safe's existing
