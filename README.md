@@ -161,9 +161,17 @@ oblivion network rule allow --safe research api.example.com
 ```
 
 The address above is a documentation example. Named proxy profiles keep their
-credentials inside encrypted application storage. A proxy URL containing a
-password can remain in your terminal's command history; entering it through the
-private prompt avoids putting it in argv.
+credentials inside encrypted application storage. Oblivion refuses a proxy URL
+that contains a password, because other programs can read a command's arguments:
+give `socks5h://USER@HOST:PORT` and type the password at the private prompt, or
+pipe it with `--password-stdin`.
+
+A SOCKS5 proxy sees every destination name the Safe asks for and resolves it
+itself, so a name such as `127.0.0.1.nip.io` reaches services on the proxy's own
+computer and network. SOCKS5 is not encrypted: its username, password and those
+names cross the networks between your computer and the proxy in clear text.
+Onion addresses work only with Tor. See
+[A proxy on your own computer](docs/CLI.md#a-proxy-on-your-own-computer).
 
 All processes in a Safe, including shells, package managers and programs run
 with sudo, pass through its gateway. DNS for requested destinations is resolved

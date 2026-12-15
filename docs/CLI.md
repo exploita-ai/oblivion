@@ -143,22 +143,49 @@ With `--json`, each entry in `refused` has `destination`, `port`, `count` and
 `age_seconds`. In the manager, **Network → Edit rules** lists them as
 **Blocked**; press Enter on one and confirm to allow it.
 
+Only Tor reaches onion services. In a Safe that uses a SOCKS5 proxy, the gateway
+refuses every `.onion` address in every policy, whatever the rules, and never
+sends the name to the proxy. The list marks such an address `needs Tor`
+(`"needs_tor": true` in JSON) until you choose Tor or block it. In the manager
+it shows as **Needs Tor**, and Enter opens the route choice instead of a rule.
+
 The list keeps the 32 most recent destinations. Oblivion keeps these names only
 in the gateway's memory while the Safe is open: they are never written to disk,
 logs, diagnostics, backups or Shares, and they are gone when the Safe closes.
 Only destinations that a rule could open appear: a destination you allow or
 block leaves the list, and so does everything once you choose Open Internet or
-Offline. Known telemetry collectors and local or private addresses, which no
-rule can open, are not listed.
+Offline, except onion addresses that need Tor. Known telemetry collectors and
+local or private addresses, which no rule can open, are not listed.
 
 ### Proxies
 
 `proxy add NAME` and `network set --safe SAFE --proxy-prompt` accept a SOCKS5
 URL or `HOST:PORT:USER:PASS` in a hidden terminal prompt. In the Network panel,
 use **F9 → T → Paste SOCKS5 details**, or **F9 → T → Saved proxies** to use, add
-and remove saved proxies. A URL with a username and no password opens a
-separate private password prompt. Use the private prompt to keep credentials out
-of shell history and process arguments.
+and remove saved proxies.
+
+`-x` and `--proxy` refuse a URL that contains a password: other programs on your
+computer can read a command's arguments, and your shell may keep them in its
+history. Give only the username, as in `socks5h://USER@HOST:PORT`, and Oblivion
+asks for the password at a private prompt. A script can pipe the password
+instead and add `--password-stdin`, with `network set`, `run` or `proxy add`:
+
+```sh
+pass show proxy/office | oblivion network set --safe research \
+  -x socks5h://alice@192.0.2.10:1080 --password-stdin
+```
+
+Oblivion reads standard input to its end, at most 1,024 bytes, and drops one
+final line break. `--password-stdin` refuses a terminal: there, leave it out
+and type the password when asked.
+
+While a Safe uses a SOCKS5 proxy, its gateway checks that the proxy accepts the
+credentials: when the Safe's network, rules or agent change, within about 4
+seconds after a connection through the proxy fails, and otherwise every 10
+minutes. Each check is one connection the proxy can log, so an idle Safe makes
+about six an hour. While checks fail, the next waits 4 seconds, then twice as
+long each time, up to a minute. A failing proxy leaves the Safe without a
+ready route: connections never fall back to Tor or to a direct connection.
 
 The launcher resolves proxy hostnames using the system resolver when you enter
 them and selects a public IPv4 address. The Safe or saved profile retains that
@@ -188,6 +215,29 @@ computer's address on your local network, as a number, for example
 `127.0.0.1`, and let it accept connections there: check the proxy's own access
 list and your computer's firewall. Other devices on that network may then reach
 the proxy too, unless it requires a username and password.
+
+The proxy, not Oblivion, resolves the names the Safe asks for and connects to
+them. A name that leads to a loopback or private address, such as
+`127.0.0.1.nip.io`, therefore reaches what the proxy's own computer can reach:
+services that listen on its `127.0.0.1`, even those meant only for that
+computer, and devices on its local network, such as the router. Oblivion refuses
+private addresses given as numbers, but it cannot tell where a name leads
+without resolving it outside the proxy, which would reveal the name. If agents
+in the Safe must not reach that computer or its network, run the proxy on
+another machine, limit what the proxy may connect to, or use Tor.
+
+SOCKS5 is not encrypted. The proxy username and password, and every destination
+name the Safe asks for, travel in clear text from the gateway to the proxy:
+across Oblivion's virtual network on your computer, then across every network
+between your computer and the proxy, such as your Wi-Fi and, for a remote proxy,
+your Internet provider. Anyone who can capture traffic on the way can read them:
+on your computer, programs allowed to capture network traffic, usually those
+running as administrator; beyond it, other devices on your network, its router
+and the networks in between. What the Safe sends over HTTPS stays encrypted. To
+keep the credentials and names private, use Tor, or reach the proxy through an
+encrypted tunnel, such as SSH or WireGuard, and give Oblivion the tunnel's end
+on your computer as the proxy address. Only the short way from the gateway to
+that tunnel then stays in clear text, on your computer.
 
 Oblivion forwards no port from your computer. The gateway connects through QEMU
 user networking inside the controller, and the controller reaches your network

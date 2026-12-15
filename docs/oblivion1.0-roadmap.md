@@ -133,14 +133,13 @@ Il **trasporto** sceglie il percorso di uscita. La **policy** decide quali richi
 oblivion run codex
 oblivion run --tor claude
 oblivion run --proxy 'socks5://192.0.2.10:1080' opencode2
-oblivion run -x 'socks5://alice:password-di-esempio@192.0.2.10:1080' codex
 oblivion run -x 'socks5h://alice@192.0.2.10:1080' codex
 oblivion run --proxy-profile ufficio --policy strict claude
 oblivion run --safe GB --policy offline opencode2
 oblivion network set --safe GB --tor
 ```
 
-Gli indirizzi e i valori qui sopra sono illustrativi. L’interfaccia concordata usa `--tor`, `--proxy URL`, `-x URL`, `--proxy-profile NOME` e `--policy open-internet|strict|offline`. Per una nuova Safe il default è **Tor + Open Internet**. Per una Safe esistente senza override vale il profilo di quella Safe. Una modifica ad una Safe in uso deve identificare gli agent interessati e richiedere una scelta esplicita prima di interrompere gli stream. Rifiutare selezioni di trasporto in conflitto.
+Gli indirizzi e i valori qui sopra sono illustrativi. L’interfaccia concordata usa `--tor`, `--proxy URL`, `-x URL`, `--proxy-profile NOME` e `--policy open-internet|strict|offline`. Un URL con password viene rifiutato: la password si digita nel prompt privato o arriva da `--password-stdin`. Per una nuova Safe il default è **Tor + Open Internet**. Per una Safe esistente senza override vale il profilo di quella Safe. Una modifica ad una Safe in uso deve identificare gli agent interessati e richiedere una scelta esplicita prima di interrompere gli stream. Rifiutare selezioni di trasporto in conflitto.
 
 | Policy | Effetto su provider e strumenti |
 | --- | --- |

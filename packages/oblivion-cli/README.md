@@ -141,9 +141,10 @@ SOCKS5 accepts IPv4 addresses and hostnames with a port. The `socks5://` and
 `socks5h://` URL forms accept percent-encoded credentials. The
 `HOST:PORT:USER:PASS` form takes literal credentials and accepts colons in the
 password. Use `proxy add NAME` or `network set --safe SAFE --proxy-prompt` to
-enter the full value privately. A URL with a username and no password opens a
-separate private prompt. Credentials supplied in argv can appear in shell
-history or the process list.
+enter the full value privately. `-x` and `--proxy` refuse a URL with a password,
+which other programs could read from the process list or shell history. A URL
+with a username and no password opens a separate private prompt, or reads the
+password from standard input with `--password-stdin`.
 
 Parsing performs no DNS lookup. The launcher resolves the proxy hostname at
 configuration time and pins a public IPv4 address for the gateway. The gateway

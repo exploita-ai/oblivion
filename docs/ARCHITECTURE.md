@@ -87,6 +87,20 @@ the new route. Readiness requires verified transport and isolation observations,
 not a settings selection. Failure stays closed. Other Safes have independent
 route lifetimes. No automatic external IP-check request is part of readiness.
 
+A SOCKS5 route is verified by a greeting and authentication with the proxy, not
+by a request through it. Each check is a connection the proxy can log, so the
+gateway checks when the route, policy or agent changes, after a connection
+fails before the proxy accepts its credentials, and otherwise every 10 minutes. A
+failing proxy is checked again after 4 seconds, doubling to at most 60 seconds.
+Only Tor reaches `.onion` names: with SOCKS5 the gateway refuses them before
+contacting the proxy and lists them as needing Tor.
+
+The SOCKS5 proxy resolves destination names, so names that resolve to its own
+loopback or private network reach them; Oblivion can refuse only literal
+addresses. SOCKS5 credentials and destination names cross the controller's
+virtual link and every network up to the proxy in clear text. Tor avoids both;
+an encrypted tunnel to the proxy keeps the second off the networks it crosses.
+
 The manager refreshes observations every five seconds and removes positive
 transport state after ten seconds without valid data. Policy and transport are
 bound to the current host nonce and the selected Safe's ID, slot and opening

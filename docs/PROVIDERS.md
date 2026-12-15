@@ -79,6 +79,10 @@ Client telemetry settings are configured for the pinned clients, and verified
 dedicated collector domains are denied ahead of user rules. This is not a claim
 that all telemetry can be identified: traffic to a collector sharing the model
 API's encrypted destination cannot be distinguished by a hostname-only gateway.
+OpenCode 2 also contacts `models.opencode.ai`, the OpenCode service, from time
+to time, whichever provider you use. Oblivion does not block that name: in Open
+Internet the request leaves through the Safe's Tor or proxy like any other, and
+Strict blocks it unless you allow it.
 
 ## Oblivion tools for agents
 
