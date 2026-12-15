@@ -32,6 +32,17 @@ mod share_commands;
 mod shell_commands;
 use manager_terminal::ManagerTerminal;
 
+/// The runtime socket is missing, or no process accepts on it.
+#[cfg(target_os = "linux")]
+fn runtime_absent(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        )
+    })
+}
+
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 extern "C" fn signal(value: i32) {
     SIGNAL.store(value, Ordering::Relaxed);
@@ -126,11 +137,19 @@ fn run(
                     status @ (controller::Command::Status | controller::Command::StatusJson),
                 ) => {
                     oblivion_host::native_runtime::observe_packaged()?;
-                    return controller::execute(
+                    let mut output = std::io::stdout().lock();
+                    // Status only looks. Nothing listening on the runtime
+                    // socket means the packaged runtime is stopped.
+                    return match controller::execute(
                         &mut control::Client::new(),
                         status.clone(),
-                        &mut std::io::stdout().lock(),
-                    );
+                        &mut output,
+                    ) {
+                        Err(error) if runtime_absent(error.as_ref()) => {
+                            controller::stopped(status, &mut output)
+                        }
+                        result => result,
+                    };
                 }
                 command::Command::Runtime(command::RuntimeCommand::Start) => {
                     Some(oblivion_host::native_runtime::packaged_launcher(false)?)
