@@ -77,17 +77,25 @@ async fn run() -> io::Result<()> {
     let service = egress.clone().serve(listener);
     tokio::pin!(service);
     // The supervisor sends R to collect the destinations refused since its
-    // last request, as one JSON line. Any other byte or a closed channel revokes.
+    // last request, as one JSON line, and F to learn with 1 or 0 whether a
+    // connection failed to reach the proxy. Any other byte or a closed
+    // channel revokes.
     loop {
         tokio::select! {
             biased;
             request = control.read_u8() => {
-                if request.ok() != Some(b'R') {
-                    break;
+                match request.ok() {
+                    Some(b'R') => {
+                        let mut reply = serde_json::to_vec(&egress.take_refused())?;
+                        reply.push(b'\n');
+                        control.get_mut().write_all(&reply).await?;
+                    }
+                    Some(b'F') => {
+                        let reply = if egress.take_proxy_failed() { b"1" } else { b"0" };
+                        control.get_mut().write_all(reply).await?;
+                    }
+                    _ => break,
                 }
-                let mut reply = serde_json::to_vec(&egress.take_refused())?;
-                reply.push(b'\n');
-                control.get_mut().write_all(&reply).await?;
             },
             _ = termination.recv() => break,
             _ = interruption.recv() => break,

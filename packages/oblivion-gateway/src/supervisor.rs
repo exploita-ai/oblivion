@@ -1,4 +1,4 @@
-use oblivion_gateway::egress::Tools;
+use oblivion_gateway::egress::{ProbeSchedule, Tools};
 use oblivion_transport::Transport;
 use oblivion_transport::policy::Access;
 use oblivion_transport::rules::{Refusals, Refused};
@@ -105,6 +105,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
     // Kept only in this process's memory: the gateway VM and its RAM end
     // when the Safe closes. Never logged, written or included in diagnostics.
     let mut refused = Refusals::default();
+    // An external proxy is checked on start and on change, not on every
+    // observation: each check is an authenticated connection the proxy sees.
+    let mut probes = ProbeSchedule::default();
     loop {
         if let Some(grant) = grant.as_mut() {
             if !transport_blocked && grant.poll_rotation(transport.as_ref(), tor.as_ref())? {
@@ -198,6 +201,14 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 } else {
                     transport_blocked = false;
                 }
+                probes.recheck();
+                if result.is_ok()
+                    && access != Access::Offline
+                    && matches!(selected, Transport::Socks5 { .. })
+                {
+                    // change_transport has just checked the proxy.
+                    probes.record(true, Instant::now());
+                }
                 if result.is_ok() && matches!(selected, Transport::Tor {}) {
                     refused.forget_needs_tor();
                 }
@@ -228,6 +239,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 if let Some(tools) = &tools {
                     refused.retain(tools);
                 }
+                probes.recheck();
                 *grant = Some(Grant::start(
                     &token,
                     transport,
@@ -267,6 +279,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 firewall = Some(crate::network::snapshot()?);
                 access = tools.access;
                 refused.retain(&tools);
+                probes.recheck();
                 *grant = Some(Grant::start(
                     &previous.token,
                     transport,
@@ -314,13 +327,26 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 let ready = !transport_blocked && access != Access::Offline && !grant.as_ref().is_some_and(|grant| grant.blocked)
                     && match transport {
                         Transport::Tor {} => progress == Some(100),
-                        Transport::Socks5 { .. } => Process::start(
-                            Role::Probe,
-                            Zeroizing::new(serde_json::to_vec(
-                                &serde_json::json!({"probe": transport}),
-                            )?),
-                        )
-                        .is_ok(),
+                        Transport::Socks5 { .. } => {
+                            if grant
+                                .as_mut()
+                                .and_then(|grant| grant.plane.as_mut())
+                                .is_some_and(Plane::proxy_failed)
+                            {
+                                probes.failed();
+                            }
+                            if probes.due(Instant::now()) {
+                                let ready = Process::start(
+                                    Role::Probe,
+                                    Zeroizing::new(serde_json::to_vec(
+                                        &serde_json::json!({"probe": transport}),
+                                    )?),
+                                )
+                                .is_ok();
+                                probes.record(ready, Instant::now());
+                            }
+                            probes.ready()
+                        }
                     };
                 channel.write(
                     &serde_json::to_vec(
@@ -633,6 +659,27 @@ impl Plane {
             web,
             refusals_lost: false,
         })
+    }
+
+    /// Whether a connection failed to reach the proxy since the previous call.
+    /// Best effort, like the refusals: an invalid reply ends both reports.
+    fn proxy_failed(&mut self) -> bool {
+        let Some(control) = self.egress.control.as_mut().filter(|_| !self.refusals_lost) else {
+            return false;
+        };
+        let mut reply = [0];
+        let result = control
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .and_then(|()| control.write_all(b"F"))
+            .and_then(|()| control.read_exact(&mut reply));
+        match (result, reply) {
+            (Ok(()), [b'1']) => true,
+            (Ok(()), [b'0']) => false,
+            _ => {
+                self.refusals_lost = true;
+                false
+            }
+        }
     }
 
     /// Destinations the connector refused since the previous call. Best

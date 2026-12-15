@@ -6,7 +6,10 @@ use serde::Deserialize;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -41,6 +44,9 @@ pub struct Egress {
     // Destinations refused for want of a rule, in memory until the supervisor
     // collects them. Never logged or written.
     refused: Mutex<Refusals>,
+    // A connection did not get through the proxy's authentication since the
+    // supervisor last asked. It then checks the proxy sooner.
+    proxy_failed: AtomicBool,
 }
 
 impl Egress {
@@ -58,11 +64,17 @@ impl Egress {
             credentials,
             cancelled: CancellationToken::new(),
             refused: Mutex::default(),
+            proxy_failed: AtomicBool::new(false),
         })
     }
 
     pub fn revoke(&self) {
         self.cancelled.cancel();
+    }
+
+    /// Whether a connection failed to reach the proxy since the previous call.
+    pub fn take_proxy_failed(&self) -> bool {
+        self.proxy_failed.swap(false, Ordering::Relaxed)
     }
 
     /// Hands over the refusals recorded since the previous call.
@@ -200,6 +212,9 @@ impl Egress {
             return Err(io::Error::other("destination_denied"));
         }
         let destination = destination.ok_or_else(|| io::Error::other("invalid_destination"))?;
+        // Until the proxy accepts the credentials, an error, or the deadline
+        // dropping this handshake, counts as a failed proxy.
+        let unreached = Unreached(&self.proxy_failed);
         // All local admission precedes even connecting to the upstream proxy.
         let mut upstream = TcpStream::connect(self.credentials.transport.endpoint()).await?;
         let authentication = match &self.credentials.transport {
@@ -212,6 +227,7 @@ impl Egress {
                 .map(|auth| (auth.username.as_bytes(), auth.password.as_bytes())),
         };
         authenticate(&mut upstream, authentication).await?;
+        std::mem::forget(unreached);
         let mut request = vec![5, 1, 0];
         match destination.host().parse::<IpAddr>() {
             Ok(IpAddr::V4(ip)) => {
@@ -252,6 +268,77 @@ impl Egress {
         upstream.read_exact(&mut bound).await?;
         client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         Ok(upstream)
+    }
+}
+
+struct Unreached<'a>(&'a AtomicBool);
+
+impl Drop for Unreached<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// When the supervisor checks an external SOCKS5 proxy. Each check is a
+/// connection the proxy can log, with the credentials readable on the local
+/// link, so a working proxy is checked rarely: at start, after a connection
+/// through it failed, when the person changes the Safe's network or starts an
+/// agent, and otherwise every KEEPALIVE. A failed check is repeated after 4 s,
+/// then twice as long each time, up to a minute. Nothing ever falls back to a
+/// direct connection: connections keep going to the proxy or fail.
+pub struct ProbeSchedule {
+    ready: bool,
+    next: Option<Instant>,
+    retry: Duration,
+}
+
+impl Default for ProbeSchedule {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            next: None,
+            retry: ProbeSchedule::FIRST_RETRY,
+        }
+    }
+}
+
+impl ProbeSchedule {
+    /// Connections that fail through the proxy bring the next check forward,
+    /// so this only refreshes the status of an idle Safe.
+    pub const KEEPALIVE: Duration = Duration::from_secs(600);
+    const FIRST_RETRY: Duration = Duration::from_secs(4);
+    const LAST_RETRY: Duration = Duration::from_secs(60);
+
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    /// Check at the next observation, as after a change by the person.
+    pub fn recheck(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A connection through the proxy failed. A proxy already known to fail
+    /// keeps its backoff, however many connections retry.
+    pub fn failed(&mut self) {
+        if self.ready {
+            self.next = None;
+        }
+    }
+
+    pub fn record(&mut self, ready: bool, now: Instant) {
+        self.ready = ready;
+        if ready {
+            self.retry = Self::FIRST_RETRY;
+            self.next = Some(now + Self::KEEPALIVE);
+        } else {
+            self.next = Some(now + self.retry);
+            self.retry = (self.retry * 2).min(Self::LAST_RETRY);
+        }
     }
 }
 

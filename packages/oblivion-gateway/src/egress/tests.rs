@@ -62,6 +62,7 @@ async fn configured_fixture(
         },
         cancelled: CancellationToken::new(),
         refused: Mutex::default(),
+        proxy_failed: AtomicBool::new(false),
     });
     let server = tokio::spawn(egress.clone().serve(listener));
     let client = TcpStream::connect(address).await.unwrap();
@@ -283,12 +284,91 @@ async fn proxy_downgrade_bad_password_and_connect_failure_do_not_retry() {
             assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
             assert_eq!(proxy.read(&mut [0]).await.unwrap(), 0);
             assert!(upstream.accept().now_or_never().is_none());
+            // A proxy that took the credentials and refused the target works.
+            assert_eq!(egress.take_proxy_failed(), failure < 2);
+            assert!(!egress.take_proxy_failed());
             egress.revoke();
             server.await.unwrap().unwrap();
         }
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_proxy_that_refuses_or_ignores_a_connection_is_reported_as_failed() {
+    timeout(Duration::from_secs(15), async {
+        // Nothing listens at the proxy's address any more.
+        let (egress, mut client, upstream, server) = fixture(true).await;
+        drop(upstream);
+        assert_eq!(authenticate(&mut client, TOKEN.as_bytes()).await, [1, 0]);
+        request(&mut client, HOST, 443).await;
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        assert!(egress.take_proxy_failed());
+        egress.revoke();
+        server.await.unwrap().unwrap();
+        // The proxy accepts the connection and never answers: the handshake
+        // deadline drops the attempt, which still counts.
+        let (egress, mut client, upstream, server) = fixture(true).await;
+        assert_eq!(authenticate(&mut client, TOKEN.as_bytes()).await, [1, 0]);
+        request(&mut client, HOST, 443).await;
+        let (_silent, _) = upstream.accept().await.unwrap();
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        assert!(egress.take_proxy_failed());
+        egress.revoke();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn an_idle_working_proxy_is_checked_rarely_and_a_failing_one_with_backoff() {
+    let start = Instant::now();
+    let at = |second: u64| start + Duration::from_secs(second);
+    // The supervisor observes about every four seconds.
+    let checks = |probes: &mut ProbeSchedule, seconds: std::ops::Range<u64>, ready: bool| {
+        let mut checked = Vec::new();
+        for second in seconds.step_by(4) {
+            if probes.due(at(second)) {
+                probes.record(ready, at(second));
+                checked.push(second);
+            }
+        }
+        checked
+    };
+    let mut probes = ProbeSchedule::default();
+    // The live test counted 37 checks in 150 idle seconds; now the first one.
+    assert_eq!(checks(&mut probes, 0..150, true), [0]);
+    assert!(probes.ready());
+    // An idle hour: the start, then one keepalive every ten minutes.
+    probes.recheck();
+    assert_eq!(
+        checks(&mut probes, 0..3600, true),
+        [0, 600, 1200, 1800, 2400, 3000]
+    );
+    // A failed connection through a working proxy brings the check forward.
+    assert!(!probes.due(at(3500)));
+    probes.failed();
+    assert!(probes.due(at(3500)));
+    // A failing proxy is checked again after 4 s, then twice as long each
+    // time up to a minute, however often connections through it fail.
+    let mut probes = ProbeSchedule::default();
+    let mut checked = Vec::new();
+    for second in 0..300 {
+        probes.failed();
+        if probes.due(at(second)) {
+            probes.record(false, at(second));
+            checked.push(second);
+        }
+    }
+    assert_eq!(checked, [0, 4, 12, 28, 60, 120, 180, 240]);
+    assert!(!probes.ready());
+    // Success restores the quiet schedule; a change by the person checks now.
+    probes.record(true, at(300));
+    assert!(probes.ready() && !probes.due(at(899)) && probes.due(at(900)));
+    probes.recheck();
+    assert!(probes.due(at(301)));
 }
 
 #[tokio::test]
@@ -535,6 +615,7 @@ async fn onion_addresses_reach_only_tor_and_are_listed_as_needing_it() {
                     vec![]
                 }
             );
+            assert!(!egress.take_proxy_failed());
             egress.revoke();
             server.await.unwrap().unwrap();
         }
@@ -550,6 +631,7 @@ async fn onion_addresses_reach_only_tor_and_are_listed_as_needing_it() {
             },
             cancelled: CancellationToken::new(),
             refused: Mutex::default(),
+            proxy_failed: AtomicBool::new(false),
         });
         let server = tokio::spawn(egress.clone().serve(listener));
         let mut client = TcpStream::connect(address).await.unwrap();
