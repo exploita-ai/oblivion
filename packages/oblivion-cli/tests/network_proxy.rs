@@ -859,6 +859,39 @@ fn rule_listing_adds_what_the_safe_recently_blocked() {
     assert!(diagnostics.contains("only in memory until the Safe closes"));
     assert!(!diagnostics.contains("Strict blocks every destination"));
 
+    let onion = json!([
+        {"destination":"abcdefghij234567.onion","port":80,"count":2,"age_seconds":30,"needs_tor":true},
+    ]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("open", json!([])),
+        blocked(onion.clone()),
+    ]);
+    let mut output = vec![];
+    let mut diagnostics = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Recently blocked\nabcdefghij234567.onion:80\t2 times\tless than a minute ago\tneeds Tor\n"
+    );
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(diagnostics.contains("Only Tor reaches onion addresses"));
+    assert!(diagnostics.contains("oblivion network set --safe SAFE --tor"));
+    assert!(!diagnostics.contains("No rule allows"));
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("open", json!([])),
+        blocked(onion.clone()),
+    ]);
+    let mut output = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB", "--json"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap()["refused"],
+        onion
+    );
+
     let mut runtime = Runtime::new(vec![
         state("persistent", true),
         rules("strict", json!([])),

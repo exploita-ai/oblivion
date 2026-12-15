@@ -184,6 +184,7 @@ fn refused(destination: &str, port: u16, count: u32, age_seconds: u64) -> rules:
         port,
         count,
         age_seconds,
+        needs_tor: false,
     }
 }
 
@@ -206,12 +207,13 @@ fn refusals_count_each_destination_once_and_report_the_most_recent_first() {
     let start = Instant::now();
     let mut refusals = rules::Refusals::default();
     let api = policy::Destination::new("API.Example.NET.", 443).unwrap();
-    refusals.record(&api, start);
+    refusals.record(&api, false, start);
     refusals.record(
         &policy::Destination::new("api.example.net", 8443).unwrap(),
+        false,
         start + Duration::from_secs(5),
     );
-    refusals.record(&api, start + Duration::from_secs(10));
+    refusals.record(&api, false, start + Duration::from_secs(10));
     assert_eq!(
         listed(&refusals.report(start + Duration::from_secs(70))),
         [
@@ -249,7 +251,11 @@ fn refusals_keep_a_fixed_number_and_drop_the_oldest() {
     for index in 0..rules::REFUSED_LIMIT + 8 {
         let destination =
             policy::Destination::new(&format!("host-{index}.example.net"), 443).unwrap();
-        refusals.record(&destination, start + Duration::from_secs(index as u64));
+        refusals.record(
+            &destination,
+            false,
+            start + Duration::from_secs(index as u64),
+        );
     }
     let report = refusals.report(start + Duration::from_secs(100));
     assert_eq!(report.len(), rules::REFUSED_LIMIT);
@@ -374,4 +380,84 @@ fn proxies_inside_oblivion_networks_are_refused_with_their_own_reason() {
     ] {
         assert_eq!(check(endpoint), Ok(()), "{endpoint}");
     }
+}
+
+#[test]
+fn onion_addresses_refused_for_want_of_tor_stay_listed_until_tor_or_a_block() {
+    let start = Instant::now();
+    let onion = || rules::Refused {
+        needs_tor: true,
+        ..refused("abcdefghij234567.onion", 80, 2, 0)
+    };
+    let names = |report: Vec<rules::Refused>| -> Vec<(String, bool)> {
+        report
+            .into_iter()
+            .map(|entry| (entry.destination, entry.needs_tor))
+            .collect()
+    };
+    // No rule opens an onion address without Tor: Open Internet and an allow
+    // rule leave it listed, a block rule and Offline settle it.
+    let allowed = serde_json::json!([
+        {"destination": "abcdefghij234567.onion", "port": 80, "action": "allow"},
+    ]);
+    for settings in [
+        tools("open", serde_json::json!([])),
+        tools("strict", serde_json::json!([])),
+        tools("strict", allowed),
+    ] {
+        assert_eq!(
+            names(rules::unsettled_only(
+                vec![onion(), refused("api.example.net", 443, 1, 0)],
+                &settings
+            )),
+            if settings.access == policy::Access::Open {
+                vec![("abcdefghij234567.onion".into(), true)]
+            } else {
+                vec![
+                    ("abcdefghij234567.onion".into(), true),
+                    ("api.example.net".into(), false),
+                ]
+            }
+        );
+    }
+    let blocked = tools(
+        "open",
+        serde_json::json!([{"destination": "abcdefghij234567.onion", "port": 80, "action": "deny"}]),
+    );
+    for settings in [blocked, tools("offline", serde_json::json!([]))] {
+        assert!(rules::unsettled_only(vec![onion()], &settings).is_empty());
+    }
+    // The connector's report is checked again: only an onion address needs Tor.
+    let mut refusals = rules::Refusals::default();
+    refusals.merge(
+        vec![
+            onion(),
+            rules::Refused {
+                needs_tor: true,
+                ..refused("api.example.net", 443, 1, 0)
+            },
+        ],
+        start,
+    );
+    refusals.retain(&tools("open", serde_json::json!([])));
+    let report = refusals.report(start);
+    assert_eq!(names(report), [("abcdefghij234567.onion".into(), true)]);
+    assert_eq!(
+        serde_json::to_value(refusals.report(start)).unwrap(),
+        serde_json::json!([{"destination": "abcdefghij234567.onion", "port": 80, "count": 2, "age_seconds": 0, "needs_tor": true}])
+    );
+    assert_eq!(
+        serde_json::to_value(refused("api.example.net", 443, 1, 0)).unwrap(),
+        serde_json::json!({"destination": "api.example.net", "port": 443, "count": 1, "age_seconds": 0})
+    );
+    refusals.record(
+        &policy::Destination::new("other.example.net", 443).unwrap(),
+        false,
+        start,
+    );
+    refusals.forget_needs_tor();
+    assert_eq!(
+        names(refusals.report(start)),
+        [("other.example.net".into(), false)]
+    );
 }

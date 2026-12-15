@@ -35,9 +35,11 @@ const policies = [
 const proxyProfiles = z.object({ entries: z.array(z.object({
   name: z.string(), transport: z.object({ mode: z.literal("socks5"), endpoint: z.string(), authenticated: z.boolean() }), temporary: z.boolean(),
 })).max(64) })
-// Kept by the gateway only in memory while the Safe is open.
+// Kept by the gateway only in memory while the Safe is open. needs_tor marks an
+// onion address that the gateway kept from a SOCKS5 proxy: only Tor reaches it.
 const refusedList = z.object({ refused: z.array(z.object({
   destination: z.string(), port: z.number().int().min(1).max(65535), count: z.number().int().min(1), age_seconds: z.number().int().min(0),
+  needs_tor: z.boolean().optional(),
 })).max(32) })
 type ProxyProfile = z.infer<typeof proxyProfiles>["entries"][number]
 type Refused = z.infer<typeof refusedList>["refused"][number]
@@ -95,7 +97,9 @@ function ruleLabel(rule: Rule) {
 function refusedDescription(entry: Refused) {
   const minutes = Math.floor(entry.age_seconds / 60)
   const ago = minutes < 1 ? "less than a minute ago" : minutes < 60 ? `${minutes} minute${minutes === 1 ? "" : "s"} ago` : `${Math.floor(minutes / 60)} hour${minutes < 120 ? "" : "s"} ago`
-  return `No rule allows ${ruleTarget(entry)}, so this Safe blocked it ${entry.count === 1 ? "once" : `${entry.count} times`}, last ${ago}. Oblivion keeps blocked names only in memory until the Safe closes.`
+  const times = entry.count === 1 ? "once" : `${entry.count} times`
+  if (entry.needs_tor) return `Only Tor reaches onion addresses. This Safe blocked ${ruleTarget(entry)} ${times}, last ${ago}, and never sent it to the SOCKS5 proxy. Choose Tor to reach it. Oblivion keeps blocked names only in memory until the Safe closes.`
+  return `No rule allows ${ruleTarget(entry)}, so this Safe blocked it ${times}, last ${ago}. Oblivion keeps blocked names only in memory until the Safe closes.`
 }
 
 function ruleDescription(rule: Rule) {
@@ -163,6 +167,8 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     if (index < rules().length) { forget(rules()[index]); return }
     const entry = refused()[index - rules().length]
     if (!entry) return
+    // No rule opens an onion address without Tor: offer the route instead.
+    if (entry.needs_tor) { setView("transport"); void loadProfiles(); return }
     setAdmitting(entry)
     setView("admit")
   }
@@ -277,12 +283,12 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     ], submit: "Save proxy", run: async () => {} }} cancel={() => setView("profiles")} submit={(values) => { void saveProfile(values) }} /></Show>
     <Show when={view() === "unsave" && unsaving()}>{(profile) => <FormView form={{ title: "Remove saved proxy?", description: `${profile().name} · ${profile().transport.endpoint}\nSafes that use it keep their current connection. Its saved details are deleted.`, fields: [], submit: "Remove proxy", run: async () => {} }}
       cancel={() => setView("profiles")} submit={() => { void removeProfile(profile().name) }} />}</Show>
-    <Show when={view() === "rules"}><Menu title="Network rules" description={`${props.name} · ${policyName()} policy · Allow rules open destinations in Strict. Block rules apply in every policy.${refused().length ? " Blocked entries had no rule; Enter allows one." : ""}`}
+    <Show when={view() === "rules"}><Menu title="Network rules" description={`${props.name} · ${policyName()} policy · Allow rules open destinations in Strict. Block rules apply in every policy.${refused().some((entry) => !entry.needs_tor) ? " Blocked entries had no rule; Enter allows one." : ""}${refused().some((entry) => entry.needs_tor) ? " Onion addresses need Tor; Enter changes the route." : ""}`}
       toolbar={[{ title: "Allow", key: "A", run: () => addRule("allow") }, { title: "Block", key: "B", run: () => addRule("block") },
         { title: "Remove", key: "D", disabled: !rules()[ruleIndex()], run: () => forget(rules()[ruleIndex()]) }]}
       items={[
         ...rules().map((rule) => ({ name: ruleTarget(rule), badge: ruleLabel(rule), description: ruleDescription(rule), action: "Remove rule", run: () => forget(rule) })),
-        ...refused().map((entry, index) => ({ name: ruleTarget(entry), badge: entry.count === 1 ? "Blocked" : `Blocked ${entry.count}×`, description: refusedDescription(entry), action: "Allow destination", run: () => choose(rules().length + index) })),
+        ...refused().map((entry, index) => ({ name: ruleTarget(entry), badge: entry.needs_tor ? "Needs Tor" : entry.count === 1 ? "Blocked" : `Blocked ${entry.count}×`, description: refusedDescription(entry), action: entry.needs_tor ? "Choose Tor" : "Allow destination", run: () => choose(rules().length + index) })),
       ]}
       empty={error() || `No rules yet.${snapshot()?.safe_access.current === "strict" ? " Strict blocks every destination until you allow one." : ""} Press A to allow a destination or B to block one.`}
       selected={ruleIndex()} change={setRuleSelected} focused disabled={working()} choose={choose} back={() => setView("policy")} /></Show>

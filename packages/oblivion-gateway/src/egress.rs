@@ -1,7 +1,7 @@
 use oblivion_transport::Transport;
 pub use oblivion_transport::policy::Tools;
 use oblivion_transport::policy::{Action, Destination};
-use oblivion_transport::rules::{Refusals, Refused};
+use oblivion_transport::rules::{Refusals, Refused, onion};
 use serde::Deserialize;
 use std::{
     io,
@@ -180,14 +180,22 @@ impl Egress {
             .as_ref()
             .zip(self.credentials.tools.as_ref())
             .map(|(destination, tools)| tools.decision(destination));
+        // Only Tor reaches onion services. Another proxy would learn the
+        // address and still fail, so no rule sends one there.
+        let needs_tor = decision.is_some_and(|decision| decision != Action::Deny)
+            && !matches!(self.credentials.transport, Transport::Tor {})
+            && destination.as_ref().is_some_and(onion);
         // Ask stays closed until the user adds an allow rule in the host manager.
         // No DNS or upstream TCP connection precedes this decision.
-        if let (Some(Action::Ask), Some(destination)) = (decision, &destination) {
+        if let Some(destination) = destination
+            .as_ref()
+            .filter(|_| needs_tor || decision == Some(Action::Ask))
+        {
             if let Ok(mut refused) = self.refused.lock() {
-                refused.record(destination, Instant::now());
+                refused.record(destination, needs_tor, Instant::now());
             }
         }
-        if decision != Some(Action::Allow) {
+        if needs_tor || decision != Some(Action::Allow) {
             client.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Err(io::Error::other("destination_denied"));
         }

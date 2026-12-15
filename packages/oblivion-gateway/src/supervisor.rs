@@ -198,6 +198,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 } else {
                     transport_blocked = false;
                 }
+                if result.is_ok() && matches!(selected, Transport::Tor {}) {
+                    refused.forget_needs_tor();
+                }
                 transport = Some(selected);
                 firewall = Some(crate::network::snapshot()?);
                 channel.write(&serde_json::to_vec(&Reply {

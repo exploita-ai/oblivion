@@ -492,6 +492,86 @@ async fn only_destinations_without_a_rule_are_kept_as_refused_until_collected() 
 }
 
 #[tokio::test]
+async fn onion_addresses_reach_only_tor_and_are_listed_as_needing_it() {
+    use futures_util::FutureExt;
+    timeout(Duration::from_secs(5), async {
+        const ONION: &str = "abcdefghij234567.onion";
+        let allow = json!([{"destination": ONION, "port": 80, "action": "allow"}]);
+        let deny = json!([{"destination": ONION, "port": 80, "action": "deny"}]);
+        for (access, rules, user, port, listed) in [
+            (Access::Open, json!([]), TOOLS_USER, 80, true),
+            (Access::Open, json!([]), WEB_USER, 443, true),
+            (Access::Strict, json!([]), TOOLS_USER, 80, true),
+            (Access::Strict, allow, TOOLS_USER, 80, true),
+            (Access::Open, deny, TOOLS_USER, 80, false),
+        ] {
+            let (egress, mut client, upstream, server) = configured_fixture(
+                true,
+                Some(Tools {
+                    access,
+                    ..tools(rules)
+                }),
+            )
+            .await;
+            assert_eq!(
+                authenticate_as(&mut client, user, TOKEN.as_bytes()).await,
+                [1, 0]
+            );
+            request(&mut client, ONION.as_bytes(), port).await;
+            let mut reply = [0; 10];
+            client.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply[1], 2);
+            assert!(upstream.accept().now_or_never().is_none());
+            let refused: Vec<_> = egress
+                .take_refused()
+                .into_iter()
+                .map(|entry| (entry.destination, entry.port, entry.needs_tor))
+                .collect();
+            assert_eq!(
+                refused,
+                if listed {
+                    vec![(ONION.into(), port, true)]
+                } else {
+                    vec![]
+                }
+            );
+            egress.revoke();
+            server.await.unwrap().unwrap();
+        }
+        // Through Tor an onion address is a destination like any other: here
+        // Strict refuses it for want of a rule, before any connection.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let egress = Arc::new(Egress {
+            credentials: Credentials {
+                transport: Transport::Tor {},
+                session_token: Zeroizing::new(TOKEN.into()),
+                tools: Some(tools(json!([]))),
+            },
+            cancelled: CancellationToken::new(),
+            refused: Mutex::default(),
+        });
+        let server = tokio::spawn(egress.clone().serve(listener));
+        let mut client = TcpStream::connect(address).await.unwrap();
+        assert_eq!(authenticate(&mut client, TOKEN.as_bytes()).await, [1, 0]);
+        request(&mut client, ONION.as_bytes(), 80).await;
+        let mut reply = [0; 10];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply[1], 2);
+        let refused: Vec<_> = egress
+            .take_refused()
+            .into_iter()
+            .map(|entry| (entry.destination, entry.needs_tor))
+            .collect();
+        assert_eq!(refused, [(ONION.to_owned(), false)]);
+        egress.revoke();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn allowed_tools_relay_canonical_destinations_with_external_credentials_and_revoke() {
     timeout(Duration::from_secs(5), async {
         // Literal wire frames make the address type, canonical name and port

@@ -227,6 +227,24 @@ test.each([[80, 24], [48, 24], [160, 50]])("a recently blocked destination is al
   } finally { await app.dispose() }
 })
 
+test.each([[80, 24], [48, 24], [160, 50]])("an onion address blocked for want of Tor offers the route, not a rule, at %ix%i", async (width, height) => {
+  const { fixture, safe, commands, run } = await openedFixture("open-internet")
+  const onion = { destination: "abcdefghij234567.onion", port: 80, count: 2, age_seconds: 30, needs_tor: true }
+  const runtime = { ...fixture, query: async (args: string[]) => args[0] === "network" && args[1] === "rule"
+    ? { ...await fixture.query(args) as object, refused: [onion] } : fixture.query(args) }
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={runtime} run={run} observed={() => {}} back={() => {}} />, { width, height, kittyKeyboard: true })
+  try {
+    await shows(app, "Network access")
+    await app.mockInput.pressKey("e")
+    await shows(app, "Needs Tor")
+    await shows(app, "Only Tor reaches onion addresses. This Safe blocked abcdefghij234567.onion:80 2 times, last less than a minute ago, and never sent it to the SOCKS5 proxy.")
+    await shows(app, "Onion addresses need Tor; Enter changes the route.")
+    await app.mockInput.pressEnter()
+    await shows(app, "Connection privacy")
+    expect(commands).toEqual([])
+  } finally { await app.dispose() }
+})
+
 test("internal proxy addresses never reach the launcher", async () => {
   const { fixture, safe, commands, run } = await openedFixture("open-internet")
   const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })

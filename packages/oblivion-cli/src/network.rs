@@ -326,18 +326,31 @@ pub fn execute<R: run::Runtime>(
             for entry in &blocked.refused {
                 writeln!(
                     output,
-                    "{}\t{}\t{}",
+                    "{}\t{}\t{}{}",
                     target(&entry.destination, entry.port),
                     match entry.count {
                         1 => "once".to_owned(),
                         count => format!("{count} times"),
                     },
-                    ago(entry.age_seconds)
+                    ago(entry.age_seconds),
+                    if entry.needs_tor { "\tneeds Tor" } else { "" }
+                )?;
+            }
+            if blocked.refused.iter().any(|entry| !entry.needs_tor) {
+                writeln!(
+                    diagnostics,
+                    "No rule allows these destinations. Allow one with oblivion network rule allow --safe SAFE DESTINATION[:PORT]."
+                )?;
+            }
+            if blocked.refused.iter().any(|entry| entry.needs_tor) {
+                writeln!(
+                    diagnostics,
+                    "Only Tor reaches onion addresses, so Oblivion did not send those marked needs Tor to the SOCKS5 proxy. To reach them, use Tor: oblivion network set --safe SAFE --tor."
                 )?;
             }
             writeln!(
                 diagnostics,
-                "No rule allows these destinations. Allow one with oblivion network rule allow --safe SAFE DESTINATION[:PORT]. Oblivion keeps them only in memory until the Safe closes."
+                "Oblivion keeps these names only in memory until the Safe closes."
             )?;
         } else if current.safe_access.current == Access::Strict
             && !rules.iter().any(|rule| rule.action() == Action::Allow)
