@@ -169,7 +169,10 @@ fn run(
                 RuntimeCommand::Update(path) => {
                     oblivion_host::native_runtime::update(std::path::Path::new(path))?
                 }
-                RuntimeCommand::Start => oblivion_host::native_runtime::start()?,
+                RuntimeCommand::Start => {
+                    oblivion_host::native_runtime::start()?;
+                    println!("{}", command::RUNTIME_STARTED);
+                }
                 RuntimeCommand::Supervise(generation) => {
                     oblivion_host::native_runtime::supervise(generation)?
                 }
@@ -177,8 +180,14 @@ fn run(
                     oblivion_host::native_runtime::choose_live_storage()?
                 }
                 RuntimeCommand::LiveMedia => oblivion_host::native_runtime::live_media()?,
-                RuntimeCommand::Recover => oblivion_host::native_runtime::recover()?,
-                RuntimeCommand::Stop => oblivion_host::native_runtime::stop()?,
+                RuntimeCommand::Recover => {
+                    oblivion_host::native_runtime::recover()?;
+                    println!("{}", command::RUNTIME_RECOVERED);
+                }
+                RuntimeCommand::Stop => {
+                    oblivion_host::native_runtime::stop()?;
+                    println!("{}", command::RUNTIME_STOPPED);
+                }
                 RuntimeCommand::Gc => oblivion_host::native_runtime::gc()?,
                 RuntimeCommand::Uninstall => oblivion_host::native_runtime::uninstall()?,
                 RuntimeCommand::Atomic => oblivion_host::native_runtime::atomic()?,

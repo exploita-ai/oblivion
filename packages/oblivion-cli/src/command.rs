@@ -30,6 +30,11 @@ pub const OPENTUI_DIAGNOSTICS: [&str; 9] = [
 /// manager passes Safe titles, file names and paths here, as a JSON list.
 pub const ARGUMENTS: &str = "OBLIVION_ARGUMENTS";
 
+/// What `oblivion runtime start`, `stop` and `recover` print when they succeed.
+pub const RUNTIME_STARTED: &str = "Oblivion is running.";
+pub const RUNTIME_STOPPED: &str = "Oblivion stopped.";
+pub const RUNTIME_RECOVERED: &str = "Recovery finished. Run oblivion to start again.";
+
 /// The command line, or the `ARGUMENTS` list when the command line is empty.
 /// Call it before the process starts a thread: it removes the variable, so
 /// that no child inherits the list.

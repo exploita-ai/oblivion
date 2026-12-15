@@ -281,6 +281,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
         }
         RuntimeCommand::Start => {
             broker::command(Action::Start, source_id()?, stop, Instant::now() + STARTUP)?;
+            println!("{}", crate::command::RUNTIME_STARTED);
             Ok(0)
         }
         RuntimeCommand::Stop => {
@@ -290,6 +291,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 stop,
                 Instant::now() + Duration::from_secs(180),
             )?;
+            println!("{}", crate::command::RUNTIME_STOPPED);
             Ok(0)
         }
         RuntimeCommand::Recover => {
@@ -311,6 +313,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 }
                 return Err(error.into());
             }
+            println!("{}", crate::command::RUNTIME_RECOVERED);
             Ok(0)
         }
         _ => Err("windows_runtime_operation_not_implemented".into()),
