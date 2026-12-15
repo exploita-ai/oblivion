@@ -1,5 +1,6 @@
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { managerTarget, systemManagerTarget } from "../src/manager-target"
 
 if (`bun@${Bun.version}` !== (await Bun.file(path.resolve(import.meta.dir, "../../../package.json")).json()).packageManager) {
@@ -28,8 +29,19 @@ await Bun.write(
   path.join(path.dirname(output), "assets/licenses/shell-quote/LICENSE"),
   Bun.file(path.join(path.dirname(Bun.resolveSync("shell-quote/package.json", import.meta.dir)), "LICENSE")),
 )
+// The native library must come from the installed sibling of @opentui/core,
+// at the same pinned version. Resolving it by name could fall back to Bun's
+// auto-install, which fetches the newest release: on Windows that shipped a
+// library whose symbols the bundled JavaScript does not know.
+const core = path.dirname(fileURLToPath(import.meta.resolve("@opentui/core")))
+const native = path.join(path.dirname(core), descriptor.nativePackage.slice("@opentui/".length))
+const coreManifest = await Bun.file(path.join(core, "package.json")).json()
+const nativeManifest = await Bun.file(path.join(native, "package.json")).json()
+if (coreManifest.name !== "@opentui/core" || nativeManifest.name !== descriptor.nativePackage || nativeManifest.version !== coreManifest.version) {
+  throw new Error(`${descriptor.nativePackage} ${nativeManifest.version} does not match @opentui/core ${coreManifest.version}`)
+}
 await Bun.write(
   path.join(path.dirname(output), "assets", descriptor.nativePackage, descriptor.nativeLibrary),
-  Bun.file(path.join(path.dirname(Bun.resolveSync(descriptor.nativePackage, import.meta.resolve("@opentui/core"))), descriptor.nativeLibrary)),
+  Bun.file(path.join(native, descriptor.nativeLibrary)),
 )
 console.log(output)
