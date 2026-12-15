@@ -145,7 +145,8 @@ fn buffered_export_flushes_the_offer_approval_and_receipt_before_awaiting_the_so
     assert!(fs::read_dir(&target.0).unwrap().next().is_none());
     let receipt = prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
-        .unwrap();
+        .unwrap()
+        .finish();
     source.join().unwrap().unwrap();
     assert_eq!(receipt.manifest_sha256, summary.manifest_sha256);
     assert_eq!(
@@ -335,7 +336,8 @@ fn prepared_export_reports_real_bytes_and_finalizes_only_after_payload_verificat
             events.push((phase, bytes));
             Ok(())
         })
-        .unwrap();
+        .unwrap()
+        .finish();
     source.join().unwrap().unwrap();
     progress(&events);
     assert_eq!(receipt.bytes, BYTES as u64);
@@ -437,7 +439,8 @@ fn export_keeps_the_reviewed_destination_descriptor_across_the_review_pause() {
     fs::DirBuilder::new().mode(0o700).create(&target.0).unwrap();
     prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
-        .unwrap();
+        .unwrap()
+        .finish();
     source.join().unwrap().unwrap();
     assert!(fs::read_dir(&target.0).unwrap().next().is_none());
     assert_eq!(

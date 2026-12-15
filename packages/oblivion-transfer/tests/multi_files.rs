@@ -151,7 +151,8 @@ fn export_combines_both_documents_roots_without_exposing_other_vault_content() {
     assert!(fs::read_dir(&target.0).unwrap().next().is_none());
     let receipt = prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
-        .unwrap();
+        .unwrap()
+        .finish();
     sent.join().unwrap().unwrap();
     assert_eq!(receipt.bytes, 20);
     let collection = target.0.join("Reviewed collection");

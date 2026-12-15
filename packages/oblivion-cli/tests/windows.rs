@@ -1171,15 +1171,26 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
             nonce: COPY_OPENING.into(),
         };
         let destination = area.0.to_str().unwrap();
-        let published = runtime
+        let status = runtime
             .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
             .unwrap();
-        assert_eq!(published.state, State::Published);
         assert_eq!(
             std::fs::read(area.0.join("exported project/report.txt")).unwrap(),
             b"abc"
         );
         assert!(area.0.join("exported project/empty").is_dir());
+        if !refused {
+            // A complete export leaves its copy and no record: the manager
+            // keeps the receipt. The inbox keeps only its empty lock file.
+            assert_eq!(status.state, State::Unknown);
+            let left: Vec<_> = std::fs::read_dir(area.0.join(".oblivion-transfers"))
+                .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.iter().all(|name| name == ".lock"), "{left:?}");
+            continue;
+        }
+        // The release was refused, so the records stay: status proves the copy.
+        assert_eq!(status.state, State::Published);
         let query = TransfersQuery {
             safe_id: SAFE.into(),
             opening: COPY_OPENING.into(),

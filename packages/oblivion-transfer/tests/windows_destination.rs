@@ -302,7 +302,7 @@ fn missing_lock_cannot_be_recreated_by_status_or_inventory() {
     let manifest = manifest(b"data");
     let prepared = prepared(&area.0, context.clone(), &manifest, b"data", true).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
-    prepared.receive(&digest, &mut |_, _| Ok(())).unwrap();
+    prepared.receive(&digest, &mut |_, _| Ok(())).unwrap().finish();
     fs::remove_file(area.inbox().join(".lock")).unwrap();
     assert!(
         operations::manage(

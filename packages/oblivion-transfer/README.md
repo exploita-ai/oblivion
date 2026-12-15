@@ -86,7 +86,9 @@ destination, outside any Safe. It removes that staging and its records on
 success and on every error before its copy reaches the destination: they hold
 plaintext, the Safe ID and every path and hash. After a later error, such as a
 lost final acknowledgment, only the records stay, with no file content, so
-`files status` can still prove the verified publication. The launcher turns SIGINT, SIGTERM and SIGHUP into a stop that
+`files status` can still prove the verified publication. After success they
+stay until the command can report the export complete, after the controller
+released the copy: a refused release keeps them too. The launcher turns SIGINT, SIGTERM and SIGHUP into a stop that
 takes this path; a second signal exits at once. Only a process killed outright
 leaves staging, and the next export to that destination removes it under the
 inbox lock and says so. No absolute host source path is saved in the context. The manager keeps

@@ -66,7 +66,10 @@ oblivion files discard --safe research --operation COPY_ID
 An export leaves only the copy in the destination folder. If it stops, for
 example with Ctrl-C, Oblivion removes its unfinished files. Only a crash or a
 forced quit leaves them, in the hidden folder `.oblivion-transfers`. The next
-export to that folder removes them and tells you.
+export to that folder removes them and tells you. If the copy arrived but the
+export still ends with an error, Oblivion keeps a small record there, without
+file contents. `oblivion files status` uses it to show that the copy is
+complete.
 
 Open the Safe first. For an export, add `--destination ./exports` to identify
 its original destination directory. Recovery checks the current Safe opening

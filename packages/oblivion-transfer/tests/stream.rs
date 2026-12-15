@@ -195,7 +195,8 @@ fn desktop_download_uses_existing_document_sender_and_copies_only_the_selected_e
     let summary = prepared.summary().unwrap();
     let receipt = prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
-        .unwrap();
+        .unwrap()
+        .finish();
     sender.join().unwrap().unwrap();
     assert_eq!(
         fs::read(target.0.join("exported.txt")).unwrap(),

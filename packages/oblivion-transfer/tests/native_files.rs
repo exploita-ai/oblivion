@@ -525,7 +525,9 @@ fn tracked_copy_keeps_both_reviewed_receiver_roots_when_paths_are_replaced() {
                 context,
             )?;
             let summary = prepared.summary()?;
-            prepared.receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+            prepared
+                .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+                .map(stream::Received::finish)
         });
         waiting.recv_timeout(Duration::from_secs(3)).unwrap();
         let inbox_path = target.0.join(".oblivion-transfers");
@@ -713,7 +715,8 @@ fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
     let summary = prepared.summary().unwrap();
     prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
-        .unwrap();
+        .unwrap()
+        .finish();
     sender.join().unwrap();
     assert_eq!(
         fs::read(target.0.join("project/note.txt")).unwrap(),
@@ -722,4 +725,54 @@ fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
     assert!(!inbox.exists());
     assert!(!contains(&target.0, b"CANARY_LEFT"));
     assert!(!contains(&target.0, SAFE.as_bytes()));
+}
+
+#[test]
+fn a_verified_export_keeps_its_records_until_the_command_can_report_it_complete() {
+    let target = Tree::new();
+    let status = |target: &Tree| {
+        stream::operations::manage(
+            &target.0.join(".oblivion-transfers"),
+            &target.0,
+            ID,
+            SAFE,
+            OPENING,
+            Direction::Export,
+            Action::Status,
+        )
+        .unwrap()
+        .state
+    };
+    for confirmed in [false, true] {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let sender = export_source(sender, source(), |channel, selection| {
+            selection.send_data(channel).unwrap();
+            let _: oblivion_transfer::Receipt = read_message(channel, 1024).unwrap();
+            channel.write_all(b"copied\n").unwrap();
+        });
+        let prepared = stream::PreparedDownload::prepare(
+            channel(receiver),
+            &["workspace/project".into()],
+            &target.0,
+            context(Direction::Export),
+        )
+        .unwrap();
+        let summary = prepared.summary().unwrap();
+        let received = prepared
+            .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+            .unwrap();
+        sender.join().unwrap();
+        assert_eq!(received.receipt().manifest_sha256, summary.manifest_sha256);
+        if confirmed {
+            assert_eq!(received.finish().manifest_sha256, summary.manifest_sha256);
+            assert_eq!(status(&target), State::Unknown);
+            assert_eq!(fs::read_dir(&target.0).unwrap().count(), 1);
+        } else {
+            // Such as a release the controller refused: status still finds the copy.
+            drop(received);
+            assert_eq!(status(&target), State::Published);
+            assert!(!contains(&target.0.join(".oblivion-transfers"), b"original"));
+            fs::remove_dir_all(target.0.join("project")).unwrap();
+        }
+    }
 }

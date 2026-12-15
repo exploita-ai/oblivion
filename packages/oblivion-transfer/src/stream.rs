@@ -375,18 +375,19 @@ impl<T: Transport> PreparedDownload<T> {
     }
 
     /// The export leaves nothing in the destination but its published copy.
-    /// On success and on every error before publication it removes its private
-    /// staging and its records: they hold plaintext, the Safe id and every path
-    /// and hash. After an error once the copy reached the destination, such as
-    /// a lost final acknowledgment, the records stay without any file content:
-    /// they are the only proof that the copy was verified, for status and
-    /// recovery. A process killed outright leaves everything. The next export
-    /// to this folder removes whatever is left.
+    /// On every error before publication it removes its private staging and
+    /// its records: they hold plaintext, the Safe id and every path and hash.
+    /// Once the copy reached the destination the records stay, without any
+    /// file content: they are the only proof that the copy was verified, for
+    /// status and recovery. After an error, such as a lost final
+    /// acknowledgment, they stay. After success they stay until
+    /// [`Received::finish`]. A process killed outright leaves everything. The
+    /// next export to this folder removes whatever is left.
     pub fn receive(
         mut self,
         approved_digest: &str,
         observer: &mut dyn FnMut(Phase, u64) -> io::Result<()>,
-    ) -> io::Result<Receipt> {
+    ) -> io::Result<Received> {
         let summary = self.summary()?;
         require(
             approved_digest == summary.manifest_sha256,
@@ -412,12 +413,21 @@ impl<T: Transport> PreparedDownload<T> {
         inbox.lock()?;
         // Under this lock no other export uses the inbox: all of it is left over.
         operations::remove_all(&inbox)?;
-        let result = self.transfer(&inbox, summary, observer);
-        let proof_needed = result.is_err() && reached_destination(&inbox, &self.target, &self.context.id);
-        if !proof_needed && operations::remove_all(&inbox).is_ok() {
-            remove_empty_inbox(&self.target, &inbox);
+        match self.transfer(&inbox, summary, observer) {
+            Ok(receipt) => Ok(Received {
+                receipt,
+                target: self.target,
+                inbox,
+            }),
+            Err(error) => {
+                if !reached_destination(&inbox, &self.target, &self.context.id)
+                    && operations::remove_all(&inbox).is_ok()
+                {
+                    remove_empty_inbox(&self.target, &inbox);
+                }
+                Err(error)
+            }
         }
-        result
     }
 
     fn transfer(
@@ -463,6 +473,40 @@ impl<T: Transport> PreparedDownload<T> {
         self.channel.read_exact(&mut completed)?;
         require(&completed == b"copied\n", "source_not_completed")?;
         Ok(receipt)
+    }
+}
+
+/// A verified export, published in the destination. Its records stay, under
+/// the inbox lock, until the command can report the export complete: when the
+/// controller refuses to release the copy, status still has to find it.
+pub struct Received {
+    receipt: Receipt,
+    target: Directory,
+    inbox: Directory,
+}
+
+impl Received {
+    pub fn receipt(&self) -> &Receipt {
+        &self.receipt
+    }
+
+    /// Remove the export's records and its empty inbox. Call it only when
+    /// nothing is left to confirm. If removal fails, the next export to this
+    /// folder removes them.
+    pub fn finish(self) -> Receipt {
+        if operations::remove_all(&self.inbox).is_ok() {
+            remove_empty_inbox(&self.target, &self.inbox);
+        }
+        self.receipt
+    }
+}
+
+impl std::fmt::Debug for Received {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Received")
+            .field("receipt", &self.receipt)
+            .finish_non_exhaustive()
     }
 }
 

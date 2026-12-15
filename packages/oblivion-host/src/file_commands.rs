@@ -9,7 +9,7 @@ use oblivion_transfer::native_files::{
     Action, Context, Direction, Request, Status, TransfersPage, TransfersQuery,
 };
 use oblivion_transfer::selection::{self, Plan};
-use oblivion_transfer::stream::{PreparedDownload, PreparedMediaExport, PreparedMediaImport, PreparedUpload};
+use oblivion_transfer::stream::{PreparedDownload, PreparedMediaExport, PreparedMediaImport, PreparedUpload, Received};
 use oblivion_transfer::{stream, Receipt};
 use serde_json::json;
 use std::fs::File;
@@ -261,6 +261,8 @@ impl PreparedCopy {
 
 enum Copied {
     Complete(Receipt),
+    /// An export keeps its records until the command can report it complete.
+    Exported(Received),
     Cancelled,
     /// A signal stopped an export after approval.
     Stopped,
@@ -486,11 +488,11 @@ fn copy(
                 prepared.watch(stop.watch()?);
                 let result = prepared.receive(&digest, &mut observer);
                 let stopped = stop.restore();
-                match result {
-                    Ok(receipt) => receipt,
-                    Err(_) if stopped => return Ok(Copied::Stopped),
-                    Err(error) => return Err(error.into()),
-                }
+                return match result {
+                    Ok(received) => Ok(Copied::Exported(received)),
+                    Err(_) if stopped => Ok(Copied::Stopped),
+                    Err(error) => Err(error.into()),
+                };
             }
         };
         Ok(Copied::Complete(receipt))
@@ -508,7 +510,7 @@ fn copy(
     if let Some(events) = &mut events {
         let outcome = if released.is_ok() && media_confirmed {
             match &result {
-                Ok(Copied::Complete(_)) if events.check().is_ok() => Outcome::Completed,
+                Ok(Copied::Complete(_) | Copied::Exported(_)) if events.check().is_ok() => Outcome::Completed,
                 Ok(Copied::Cancelled) => Outcome::CancelledBeforeCopy,
                 Err(_) if events.cancelled_before_copy() => Outcome::CancelledBeforeCopy,
                 _ => Outcome::Interrupted,
@@ -522,9 +524,10 @@ fn copy(
         } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
             eprintln!("Oblivion: The export stopped. {}", export_outcome(&destination.join(&context.name)));
         }
-        let receipt = match result {
-            Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => Some(receipt),
-            _ => None,
+        let (receipt, received) = match result {
+            Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => (Some(receipt), None),
+            Ok(Copied::Exported(received)) if outcome == Outcome::Completed => (Some(received.receipt().clone()), Some(received)),
+            _ => (None, None),
         };
         if let Err(error) = events.finish(outcome, receipt) {
             if outcome != Outcome::Completed {
@@ -534,6 +537,10 @@ fn copy(
             // A rejected completion still gets one interrupted-outcome attempt.
             events.finish(Outcome::Interrupted, None)?;
             return Ok(1);
+        }
+        // The manager holds the receipt now. The destination needs no record.
+        if let Some(received) = received {
+            received.finish();
         }
         return Ok(match outcome {
             Outcome::Completed => 0,
@@ -547,11 +554,13 @@ fn copy(
         CopySelection::Download { destination, .. } => export_outcome(&destination.join(&context.name)),
         _ => "Inspect the receiver's recorded status before retrying.".to_string(),
     };
+    // A refused release keeps an export's records, so its status shows the copy.
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). {recovery}", context.id))?;
     match result.map_err(|error| explained(error.as_ref()).unwrap_or_else(|| {
         format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
     }))? {
         Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
+        Copied::Exported(received) => { println!("{}", files::completed(&received.finish(), std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
         Copied::Stopped => {
             let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
