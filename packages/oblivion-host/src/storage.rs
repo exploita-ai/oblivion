@@ -1343,6 +1343,8 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 mount_mode()? == MountMode::ReadWrite,
                 "general_not_writable",
             )?;
+            // An interrupted create leaves its new volume mapped in its slot.
+            require(!mapping_open("oblivion-session")?, "volume_busy")?;
             discard_personal_restore(&args[3])
         }
         "enter-ram" => config.enter_ram(),
@@ -3662,7 +3664,10 @@ pub(crate) fn discard_personal_restore(id: &str) -> Result<()> {
     require(!raw_restores().committed(id)?, "restore_already_committed")?;
     raw_restores().discard(id)?;
     let path = Path::new(MOUNT).join(format!("sessions/{id}.pending"));
-    if path.try_exists().map_err(|_| Error("restore_record_failed"))? { discard_pending(&path)?; }
+    // Only finish_restore maps a restore copy, and its slot keeps the record
+    // checked above until that mapping is closed. A Safe open in this slot
+    // uses its own volume, so it does not have to close first.
+    if path.try_exists().map_err(|_| Error("restore_record_failed"))? { erase_pending(&path)?; }
     discard_restore_record(id)
 }
 
@@ -4421,6 +4426,35 @@ mod agent_safe_tests {
     }
 
     #[test]
+    #[ignore = "requires root, device-mapper and an isolated root-owned tmpfs /run; no production state"]
+    fn personal_restore_discard_does_not_wait_for_a_safe_open_in_its_slot() {
+        assert_eq!(std::env::var("OBLIVION_PERSONAL_RESTORE_TEST").as_deref(), Ok("1"));
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        let id = "c".repeat(32);
+        let sessions = Path::new(MOUNT).join("sessions");
+        private_directory(&sessions, true).unwrap_or_else(|error| panic!("{}", error.0));
+        let copy = sessions.join(format!("{id}.pending"));
+        let created = sessions.join(format!("{}.pending", "d".repeat(32)));
+        for path in [&copy, &created, &sessions.join(format!("{id}.restore-tmp")), &sessions.join(format!("{id}.title"))] {
+            OpenOptions::new().create_new(true).write(true).mode(0o600).open(path).unwrap().write_all(b"encrypted pending source").unwrap();
+        }
+        // The slot that received the import now holds another open Safe.
+        let slot = scope::Slot::try_from(3).unwrap();
+        let mapping = slot.mapping("oblivion-session");
+        assert!(Command::new("/usr/sbin/dmsetup").args(["--noudevsync", "create", &mapping, "--table", "0 8 error"]).status().unwrap().success());
+        let discarded = scope::within(slot, || discard_personal_restore(&id));
+        let other = scope::within(slot, || discard_pending(&created));
+        assert!(Command::new("/usr/sbin/dmsetup").args(["--noudevsync", "remove", &mapping]).status().unwrap().success());
+        discarded.unwrap_or_else(|error| panic!("{}", error.0));
+        for extension in ["pending", "restore-tmp", "title"] {
+            assert!(!sessions.join(format!("{id}.{extension}")).exists(), "{extension}");
+        }
+        // Any other unpublished volume still waits for its slot to close.
+        assert!(matches!(other, Err(Error("volume_busy"))));
+        assert_eq!(fs::read(created).unwrap(), b"encrypted pending source");
+    }
+
+    #[test]
     fn failed_unit_with_a_remaining_pid_is_not_a_stopped_owner() {
         let units = vec!["oblivion-session.service".to_string()];
         let stopped = "Id=oblivion-session.service\nLoadState=loaded\nActiveState=failed\nMainPID=0\nControlPID=0\n";
@@ -4750,6 +4784,10 @@ fn publish(pending: &Path, destination: &Path) -> Result<()> {
 
 fn discard_pending(path: &Path) -> Result<()> {
     require(!mapping_open("oblivion-session")?, "volume_busy")?;
+    erase_pending(path)
+}
+
+fn erase_pending(path: &Path) -> Result<()> {
     trusted_file(path)?;
     // After a grow this is the old copy, with the old header and keyslots.
     erase_volume_keys(path)?;
