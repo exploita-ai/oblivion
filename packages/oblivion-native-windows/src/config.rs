@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const CONFIG_LIMIT: usize = 65536;
 pub const CONTROL_PORT: u32 = 4050;
+/// File name of the Claude Code image in the boot directory. See clients().
+pub const CLIENTS: &str = "clients.vhd";
 pub const CONTROL_SERVICE: &str = "00000fd2-facb-11e6-bd58-64006a7986d3";
 /// Hyper-V socket access checks use specific rights: measured on Windows 11
 /// 25H2, an ACE with GA (generic all) grants nothing and every connect gets
@@ -89,6 +91,17 @@ impl RuntimeConfig {
         Ok(())
     }
 
+    /// The read-only Claude Code image that installation keeps beside the boot
+    /// files, as a fixed VHD. vm.json does not list it: without it, the runtime
+    /// starts as before and a Safe downloads Claude Code through its network.
+    pub fn clients(&self) -> String {
+        let directory = self
+            .kernel
+            .rsplit_once('\\')
+            .map_or("", |(directory, _)| directory);
+        format!(r"{directory}\{CLIENTS}")
+    }
+
     /// Compute-system name. The live HCS RuntimeId must be queried separately
     /// before addressing AF_HYPERV; it is not inferred from this name.
     pub fn vm_id(&self) -> String {
@@ -112,14 +125,21 @@ impl RuntimeConfig {
     /// HCS schema 2.2: LinuxKernelDirect, VirtioSerial, SCSI and explicit
     /// HvSocket permissions. The schema and Microsoft's WSL implementation are
     /// the owners of these field names; callers cannot supply arbitrary devices.
+    /// `clients` is the pinned path of the image at clients(), when the caller
+    /// verified it; it becomes read-only LUN 2, which the guest looks for.
     pub fn hcs(
         &self,
         bootstrap_pipe: &str,
         owner_sddl: &str,
         network: Option<&Attachment>,
         expected_owner: &str,
+        clients: Option<&str>,
     ) -> Result<String> {
         self.validate()?;
+        // Lease::add_clients pinned this path as a file distinct from the others.
+        if clients.is_some_and(|path| path != self.clients()) {
+            return Err(Error("invalid_runtime_clients_disk"));
+        }
         crate::hcs_model::validate_owner(&self.vm_id(), expected_owner)?;
         let prefix = format!(r"\\.\pipe\oblivion.{}.auth.", self.runtime_id);
         if !bootstrap_pipe.strip_prefix(&prefix).is_some_and(identifier) {
@@ -177,24 +197,37 @@ impl RuntimeConfig {
                     scsi: BTreeMap::from([(
                         self.vm_id(),
                         Scsi {
-                            attachments: BTreeMap::from([
-                                (
+                            attachments: [
+                                Some((
                                     "0",
                                     DiskAttachment {
                                         kind: "Iso",
                                         path: &self.disks[0].path,
                                         read_only: true,
                                     },
-                                ),
-                                (
+                                )),
+                                Some((
                                     "1",
                                     DiskAttachment {
                                         kind: "VirtualDisk",
                                         path: &self.disks[1].path,
                                         read_only: false,
                                     },
-                                ),
-                            ]),
+                                )),
+                                clients.map(|path| {
+                                    (
+                                        "2",
+                                        DiskAttachment {
+                                            kind: "VirtualDisk",
+                                            path,
+                                            read_only: true,
+                                        },
+                                    )
+                                }),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
                         },
                     )]),
                     virtio_serial: VirtioSerial {

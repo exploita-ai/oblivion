@@ -41,7 +41,8 @@ use windows_sys::Win32::Storage::Vhd::{
     OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, OPEN_VIRTUAL_DISK_PARAMETERS,
     OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_0, OPEN_VIRTUAL_DISK_VERSION_1,
     OpenVirtualDisk, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_STORAGE_TYPE,
-    VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    VIRTUAL_STORAGE_TYPE_DEVICE_VHD, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+    VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
 use windows_sys::Win32::System::HostComputeSystem::{HcsGrantVmAccess, HcsRevokeVmAccess};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -98,6 +99,27 @@ impl Lease {
             owner: identity.sid().to_owned(),
             data_bytes,
         })
+    }
+
+    /// Pin the read-only Claude Code image beside the boot files when it holds
+    /// this build's pinned client in a fixed VHD that Windows itself opens.
+    /// It follows the four runtime files, whose evidence keeps its positions.
+    pub fn add_clients(&mut self, config: &RuntimeConfig, identity: &Identity) -> Result<()> {
+        if self.files.len() != 4 || !self.granted.is_empty() || config.vm_id() != self.vm_id {
+            return Err(Error("runtime_clients_disk_invalid"));
+        }
+        let pinned = Pinned::open(&config.clients(), Role::Asset, identity)?;
+        if self.files.iter().any(|other| other.id == pinned.id) {
+            return Err(Error("runtime_asset_identity_invalid"));
+        }
+        validate_clients(&pinned)?;
+        self.files.push(pinned);
+        Ok(())
+    }
+
+    /// The image path for the HCS document, when add_clients admitted it.
+    pub fn clients(&self) -> Option<&str> {
+        self.files.get(4).map(|file| file.path.as_str())
     }
 
     /// The private recovery receipt stores these original admission identities
@@ -194,15 +216,17 @@ pub fn reconcile(
     expected: &[FileEvidence],
 ) -> Result<()> {
     config.validate()?;
-    if expected.len() != 4 {
+    if !(4..=5).contains(&expected.len()) {
         return Err(Error("invalid_runtime_file_evidence"));
     }
+    let clients = config.clients();
     let mut files = Vec::new();
     for ((path, role), evidence) in [
         (&config.kernel, Role::Asset),
         (&config.initrd, Role::Asset),
         (&config.disks[0].path, Role::Asset),
         (&config.disks[1].path, Role::Data),
+        (&clients, Role::Asset),
     ]
     .into_iter()
     .zip(expected)
@@ -232,9 +256,9 @@ pub fn reconcile(
         file.verify()?;
     }
     Lease {
+        granted: (0..files.len()).collect(),
         files,
         vm_id: config.vm_id(),
-        granted: (0..4).collect(),
         owner: identity.sid().into(),
         data_bytes,
     }
@@ -256,6 +280,79 @@ fn validate_runtime_files(files: &[Pinned], config: &RuntimeConfig) -> Result<u6
         return Err(Error("runtime_vhdx_required"));
     }
     virtual_disk(&files[3], &config.runtime_id)
+}
+
+/// The guest reads the same bytes as on a Mac: a header naming this build's
+/// pinned client, the archive and zeros, then the fixed VHD footer. Windows'
+/// own VHD driver must open it with that size, or HCS could refuse the VM.
+fn validate_clients(pinned: &Pinned) -> Result<()> {
+    use oblivion_bundle::clients;
+    let invalid = Error("runtime_clients_disk_invalid");
+    let lock = clients::architecture()
+        .and_then(|architecture| clients::Pinned::read(clients::LOCK, architecture).ok())
+        .ok_or(invalid)?;
+    let mut header = vec![0; clients::HEADER as usize];
+    read_at(pinned, 0, &mut header)?;
+    let image = lock
+        .archive_size(&header)
+        .map(clients::vhd_image)
+        .ok_or(invalid)?;
+    if pinned.size != image + clients::VHD_FOOTER {
+        return Err(invalid);
+    }
+    let mut footer = [0; clients::VHD_FOOTER as usize];
+    read_at(pinned, image, &mut footer)?;
+    let mut unique = [0; 16];
+    unique.copy_from_slice(&footer[68..84]);
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if footer != clients::vhd_footer(image, unique)
+        || unsafe { GetFileInformationByHandle(pinned.file.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & (FILE_ATTRIBUTE_COMPRESSED | FILE_ATTRIBUTE_ENCRYPTED) != 0
+    {
+        return Err(invalid);
+    }
+    let storage = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHD,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
+        Version: OPEN_VIRTUAL_DISK_VERSION_1,
+        Anonymous: OPEN_VIRTUAL_DISK_PARAMETERS_0 {
+            Version1: OPEN_VIRTUAL_DISK_PARAMETERS_0_0 { RWDepth: 0 },
+        },
+    };
+    let mut handle = null_mut();
+    if unsafe {
+        OpenVirtualDisk(
+            &storage,
+            wide(&pinned.path).as_ptr(),
+            VIRTUAL_DISK_ACCESS_GET_INFO,
+            OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,
+            &parameters,
+            &mut handle,
+        )
+    } != 0
+        || handle.is_null()
+    {
+        return Err(invalid);
+    }
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let size = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_SIZE)?;
+    let subtype = disk_info(
+        handle.as_raw_handle(),
+        GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE,
+    )?;
+    let loaded = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_IS_LOADED)?;
+    let size = unsafe { size.Anonymous.Size };
+    // Provider subtype 2 is a fixed disk.
+    if size.VirtualSize != image
+        || size.SectorSize != 512
+        || unsafe { subtype.Anonymous.ProviderSubtype } != 2
+        || unsafe { loaded.Anonymous.IsLoaded } != 0
+    {
+        return Err(invalid);
+    }
+    pinned.verify()
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

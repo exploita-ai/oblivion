@@ -36,7 +36,7 @@ fn hcs_json_has_only_owned_offline_devices_and_exact_security_fields() {
     assert_eq!(config.vm_id(), "01234567-89ab-cdef-0123-456789abcdef");
     assert_eq!(config.owner(GENERATION).unwrap(), HCS_OWNER);
     let output: Value =
-        serde_json::from_str(&config.hcs(&auth(), OWNER, None, HCS_OWNER).unwrap()).unwrap();
+        serde_json::from_str(&config.hcs(&auth(), OWNER, None, HCS_OWNER, None).unwrap()).unwrap();
     assert_eq!(
         output,
         json!({
@@ -66,9 +66,51 @@ fn hcs_json_has_only_owned_offline_devices_and_exact_security_fields() {
     );
     assert!(
         config
-            .hcs(&auth(), "D:P(A;;GA;;;SY)", None, HCS_OWNER)
+            .hcs(&auth(), "D:P(A;;GA;;;SY)", None, HCS_OWNER, None)
             .is_ok()
     );
+}
+
+#[test]
+fn the_claude_code_image_is_read_only_lun_2_on_the_same_controller() {
+    let config = decode(config());
+    assert_eq!(config.clients(), r"C:\Oblivion\controller\clients.vhd");
+    let without: Value =
+        serde_json::from_str(&config.hcs(&auth(), OWNER, None, HCS_OWNER, None).unwrap()).unwrap();
+    let with: Value = serde_json::from_str(
+        &config
+            .hcs(&auth(), OWNER, None, HCS_OWNER, Some(&config.clients()))
+            .unwrap(),
+    )
+    .unwrap();
+    let scsi = "/VirtualMachine/Devices/Scsi/01234567-89ab-cdef-0123-456789abcdef/Attachments";
+    assert_eq!(with.pointer(scsi).unwrap().as_object().unwrap().len(), 3);
+    assert_eq!(
+        with.pointer(&format!("{scsi}/2")).unwrap(),
+        &json!({"Type":"VirtualDisk","Path":config.clients(),"ReadOnly":true})
+    );
+    // LUNs 0 and 1 and everything else stay exactly as without the image.
+    let mut reduced = with.clone();
+    reduced
+        .pointer_mut(scsi)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("2");
+    assert_eq!(reduced, without);
+    for path in [
+        r"C:\Oblivion\other\clients.vhd".to_owned(),
+        r"C:\Oblivion\controller\clients.vhdx".to_owned(),
+        config.disks[1].path.clone(),
+    ] {
+        assert_eq!(
+            config
+                .hcs(&auth(), OWNER, None, HCS_OWNER, Some(&path))
+                .unwrap_err()
+                .0,
+            "invalid_runtime_clients_disk"
+        );
+    }
 }
 
 #[test]
@@ -92,7 +134,10 @@ fn hcs_owner_is_bound_to_a_single_recorded_runtime_generation() {
         HCS_OWNER.replace(GENERATION, "00000000000000000000000000000000"),
     ] {
         assert_eq!(
-            config.hcs(&auth(), OWNER, None, &owner).unwrap_err().0,
+            config
+                .hcs(&auth(), OWNER, None, &owner, None)
+                .unwrap_err()
+                .0,
             "invalid_hcs_owner"
         );
     }
@@ -229,7 +274,10 @@ fn bootstrap_and_control_pipe_names_are_bound_to_the_runtime_and_private_namespa
         format!(r"\\.\pipe\oblivion.{ID}.auth.{}\child", "a".repeat(32)),
     ] {
         assert_eq!(
-            config.hcs(&pipe, OWNER, None, HCS_OWNER).unwrap_err().0,
+            config
+                .hcs(&pipe, OWNER, None, HCS_OWNER, None)
+                .unwrap_err()
+                .0,
             "invalid_runtime_auth_pipe"
         );
     }
@@ -272,7 +320,7 @@ fn network_attachment_and_untrusted_owner_descriptors_have_no_permissive_fallbac
     value["network"] = json!(true);
     assert_eq!(
         decode(value)
-            .hcs(&auth(), OWNER, None, HCS_OWNER)
+            .hcs(&auth(), OWNER, None, HCS_OWNER, None)
             .unwrap_err()
             .0,
         "runtime_network_attachment_required"
@@ -287,7 +335,10 @@ fn network_attachment_and_untrusted_owner_descriptors_have_no_permissive_fallbac
         "D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-01-2-3-1001)",
     ] {
         assert_eq!(
-            config.hcs(&auth(), owner, None, HCS_OWNER).unwrap_err().0,
+            config
+                .hcs(&auth(), owner, None, HCS_OWNER, None)
+                .unwrap_err()
+                .0,
             "invalid_runtime_owner_descriptor"
         );
     }
@@ -299,7 +350,7 @@ fn only_the_owned_network_lease_can_supply_adapter_and_boot_metadata() {
     let offline = decode(config());
     assert_eq!(
         offline
-            .hcs(&auth(), OWNER, Some(&plan.attachment), HCS_OWNER)
+            .hcs(&auth(), OWNER, Some(&plan.attachment), HCS_OWNER, None)
             .unwrap_err()
             .0,
         "runtime_network_attachment_required"
@@ -309,7 +360,7 @@ fn only_the_owned_network_lease_can_supply_adapter_and_boot_metadata() {
     let online = decode(value);
     let output: Value = serde_json::from_str(
         &online
-            .hcs(&auth(), OWNER, Some(&plan.attachment), HCS_OWNER)
+            .hcs(&auth(), OWNER, Some(&plan.attachment), HCS_OWNER, None)
             .unwrap(),
     )
     .unwrap();
@@ -329,7 +380,7 @@ fn only_the_owned_network_lease_can_supply_adapter_and_boot_metadata() {
     let foreign = Plan::new("1123456789abcdef0123456789abcdef", GENERATION, &[]).unwrap();
     assert!(
         online
-            .hcs(&auth(), OWNER, Some(&foreign.attachment), HCS_OWNER)
+            .hcs(&auth(), OWNER, Some(&foreign.attachment), HCS_OWNER, None)
             .is_err()
     );
     let mut caller = config();

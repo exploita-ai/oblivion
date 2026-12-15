@@ -111,6 +111,17 @@ class NativeRuntime(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "runtime_block_device_required"):
                 prepare.device_metadata(fake, selected)
 
+    def test_the_clients_disk_at_lun_2_never_becomes_the_data_disk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Sysfs(Path(directory))
+            clients = tree.disk("sda", lun=2)  # Read-only Claude Code copy.
+            (clients / "ro").write_text("1\n")
+            with self.assertRaisesRegex(RuntimeError, "runtime_scsi_disk_required"):
+                prepare.select_disk("hcs-hyperv", IDENTITY, tree.root, allow_readonly=True)
+            expected = tree.disk("sdb")
+            selected, _ = prepare.select_disk("hcs-hyperv", IDENTITY, tree.root)
+            self.assertEqual(selected.resolve(), expected.resolve())
+
     def test_no_or_multiple_configured_data_luns_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             tree = Sysfs(Path(directory))

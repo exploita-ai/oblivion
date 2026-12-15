@@ -390,6 +390,12 @@ one-shot setup helper. That helper authenticates the original caller; entering
 another administrator's credentials does not change the intended user. Only
 the helper is elevated. No PowerShell 7, Python, Rust or SDK is needed to run it.
 
+Before the UAC prompt, `install.cmd` and `runtime update` download Claude Code,
+which Oblivion may not include, from `registry.npmjs.org` over HTTPS with
+`%SystemRoot%\System32\curl.exe`. The helper keeps it only if it matches the
+SHA-512 pinned in the build. A failed download does not stop the installation;
+see [Providers](PROVIDERS.md#official-client-distribution).
+
 If Hyper-V must be enabled, the normal terminal asks for explicit confirmation.
 The helper uses the fixed System32 DISM command and never restarts Windows.
 When a restart is required, no Oblivion VM, service or data disk is created;

@@ -115,12 +115,16 @@ Claude Code is not part of any image or download of Oblivion. Its terms do not
 state that a third party may redistribute it, so your own computer fetches the
 pinned package from the official npm registry:
 
-- **On a Mac and on Linux**, the installer downloads it (about 130 MB) with the
-  system curl, directly and not through Tor, and checks it against the SHA-512
-  built into Oblivion. With the Debian package, the first launch after APT
-  installs or updates Oblivion does this for your account. Oblivion keeps one
-  copy under `~/Library/Application Support/Oblivion.noindex/clients/` on a Mac
-  or `~/.local/share/oblivion/clients/` on Linux and gives it to each Safe that
+- **On a Mac, on Linux and on Windows**, the installer downloads it (about
+  130 MB) with the system curl, directly and not through Tor, and checks it
+  against the SHA-512 built into Oblivion. With the Debian package, the first
+  launch after APT installs or updates Oblivion does this for your account. On
+  Windows, `install.cmd` and `runtime update` download it as your normal user
+  before the administrator prompt, each time they run. Oblivion keeps one copy
+  under `~/Library/Application Support/Oblivion.noindex/clients/` on a Mac,
+  `~/.local/share/oblivion/clients/` on Linux or
+  `%ProgramData%\Oblivion\<your account SID>\boot\clients.vhd` on Windows, where
+  only administrators can change it. Oblivion gives that copy to each Safe that
   runs agents as a read-only disk. The first time you start Claude in a Safe,
   the Safe checks the SHA-512 again and installs that copy, also when the Safe
   is offline or uses the Strict policy. Installing an update replaces the copy

@@ -519,10 +519,13 @@ mod native {
         Ok(())
     }
 
-    pub fn install_bundle(
+    /// `clients` is the Claude Code archive the setup command downloaded; see
+    /// import_clients.
+    pub(crate) fn install_bundle(
         root: &Root,
         incoming: VerifiedBundle,
         bytes: u64,
+        clients: Option<&Asset>,
         stop: Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<Install> {
@@ -566,7 +569,8 @@ mod native {
                 if matches!(&record.phase, Phase::Uninstalled { .. }) {
                     // Reinstall only restores software around the recorded disk.
                     // It must never regain Pending's initialization authority.
-                    return update_bundle(root, incoming, stop, deadline).map(Install::Installed);
+                    return update_bundle(root, incoming, clients, stop, deadline)
+                        .map(Install::Installed);
                 }
                 if !same_binding(&record.bundle, &requested)? || record.data_bytes != bytes {
                     return Err(Error("installation_resume_requires_matching_bundle"));
@@ -582,6 +586,9 @@ mod native {
                         )?;
                         if root.broker {
                             crate::scm::quiesce(&root.client, Arc::clone(&stop), deadline)?;
+                        }
+                        import_clients(root, clients, &identity);
+                        if root.broker {
                             crate::scm::install(&root.client, Path::new(installed.helper()))?;
                         }
                         return Ok(Install::Installed(installed));
@@ -693,6 +700,7 @@ mod native {
         }
         record.phase = Phase::Ready { data: data.clone() };
         registry.save(&record)?;
+        import_clients(root, clients, &identity);
         if root.broker {
             crate::scm::install(&root.client, Path::new(bundle.helper()))?;
         }
@@ -701,6 +709,19 @@ mod native {
             record,
             bundle,
         }))
+    }
+
+    /// Write boot\clients.vhd from the Claude Code archive the setup command
+    /// downloaded, while the runtime stays stopped and SCM cannot start it.
+    /// Never fatal: without the image a Safe downloads Claude Code through its
+    /// own network, as before.
+    fn import_clients(root: &Root, clients: Option<&Asset>, identity: &Identity) {
+        if let Some(archive) = clients {
+            let _ = root
+                .file("boot")
+                .and_then(|boot| Directory::open(&boot, identity, true))
+                .and_then(|boot| crate::clients::import(&boot, archive, identity));
+        }
     }
 
     /// Boot, authenticate and cleanly stop the new controller once.
@@ -1148,9 +1169,10 @@ mod native {
 
     /// Update never starts or stops a VM. The exclusive supervisor capability
     /// proves the last owned generation stopped and fences new admission.
-    pub fn update_bundle(
+    pub(crate) fn update_bundle(
         root: &Root,
         incoming: VerifiedBundle,
+        clients: Option<&Asset>,
         stop: Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<Installed> {
@@ -1263,6 +1285,7 @@ mod native {
         verify_boot(root, &ready, &identity)?;
         stopped.rebind(&next)?;
         registry.save(&ready)?;
+        import_clients(root, clients, &identity);
         if root.broker {
             // SCM demand-start stays disabled from quiesce until both durable
             // bindings are committed. Keep Stopped held through ImagePath swap.
@@ -1655,6 +1678,8 @@ mod native {
                     Err(_) => report.retained += 1,
                 }
             }
+            // The Claude Code image is software too. What stays is counted below.
+            report.boot_files_removed += crate::clients::remove(&boot, identity)?;
             boot.sync()?;
             let remaining = boot.names(256)?;
             report.retained += remaining
@@ -2575,6 +2600,7 @@ mod native {
             let installed = update_bundle(
                 root,
                 next.open().unwrap(),
+                None,
                 Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(10),
             )
@@ -2654,6 +2680,7 @@ mod native {
             let restored = update_bundle(
                 root,
                 base.open().unwrap(),
+                None,
                 Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(5),
             )
@@ -2731,6 +2758,7 @@ mod native {
                 update_bundle(
                     root,
                     foreign.open().unwrap(),
+                    None,
                     Arc::new(AtomicBool::new(false)),
                     Instant::now() + Duration::from_secs(5)
                 )
@@ -2746,6 +2774,7 @@ mod native {
             let installed = update_bundle(
                 root,
                 next.open().unwrap(),
+                None,
                 Arc::new(AtomicBool::new(false)),
                 Instant::now() + Duration::from_secs(5),
             )
@@ -2817,8 +2846,10 @@ mod native {
 #[cfg(windows)]
 pub use native::{
     Install, Installed, Root, atomic, atomic_review, collect, control_binding, control_id, discard,
-    discover, install_bundle, owned_settings, preflight, unfinished, uninstall, update_bundle,
+    discover, owned_settings, preflight, unfinished, uninstall,
 };
+#[cfg(windows)]
+pub(crate) use native::{install_bundle, update_bundle};
 
 #[cfg(test)]
 mod tests {

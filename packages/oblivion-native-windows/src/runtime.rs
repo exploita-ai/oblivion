@@ -288,6 +288,9 @@ fn run_with_data(
         return Err(Error("hcs_nested_virtualization_required"));
     }
     let mut leases = files::Lease::acquire(&config, &storage)?;
+    // Without a valid Claude Code image the VM starts as before, and a Safe
+    // downloads Claude Code through its own network.
+    let _ = leases.add_clients(&config, &storage);
     hcs::require_absent(
         &config.vm_id(),
         Instant::now() + Duration::from_secs(10),
@@ -327,6 +330,7 @@ fn run_with_data(
             &client.sddl(),
             network.as_ref().map(network::Lease::attachment),
             &owner,
+            leases.clients(),
         )?;
         lifetime.check()?;
         leases.grant_vm_access(&config.vm_id())?;

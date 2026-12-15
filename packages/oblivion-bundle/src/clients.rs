@@ -1,6 +1,7 @@
 //! First-use clients that Oblivion may not ship, such as Claude Code. This pure
 //! model reads the pinned lock and lays out the read-only image that every Safe
-//! reads: a 4096-byte header, then the unchanged npm archive. Installers own the
+//! reads: a 4096-byte header, then the unchanged npm archive. Windows appends a
+//! fixed-VHD footer so Hyper-V attaches the same bytes. Installers own the
 //! download and the files; script/oblivion/install-agents.py is the Safe side.
 use serde_json::{Value, json};
 
@@ -155,6 +156,77 @@ pub fn integrity(sha512: &[u8]) -> String {
     text
 }
 
+const MIB: u64 = 1024 * 1024;
+pub const VHD_FOOTER: u64 = 512;
+
+/// Bytes of the Windows image before its footer: the header, the archive and
+/// zeros up to a whole MiB, a disk size that every Hyper-V version accepts.
+pub fn vhd_image(size: u64) -> u64 {
+    (HEADER + size).div_ceil(MIB) * MIB
+}
+
+/// A stable disk identifier for the same archive: the first 16 bytes of its
+/// SHA-512, marked as an RFC 4122 random UUID.
+pub fn vhd_unique(sha512: &[u8]) -> [u8; 16] {
+    let mut unique = [0; 16];
+    unique.copy_from_slice(&sha512[..16]);
+    unique[6] = unique[6] & 0x0f | 0x40;
+    unique[8] = unique[8] & 0x3f | 0x80;
+    unique
+}
+
+/// The footer that makes `size` bytes before it a fixed VHD (Microsoft's
+/// Virtual Hard Disk Image Format Specification). The guest reads those bytes
+/// unchanged from sector 0; the footer itself is not part of the disk.
+pub fn vhd_footer(size: u64, unique: [u8; 16]) -> [u8; 512] {
+    let mut footer = [0; 512];
+    footer[0..8].copy_from_slice(b"conectix");
+    footer[8..12].copy_from_slice(&2u32.to_be_bytes()); // Reserved feature bit.
+    footer[12..16].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    footer[16..24].copy_from_slice(&u64::MAX.to_be_bytes()); // Fixed: no header.
+    // Time stamp 0 keeps the same archive's image identical across installs.
+    footer[28..32].copy_from_slice(b"win ");
+    footer[32..36].copy_from_slice(&0x000a_0000u32.to_be_bytes());
+    footer[36..40].copy_from_slice(b"Wi2k");
+    footer[40..48].copy_from_slice(&size.to_be_bytes());
+    footer[48..56].copy_from_slice(&size.to_be_bytes());
+    let (cylinders, heads, sectors) = vhd_geometry(size);
+    footer[56..58].copy_from_slice(&cylinders.to_be_bytes());
+    footer[58] = heads;
+    footer[59] = sectors;
+    footer[60..64].copy_from_slice(&2u32.to_be_bytes()); // Fixed hard disk.
+    footer[68..84].copy_from_slice(&unique);
+    let sum = footer
+        .iter()
+        .fold(0u32, |sum, byte| sum.wrapping_add(u32::from(*byte)));
+    footer[64..68].copy_from_slice(&(!sum).to_be_bytes());
+    footer
+}
+
+/// CHS geometry, as the specification's appendix computes it.
+fn vhd_geometry(size: u64) -> (u16, u8, u8) {
+    let total = (size / 512).min(65535 * 16 * 255);
+    let (sectors, heads, cylinder_heads) = if total >= 65535 * 16 * 63 {
+        (255, 16, total / 255)
+    } else {
+        let mut sectors = 17;
+        let mut cylinder_heads = total / sectors;
+        let mut heads = cylinder_heads.div_ceil(1024).max(4);
+        if cylinder_heads >= heads * 1024 || heads > 16 {
+            sectors = 31;
+            heads = 16;
+            cylinder_heads = total / sectors;
+        }
+        if cylinder_heads >= heads * 1024 {
+            sectors = 63;
+            heads = 16;
+            cylinder_heads = total / sectors;
+        }
+        (sectors, heads, cylinder_heads)
+    };
+    ((cylinder_heads / heads) as u16, heads as u8, sectors as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +280,48 @@ mod tests {
             pinned.archive_size(&pinned.header(LIMIT + 1).unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn a_fixed_vhd_footer_has_the_specified_layout_and_checksum() {
+        let size = vhd_image(130 * 1024 * 1024 + 7);
+        assert_eq!(size, 131 * MIB);
+        assert_eq!(vhd_image(MIB - HEADER), MIB);
+        assert_eq!(vhd_image(MIB - HEADER + 1), 2 * MIB);
+        let unique = vhd_unique(&Sha512::digest(b"archive"));
+        assert_eq!(unique[6] >> 4, 4);
+        assert_eq!(unique[8] >> 6, 2);
+        let footer = vhd_footer(size, unique);
+        assert_eq!(&footer[0..8], b"conectix");
+        assert_eq!(footer[8..12], [0, 0, 0, 2]);
+        assert_eq!(footer[12..16], [0, 1, 0, 0]);
+        assert_eq!(footer[16..24], [0xff; 8]);
+        assert_eq!(footer[24..28], [0; 4]);
+        assert_eq!(&footer[28..32], b"win ");
+        assert_eq!(&footer[36..40], b"Wi2k");
+        assert_eq!(footer[40..48], size.to_be_bytes());
+        assert_eq!(footer[48..56], size.to_be_bytes());
+        assert_eq!(footer[60..64], [0, 0, 0, 2]);
+        assert_eq!(footer[68..84], unique);
+        assert!(footer[84..].iter().all(|byte| *byte == 0));
+        let stored = u32::from_be_bytes(footer[64..68].try_into().unwrap());
+        let sum = footer
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !(64..68).contains(index))
+            .fold(0u32, |sum, (_, byte)| sum + u32::from(*byte));
+        assert_eq!(stored, !sum);
+        // 131 MiB = 268288 sectors = 986 cylinders of 16 heads and 17 sectors,
+        // rounded down as the specification does.
+        assert_eq!(vhd_geometry(size), (986, 16, 17));
+        assert_eq!(&footer[56..60], &[0x03, 0xda, 16, 17]);
+    }
+
+    #[test]
+    fn vhd_geometry_follows_the_specification_examples() {
+        assert_eq!(vhd_geometry(MIB), (30, 4, 17));
+        assert_eq!(vhd_geometry(512 * MIB), (1040, 16, 63));
+        assert_eq!(vhd_geometry(127 * 1024 * MIB), (65278, 16, 255));
+        assert_eq!(vhd_geometry(4096 * 1024 * MIB), (65535, 16, 255));
     }
 }

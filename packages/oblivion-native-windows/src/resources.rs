@@ -71,8 +71,10 @@ impl Record {
         let record: Self =
             serde_json::from_slice(bytes).map_err(|_| Error("invalid_resource_record"))?;
         record.binding.validate()?;
+        // Kernel, initrd, ISO, data disk and, when it was attached, the
+        // read-only Claude Code image.
         if record.version != 1
-            || record.files.len() != 4
+            || !(4..=5).contains(&record.files.len())
             || record.files.iter().enumerate().any(|(index, file)| {
                 file.file == [0; 16]
                     || file.bytes == 0
@@ -118,7 +120,7 @@ pub(crate) fn verify_retired_receipt(
         || binding.config_sha256 != config_sha256
         || binding.client_sid != client
         || binding.storage_sid != storage
-        || record.files.last() != Some(&data)
+        || record.files.get(3) != Some(&data)
     {
         return Err(Error("runtime_resources_require_recovery"));
     }
@@ -408,7 +410,10 @@ mod native {
                 // Cleanup may have committed its receipt before the supervisor
                 // could record Stopped. Re-admit the original ungranted files
                 // rather than issue another revoke for an already-clean VM.
-                let files = files::Lease::acquire(config, &self.storage)?;
+                let mut files = files::Lease::acquire(config, &self.storage)?;
+                if record.files.len() == 5 {
+                    files.add_clients(config, &self.storage)?;
+                }
                 if files.evidence() != record.files {
                     return Err(Error("runtime_file_evidence_changed"));
                 }
@@ -666,9 +671,28 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_may_add_the_claude_code_image_after_the_data_disk() {
+        let mut record = record();
+        record.files.push(FileEvidence {
+            volume: 1,
+            file: [5; 16],
+            bytes: 2048,
+        });
+        Record::decode(&serde_json::to_vec(&record).unwrap()).unwrap();
+        record.files.push(FileEvidence {
+            volume: 1,
+            file: [6; 16],
+            bytes: 2048,
+        });
+        assert!(Record::decode(&serde_json::to_vec(&record).unwrap()).is_err());
+        record.files.truncate(3);
+        assert!(Record::decode(&serde_json::to_vec(&record).unwrap()).is_err());
+    }
+
+    #[test]
     fn atomic_accepts_only_clean_receipts_for_the_reviewed_disk() {
         let mut record = record();
-        let disk = *record.files.last().unwrap();
+        let disk = record.files[3];
         let verify = |record: &Record, disk| {
             verify_retired_receipt(
                 &serde_json::to_vec(record).unwrap(),
@@ -683,5 +707,13 @@ mod tests {
         record.clean = true;
         verify(&record, disk).unwrap();
         assert!(verify(&record, record.files[0]).is_err());
+        // The data disk stays the fourth file when the image follows it.
+        record.files.push(FileEvidence {
+            volume: 1,
+            file: [5; 16],
+            bytes: 2048,
+        });
+        verify(&record, disk).unwrap();
+        assert!(verify(&record, record.files[4]).is_err());
     }
 }

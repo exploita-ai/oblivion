@@ -23,6 +23,8 @@ pub mod broker_pipe;
 pub mod bundle;
 #[cfg(windows)]
 pub mod client;
+#[cfg(windows)]
+mod clients;
 pub mod config;
 pub mod disk;
 pub mod failure;

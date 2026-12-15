@@ -225,7 +225,8 @@ impl Config {
         // Oblivion may not ship. It holds public packages only, so every Safe
         // may read it and none may write it. Each Safe checks the SHA-512.
         let clients = if matches!(role, Role::Session) && native {
-            client_copy(std::path::Path::new("/sys")).filter(|device| {
+            let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+            client_copy(std::path::Path::new("/sys"), &cmdline).filter(|device| {
                 fs::set_permissions(device, fs::Permissions::from_mode(0o444)).is_ok()
             })
         } else {
@@ -665,8 +666,20 @@ impl Config {
 }
 
 /// Find the desktop's read-only client disk. Anything else is not attached,
-/// and a Safe then downloads its client through its own network.
-fn client_copy(sysfs: &std::path::Path) -> Option<PathBuf> {
+/// and a Safe then downloads its client through its own network. Apple
+/// Virtualization and QEMU name the disk with a virtio serial. Hyper-V SCSI has
+/// none, so the Windows runtime attaches it at LUN 2 of the controller that the
+/// runtime id pins, the controller runtime-prepare.py takes LUN 1 from.
+fn client_copy(sysfs: &std::path::Path, cmdline: &str) -> Option<PathBuf> {
+    let parameter = |name: &str| {
+        let mut values = cmdline
+            .split_whitespace()
+            .filter_map(|value| value.strip_prefix(name));
+        values.next().filter(|_| values.next().is_none())
+    };
+    if parameter("oblivion.runtime-backend=") == Some("hcs-hyperv") {
+        return hyperv_client_copy(sysfs, parameter("oblivion.runtime-id=")?);
+    }
     let mut found = None;
     for entry in fs::read_dir(sysfs.join("class/block")).ok()?.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
@@ -692,9 +705,90 @@ fn client_copy(sysfs: &std::path::Path) -> Option<PathBuf> {
     found
 }
 
+/// The whole read-only disk at H:0:0:2 under the hv_storvsc controller whose
+/// VMBus instance is the runtime id, exactly one, or none at all.
+fn hyperv_client_copy(sysfs: &std::path::Path, runtime_id: &str) -> Option<PathBuf> {
+    const SCSI_CLASS: &str = "{ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}";
+    if runtime_id.len() != 32
+        || !runtime_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let id = runtime_id;
+    let guid = format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    );
+    let text = |path: PathBuf| {
+        fs::read_to_string(path)
+            .ok()
+            .map(|value| value.trim().to_owned())
+    };
+    let controller = fs::canonicalize(sysfs.join("bus/vmbus/devices").join(&guid)).ok()?;
+    if text(controller.join("device_id"))? != format!("{{{guid}}}")
+        || text(controller.join("class_id"))? != SCSI_CLASS
+        || fs::canonicalize(controller.join("driver")).ok()?
+            != fs::canonicalize(sysfs.join("bus/vmbus/drivers/hv_storvsc")).ok()?
+    {
+        return None;
+    }
+    let mut found = None;
+    for entry in fs::read_dir(sysfs.join("class/block")).ok()?.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.strip_prefix("sd").is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_lowercase())
+        }) {
+            continue;
+        }
+        let (Ok(disk), Ok(scsi)) = (
+            fs::canonicalize(entry.path()),
+            fs::canonicalize(entry.path().join("device")),
+        ) else {
+            continue;
+        };
+        let Some(host) = scsi
+            .file_name()
+            .and_then(|value| value.to_str()?.strip_suffix(":0:0:2"))
+        else {
+            continue;
+        };
+        let target = scsi.parent()?;
+        if host.is_empty()
+            || !host.bytes().all(|byte| byte.is_ascii_digit())
+            || target.file_name()?.to_str()? != format!("target{host}:0:0")
+            || target.parent()?.file_name()?.to_str()? != format!("host{host}")
+            || target.parent()?.parent()? != controller
+        {
+            continue;
+        }
+        if found.is_some()
+            || disk != scsi.join("block").join(&name)
+            || disk.join("partition").exists()
+            || text(scsi.join("type")).as_deref() != Some("0")
+            || text(disk.join("ro")).as_deref() != Some("1")
+        {
+            return None;
+        }
+        found = Some(PathBuf::from("/dev").join(name));
+    }
+    found
+}
+
 #[cfg(test)]
 mod client_copy_tests {
     use super::*;
+
+    const VIRTIO: &str = "boot=live oblivion.runtime=1 oblivion.runtime-backend=qemu-kvm oblivion.runtime-id=00112233445566778899aabbccddeeff";
+    const HYPERV: &str = "boot=live oblivion.runtime=1 oblivion.runtime-backend=hcs-hyperv oblivion.runtime-id=00112233445566778899aabbccddeeff";
+    const CONTROLLER: &str = "00112233-4455-6677-8899-aabbccddeeff";
 
     fn disk(sysfs: &std::path::Path, name: &str, serial: &str, read_only: &str, driver: &str) {
         let device = sysfs.join("devices/pci0000:00").join(format!("virtio-{name}"));
@@ -715,17 +809,62 @@ mod client_copy_tests {
         path
     }
 
+    /// A Hyper-V storvsc controller as Linux shows it: the same layout as the
+    /// Sysfs fixture in tests/native-runtime.py.
+    fn controller(sysfs: &std::path::Path, instance: &str, driver: &str) -> PathBuf {
+        let device = sysfs.join("devices/platform/VMBUS:00").join(instance);
+        fs::create_dir_all(&device).unwrap();
+        fs::create_dir_all(sysfs.join("bus/vmbus/drivers").join(driver)).unwrap();
+        fs::create_dir_all(sysfs.join("bus/vmbus/devices")).unwrap();
+        std::os::unix::fs::symlink(&device, sysfs.join("bus/vmbus/devices").join(instance))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            sysfs.join("bus/vmbus/drivers").join(driver),
+            device.join("driver"),
+        )
+        .unwrap();
+        fs::write(
+            device.join("class_id"),
+            "{ba6163d9-04a1-4d29-b605-72e2ffb1dc7f}\n",
+        )
+        .unwrap();
+        fs::write(device.join("device_id"), format!("{{{instance}}}\n")).unwrap();
+        device
+    }
+
+    fn scsi_disk(
+        sysfs: &std::path::Path,
+        controller: &std::path::Path,
+        name: &str,
+        host: u32,
+        lun: u32,
+        read_only: &str,
+        kind: &str,
+    ) {
+        let scsi = controller.join(format!("host{host}/target{host}:0:0/{host}:0:0:{lun}"));
+        let block = scsi.join("block").join(name);
+        fs::create_dir_all(&block).unwrap();
+        fs::write(scsi.join("type"), format!("{kind}\n")).unwrap();
+        std::os::unix::fs::symlink(&scsi, block.join("device")).unwrap();
+        fs::write(block.join("ro"), format!("{read_only}\n")).unwrap();
+        fs::create_dir_all(sysfs.join("class/block")).unwrap();
+        std::os::unix::fs::symlink(&block, sysfs.join("class/block").join(name)).unwrap();
+    }
+
     #[test]
     fn only_one_whole_read_only_virtio_disk_is_the_client_copy() {
         let root = sysfs("valid");
-        assert_eq!(client_copy(&root), None);
+        assert_eq!(client_copy(&root, VIRTIO), None);
         disk(&root, "vda", "oblivion-root", "1", "virtio_blk");
         disk(&root, "vdb", "", "0", "virtio_blk");
-        assert_eq!(client_copy(&root), None);
+        assert_eq!(client_copy(&root, VIRTIO), None);
         disk(&root, "vdc", CLIENT_SERIAL, "1", "virtio_blk");
-        assert_eq!(client_copy(&root), Some(PathBuf::from("/dev/vdc")));
+        assert_eq!(client_copy(&root, VIRTIO), Some(PathBuf::from("/dev/vdc")));
+        assert_eq!(client_copy(&root, ""), Some(PathBuf::from("/dev/vdc")));
+        // A Hyper-V runtime never takes a disk by its serial.
+        assert_eq!(client_copy(&root, HYPERV), None);
         disk(&root, "vdd", CLIENT_SERIAL, "1", "virtio_blk");
-        assert_eq!(client_copy(&root), None);
+        assert_eq!(client_copy(&root, VIRTIO), None);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -734,7 +873,79 @@ mod client_copy_tests {
         for (name, read_only, driver) in [("vdc", "0", "virtio_blk"), ("sda", "1", "virtio_blk"), ("vdc", "1", "nvme")] {
             let root = sysfs(&format!("{name}-{read_only}-{driver}"));
             disk(&root, name, CLIENT_SERIAL, read_only, driver);
-            assert_eq!(client_copy(&root), None, "{name} {read_only} {driver}");
+            assert_eq!(
+                client_copy(&root, VIRTIO),
+                None,
+                "{name} {read_only} {driver}"
+            );
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn hyperv_takes_only_the_read_only_lun_2_of_the_pinned_controller() {
+        let root = sysfs("hyperv");
+        let pinned = controller(&root, CONTROLLER, "hv_storvsc");
+        scsi_disk(&root, &pinned, "sdb", 0, 1, "0", "0"); // The runtime's data disk.
+        assert_eq!(client_copy(&root, HYPERV), None);
+        // Any sd name: the address decides, as for the data disk.
+        scsi_disk(&root, &pinned, "sdaa", 0, 2, "1", "0");
+        assert_eq!(client_copy(&root, HYPERV), Some(PathBuf::from("/dev/sdaa")));
+        // The same disk on another backend is not a virtio client disk.
+        assert_eq!(client_copy(&root, VIRTIO), None);
+        let other = HYPERV.replace(
+            "00112233445566778899aabbccddeeff",
+            "10112233445566778899aabbccddeeff",
+        );
+        assert_eq!(client_copy(&root, &other), None);
+        assert_eq!(
+            client_copy(
+                &root,
+                &format!("{HYPERV} oblivion.runtime-id=00112233445566778899aabbccddeeff")
+            ),
+            None
+        );
+        // Other LUNs and other controllers are ignored.
+        scsi_disk(&root, &pinned, "sdd", 0, 3, "1", "0");
+        let foreign = controller(&root, "ffffffff-4455-6677-8899-aabbccddeeff", "hv_storvsc");
+        scsi_disk(&root, &foreign, "sde", 1, 2, "1", "0");
+        assert_eq!(client_copy(&root, HYPERV), Some(PathBuf::from("/dev/sdaa")));
+        // Two disks at LUN 2 of the pinned controller: neither is attached.
+        scsi_disk(&root, &pinned, "sdf", 2, 2, "1", "0");
+        assert_eq!(client_copy(&root, HYPERV), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn hyperv_rejects_a_writable_non_disk_or_unpinned_lun_2() {
+        for case in ["writable", "cdrom", "driver", "class"] {
+            let root = sysfs(&format!("hyperv-{case}"));
+            let pinned = controller(
+                &root,
+                CONTROLLER,
+                if case == "driver" {
+                    "hv_netvsc"
+                } else {
+                    "hv_storvsc"
+                },
+            );
+            if case == "class" {
+                fs::write(
+                    pinned.join("class_id"),
+                    "{00000000-0000-0000-0000-000000000001}\n",
+                )
+                .unwrap();
+            }
+            scsi_disk(
+                &root,
+                &pinned,
+                "sdc",
+                0,
+                2,
+                if case == "writable" { "0" } else { "1" },
+                if case == "cdrom" { "5" } else { "0" },
+            );
+            assert_eq!(client_copy(&root, HYPERV), None, "{case}");
             fs::remove_dir_all(&root).unwrap();
         }
     }

@@ -297,7 +297,7 @@ mod native {
     };
     use crate::bundle::VerifiedBundle;
     use crate::client::Channel;
-    use crate::files::Directory;
+    use crate::files::{Asset, Directory};
     use crate::installation::{self, Root};
     use crate::private::{self, Endpoint, Purpose};
     use crate::security::{self, Identity};
@@ -413,9 +413,6 @@ mod native {
     ) -> Result<Outcome> {
         operation.validate()?;
         let owner = Identity::current()?;
-        if security::elevated()? {
-            return execute_here(bundle, &owner, operation, stop, deadline, review);
-        }
         check(&stop, deadline)?;
         let current = Root::current()?;
         let parent = current
@@ -427,7 +424,20 @@ mod native {
         let mut entropy = [0; 16];
         getrandom::getrandom(&mut entropy).map_err(|_| Error("runtime_entropy_unavailable"))?;
         let nonce: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
-        let stage = bundle.stage(&format!(r"{parent}\Oblivion-Setup-{nonce}"), &owner)?;
+        let staging = format!(r"{parent}\Oblivion-Setup-{nonce}");
+        // Claude Code comes from npm over the normal connection, before UAC.
+        // The helper finds it beside the staged bundle; dropping this removes it.
+        let started = Instant::now();
+        let clients = matches!(operation, Operation::Install { .. } | Operation::Update {})
+            .then(|| crate::clients::download(&staging, &owner, &stop))
+            .flatten();
+        let deadline = deadline + started.elapsed();
+        if security::elevated()? {
+            let archive = clients.as_ref().and_then(|download| download.archive());
+            return execute_here(bundle, &owner, operation, archive, stop, deadline, review);
+        }
+        check(&stop, deadline)?;
+        let stage = bundle.stage(&staging, &owner)?;
         let name = format!(r"\\.\pipe\oblivion.{nonce}.setup");
         let source = stage.source().to_owned();
         let bundle_id = stage.id().to_owned();
@@ -563,6 +573,7 @@ mod native {
         bundle: VerifiedBundle,
         owner: &Identity,
         operation: Operation,
+        clients: Option<&Asset>,
         stop: Arc<AtomicBool>,
         deadline: Instant,
         review: &mut Reviewer<'_>,
@@ -573,6 +584,7 @@ mod native {
             bundle,
             owner,
             operation,
+            clients,
             Arc::clone(&stop),
             deadline,
             review,
@@ -591,6 +603,7 @@ mod native {
         bundle: VerifiedBundle,
         owner: &Identity,
         operation: Operation,
+        clients: Option<&Asset>,
         stop: Arc<AtomicBool>,
         deadline: Instant,
         review: &mut Reviewer<'_>,
@@ -606,7 +619,7 @@ mod native {
         let root = Root::for_user(owner)?;
         match operation {
             Operation::Install { bytes } => {
-                match installation::install_bundle(&root, bundle, bytes, stop, deadline)? {
+                match installation::install_bundle(&root, bundle, bytes, clients, stop, deadline)? {
                     installation::Install::Installed(installed) => Ok(Event::Installed {
                         runtime_id: installed.runtime_id().into(),
                     }),
@@ -619,7 +632,8 @@ mod native {
                 }
             }
             Operation::Update {} => {
-                let installed = installation::update_bundle(&root, bundle, stop, deadline)?;
+                let installed =
+                    installation::update_bundle(&root, bundle, clients, stop, deadline)?;
                 Ok(Event::Updated {
                     runtime_id: installed.runtime_id().into(),
                 })
@@ -779,6 +793,8 @@ mod native {
             return Err(Error("windows_administrator_required"));
         }
         let (_stage_pin, owner) = Directory::setup_owner(staging)?;
+        // The setup command's Claude Code download, if it succeeded.
+        let clients = crate::clients::downloaded(staging, &owner);
         let source = option_env!("OBLIVION_DESKTOP_SOURCE_SHA256")
             .filter(|value| oblivion_bundle::hash(value))
             .ok_or(Error("desktop_source_identity_missing"))?;
@@ -838,6 +854,7 @@ mod native {
                     bundle,
                     &worker_owner,
                     request.operation,
+                    clients.as_ref(),
                     Arc::clone(&worker_stop),
                     deadline,
                     &mut review,

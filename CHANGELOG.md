@@ -20,8 +20,8 @@ command with the 0.1 beta, and there is no migration from it.
 - Reviewed file copies in and out of a Safe. No folder of the host is mounted.
 - Encrypted backups, Share packages, family passwords and child Safes created by
   an agent.
-- Claude Code is not included in the download. On a Mac and on Linux the
-  installer downloads it from the official npm registry and checks it against
+- Claude Code is not included in the download. On a Mac, on Linux and on
+  Windows the installer downloads it from the official npm registry and checks it against
   the pinned version. Each Safe installs that copy the first time you start
   Claude there, also when the Safe is offline, so nothing is downloaded through
   Tor.

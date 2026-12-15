@@ -318,6 +318,30 @@ code 2 without reporting that the completed software operation was rolled back.
 Windows receives an environment-change notification, but the calling terminal's
 inherited PATH cannot be changed: open a new terminal after installation/update.
 
+## Claude Code image
+
+Claude Code is not part of the download. `install.cmd` and `runtime update
+BUNDLE` fetch the pinned npm package before the UAC prompt, as the normal user
+and over the normal connection, with `%SystemRoot%\System32\curl.exe`, never a
+`curl` found on PATH. The archive goes into a private folder beside the setup
+staging folder, named after it, so the setup protocol is unchanged. With the
+runtime stopped, the elevated helper checks the SHA-512 built into it while it
+writes `boot\clients.vhd`. That file holds the same bytes a Mac gives its
+controller, padded to a whole MiB and followed by a fixed VHD footer. Like the
+other boot copies, only Administrators and SYSTEM can change it. The CLI then
+deletes its download.
+
+At each start the runtime checks the image's header, size and footer and opens
+it with the Windows VHD API before attaching it read-only at LUN 2 of the
+controller's SCSI controller, after the ISO (LUN 0) and the data disk (LUN 1).
+The recovery receipt then lists it after the data disk. The controller takes
+only a read-only disk at LUN 2 of that controller and gives it to Safes, which
+check the SHA-512 again. A failed download or a rejected image never stops
+setup or the VM: the runtime starts without the disk, and each Safe downloads
+Claude Code through its own network. Each installation and update downloads
+the package again. Uninstall, Atomic removal and the removal of an unfinished
+installation delete the image; `runtime gc` keeps it.
+
 ## Permanent removal with Atomic
 
 Close all Safes and run `oblivion runtime stop`. Exit the manager and other
