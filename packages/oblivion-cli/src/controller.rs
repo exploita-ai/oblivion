@@ -240,6 +240,12 @@ pub fn execute<C: Controller>(
             if !state.app_open {
                 return Err("Oblivion is locked. Run oblivion unlock.".into());
             }
+            // Standard output stays empty for scripts; the person reads why.
+            if state.safe_ids().is_empty() {
+                eprintln!(
+                    "No Safes yet. Create one with oblivion run --name NAME AGENT, for example oblivion run --name research --tor claude."
+                );
+            }
             for id in state.safe_ids() {
                 let name = state
                     .session_titles
