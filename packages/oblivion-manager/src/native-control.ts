@@ -52,6 +52,13 @@ export const nativeStatus = z.object({
     tor_progress: z.number().nullable().optional(),
   }).optional(),
   egress: z.object({ selected: z.object({ mode: z.enum(["tor", "socks5"]), endpoint: z.string().optional() }) }).nullable().optional(),
+  network_policy: z.object({
+    policy: z.object({ version: z.literal(1), rules: z.array(z.object({
+      destination: z.string(), port: z.number().int().min(1).max(65535), action: z.enum(["allow", "ask", "deny"]),
+      session: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+    })).max(128) }),
+    enabled: z.boolean(), temporary: z.boolean(),
+  }).nullable().optional(),
   safe_access: z.object({ current: z.enum(["open", "strict", "offline"]), saved: z.enum(["open", "strict", "offline"]).nullable(), temporary: z.boolean() }),
 })
 
@@ -145,6 +152,9 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
   const copyRecords = new Map<string, { safe: string; opening: string; direction: "import" | "export"; name: string; destination?: string }>()
   const passwordChanges: { transaction: string; family_id: string; members: { safe_id: string; title: string }[]; outcome: "complete" }[] = []
   const pendingCopies = new Set<RunningFileCopy>()
+  let access: NativeStatus["safe_access"]["current"] = "open"
+  const rules: NonNullable<NativeStatus["network_policy"]>["policy"]["rules"] = []
+  const profiles = [{ name: "Office", transport: { mode: "socks5" as const, endpoint: "192.0.2.10:1080", authenticated: true }, temporary: false }]
   const files: NativeFileClient = {
     start(request, event) {
       const mapping = request.sources.map((_, input_index) => ({ input_index, alias: `preview-${input_index + 1}`, covered_by: null }))
@@ -236,7 +246,9 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       }
       if (args[0] === "share" && args[1] === "imports") return []
       if (args[0] === "backup" && args[1] === "status") return { transactions: [] }
-      if (args[0] === "network") return { ...current, network_status: { label: "NOT STARTED", direct_blocked: false, host_link: "STATUS UNKNOWN", age_ms: 0 }, safe_access: { current: "open", saved: null, temporary: false } }
+      if (args[0] === "network") return { ...current, network_status: { label: "NOT STARTED", direct_blocked: false, host_link: "STATUS UNKNOWN", age_ms: 0 },
+        safe_access: { current: access, saved: access, temporary: false }, network_policy: { policy: { version: 1, rules }, enabled: true, temporary: false } }
+      if (args[0] === "proxy" && args[1] === "list") return { entries: profiles }
       if (args[0] === "files" && args[1] === "status") {
         const safe = args[args.indexOf("--safe") + 1]
         const operation = args[args.indexOf("--operation") + 1]
@@ -253,6 +265,26 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       throw new Error("Preview data is unavailable for this operation.")
     },
     async run(args) {
+      if (args[0] === "network" && args[1] === "set" && args[4] === "--policy") access = args[5] === "open-internet" ? "open" : args[5] === "strict" ? "strict" : "offline"
+      if (args[0] === "network" && args[1] === "rule") {
+        // The fixture keeps the controller's canonical form: lowercase, port 443 by default.
+        const target = /^\[?([^\]]*?)\]?(?::([0-9]+))?$/.exec(args[5]!.toLowerCase())
+        if (!target) return 1
+        const rule = { destination: target[1]!, port: Number(target[2] ?? 443), action: args[2] === "block" ? "deny" as const : "allow" as const }
+        const index = rules.findIndex((entry) => entry.destination === rule.destination && entry.port === rule.port)
+        if (args[2] === "remove") { if (index < 0) return 1; rules.splice(index, 1); return 0 }
+        if (index >= 0) rules.splice(index, 1)
+        rules.push(rule)
+        return 0
+      }
+      if (args[0] === "proxy" && (args[1] === "add" || args[1] === "remove")) {
+        const index = profiles.findIndex((profile) => profile.name === args[2])
+        if (args[1] === "remove") { if (index < 0) return 1; profiles.splice(index, 1); return 0 }
+        const endpoint = args[4]?.replace(/^socks5h?:\/\/(?:[^@]*@)?/, "") ?? "192.0.2.20:1080"
+        if (index >= 0) profiles.splice(index, 1)
+        profiles.push({ name: args[2]!, transport: { mode: "socks5", endpoint, authenticated: !!args[4]?.includes("@") }, temporary: current.app_mode !== "persistent" })
+        return 0
+      }
       if (args[0] === "files" && ["recover", "discard"].includes(args[1])) {
         const operation = args[args.indexOf("--operation") + 1]
         const safe = args[args.indexOf("--safe") + 1]

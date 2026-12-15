@@ -1,5 +1,7 @@
+import { isIP } from "node:net"
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useKeyboard } from "@opentui/solid"
+import { z } from "zod"
 import { ActionBar } from "./action-bar"
 import { Menu } from "./menu"
 import { PageHeader } from "./page-header"
@@ -25,10 +27,18 @@ export function scopedNetworkObservation(observation: NetworkObservation | undef
   return observation.state
 }
 const policies = [
-  { id: "open-internet", value: "open", name: "Open Internet", description: "Allow TCP to public destinations through this Safe's Tor or SOCKS5 route. Private and local addresses stay blocked." },
-  { id: "strict", value: "strict", name: "Strict", description: "Only destinations with an allow rule. This version cannot add one yet, so every destination is blocked, provider requests included." },
+  { id: "open-internet", value: "open", name: "Open Internet", description: "Allow TCP to public destinations through this Safe's Tor or SOCKS5 route. Private and local addresses stay blocked, and so do destinations with a block rule." },
+  { id: "strict", value: "strict", name: "Strict", description: "Only destinations with an allow rule. Oblivion does not add your provider for you: with no allow rule every destination is blocked, provider requests included. Press E to edit the rules." },
   { id: "offline", value: "offline", name: "Offline", description: "Block this Safe's network access, including provider requests. Local file operations remain available." },
 ] as const
+
+const proxyProfiles = z.object({ entries: z.array(z.object({
+  name: z.string(), transport: z.object({ mode: z.literal("socks5"), endpoint: z.string(), authenticated: z.boolean() }), temporary: z.boolean(),
+})).max(64) })
+type ProxyProfile = z.infer<typeof proxyProfiles>["entries"][number]
+type Rule = NonNullable<NativeStatus["network_policy"]>["policy"]["rules"][number]
+type View = "policy" | "transport" | "proxy" | "rules" | "rule" | "forget" | "profiles" | "profile" | "unsave"
+const forms: View[] = ["proxy", "rule", "forget", "profile", "unsave"]
 
 function validateProxyEndpoint(value: string) {
   const message = "Enter a hostname or IPv4 address and port, for example proxy.example.com:1080."
@@ -46,24 +56,67 @@ function validateProxyEndpoint(value: string) {
     || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return message
 }
 
+// The launcher checks public addresses and ports again before anything is sent.
+function validateRuleDestination(value: string) {
+  if (isIP(value)) return
+  const message = "Enter a public hostname, *.domain or IP address, for example api.example.com or *.example.com."
+  const host = value.replace(/^\*\./, "").replace(/\.$/, "")
+  const labels = host.split(".")
+  const suffix = labels.at(-1)!
+  if (/^[0-9.]+$/.test(host) || host.length > 253 || labels.length < 2 || !/[a-z]/i.test(suffix)
+    || !labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return message
+  if (/^(localhost|local|internal|home|lan|arpa|invalid|test|example)$/i.test(suffix)) return "Local and reserved names are always blocked. A rule needs a public destination."
+}
+
+function validatePort(value: string) {
+  if (!/^[0-9]{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65535) return "Enter a port from 1 to 65535."
+}
+
+function validateProfileName(value: string) {
+  if (!value || value.trim() !== value || Buffer.byteLength(value) > 64 || /[\x00-\x1f\x7f-\x9f/\\]/.test(value)) return "Enter a name of up to 64 characters, without / or \\ and without spaces at either end."
+}
+
+function ruleTarget(rule: { destination: string; port: number }) {
+  return isIP(rule.destination) === 6 ? `[${rule.destination}]:${rule.port}` : `${rule.destination}:${rule.port}`
+}
+
+function ruleLabel(rule: Rule) {
+  return rule.action === "allow" ? "Allow" : rule.action === "deny" ? "Block" : "Ask"
+}
+
+function ruleDescription(rule: Rule) {
+  const subdomains = rule.destination.startsWith("*.") ? ` The rule covers every subdomain of ${rule.destination.slice(2)}, not ${rule.destination.slice(2)} itself.` : ""
+  if (rule.action === "allow") return `In Strict, agents and tools in this Safe can reach ${ruleTarget(rule)}. Open Internet reaches it anyway.${subdomains}`
+  if (rule.action === "deny") return `${ruleTarget(rule)} stays blocked for this Safe in every policy, Open Internet included.${subdomains}`
+  return `${ruleTarget(rule)} stays blocked until you allow it.${subdomains}`
+}
+
 export function NativeNetwork(props: { safe: string; name: string; open: boolean; host?: NativeStatus; runtime: NativeRuntime; run: (args: string[]) => Promise<boolean>; observed: (value: NetworkObservation) => void; back: () => void }) {
   const [observation, setObservation] = createSignal<NetworkObservation>()
   const [selected, setSelected] = createSignal(0)
   const [error, setError] = createSignal("")
   const [working, setWorking] = createSignal(false)
-  const [view, setView] = createSignal<"policy" | "transport" | "proxy">("policy")
+  const [view, setView] = createSignal<View>("policy")
   const [routeSelected, setRouteSelected] = createSignal(0)
+  const [ruleSelected, setRuleSelected] = createSignal(0)
+  const [ruleAction, setRuleAction] = createSignal<"allow" | "block">("allow")
+  const [forgetting, setForgetting] = createSignal<Rule>()
+  const [profiles, setProfiles] = createSignal<ProxyProfile[]>()
+  const [profileSelected, setProfileSelected] = createSignal(0)
+  const [profileError, setProfileError] = createSignal("")
+  const [unsaving, setUnsaving] = createSignal<ProxyProfile>()
   const [now, setNow] = createSignal(performance.now())
   let pending = false
   let stopped = false
 
-  async function change(args: string[]) {
+  async function command(args: string[], next: View) {
     if (working()) return
     setWorking(true)
     try {
-      if (await props.run(["network", "set", "--safe", props.safe, ...args])) { setView("policy"); await refresh() }
+      if (await props.run(args)) { setView(next); await refresh() }
     } finally { setWorking(false) }
   }
+  const change = (args: string[]) => command(["network", "set", "--safe", props.safe, ...args], "policy")
 
   function unavailable(policy: typeof policies[number]) {
     if (policy.value === "offline") return
@@ -83,9 +136,18 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
   function route(index: number) {
     if (index === 0) { void change(["--tor"]); return }
     if (index === 1) { setView("proxy"); return }
-    if (index === 2) void change(["--proxy-prompt"])
+    if (index === 2) { void change(["--proxy-prompt"]); return }
+    if (index === 3) { setView("profiles"); void loadProfiles() }
   }
+  function addRule(action: "allow" | "block") { setRuleAction(action); setView("rule") }
+  function forget(rule: Rule | undefined) { if (!rule) return; setForgetting(rule); setView("forget") }
+  function unsave(profile: ProxyProfile | undefined) { if (!profile) return; setUnsaving(profile); setView("unsave") }
+  function chooseProfile(profile: ProxyProfile | undefined) { if (profile) void change(["--proxy-profile", profile.name]) }
   const snapshot = () => observation()?.state
+  const rules = () => snapshot()?.network_policy?.policy.rules ?? []
+  const ruleIndex = () => Math.min(ruleSelected(), Math.max(0, rules().length - 1))
+  const allowed = () => rules().filter((rule) => rule.action === "allow").length
+  const policyName = () => policies.find((policy) => policy.value === snapshot()?.safe_access.current)?.name ?? "Unknown"
   const transportLabel = () => now() - (observation()?.received ?? 0) + (snapshot()?.network_status?.age_ms ?? 10_001) > 10_000 ? "STATUS UNKNOWN" : snapshot()?.network_status?.label ?? "STATUS UNKNOWN"
 
   async function refresh() {
@@ -105,6 +167,29 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     } finally { pending = false }
   }
 
+  async function loadProfiles() {
+    try {
+      const value = proxyProfiles.parse(await props.runtime.query(["proxy", "list", "--json"]))
+      if (stopped) return
+      setProfiles(value.entries)
+      setProfileSelected((index) => Math.min(index, Math.max(0, value.entries.length - 1)))
+      setProfileError("")
+    } catch {
+      if (!stopped) { setProfiles(undefined); setProfileError("Saved proxies are unavailable. Press R to retry.") }
+    }
+  }
+
+  async function saveProfile(values: Record<string, string>) {
+    await command(["proxy", "add", values.name, ...values.endpoint
+      ? ["-x", `socks5h://${values.username ? encodeURIComponent(values.username) + "@" : ""}${values.endpoint}`] : []], "profiles")
+    await loadProfiles()
+  }
+
+  async function removeProfile(name: string) {
+    await command(["proxy", "remove", name], "profiles")
+    await loadProfiles()
+  }
+
   onMount(() => {
     void refresh()
     const timer = setInterval(() => { void refresh() }, 5000)
@@ -115,10 +200,21 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
   useKeyboard((key) => {
     if (key.defaultPrevented || working()) return
     if (!props.open) { if (key.name === "escape") { key.preventDefault(); props.back() }; return }
-    if (view() === "proxy") return
-    if (key.name === "escape") { key.preventDefault(); if (view() === "transport") setView("policy"); else props.back(); return }
-    if (key.name === "t") { key.preventDefault(); setView("transport"); return }
-    if (key.name === "r") { key.preventDefault(); void refresh() }
+    if (forms.includes(view())) return
+    if (key.name === "escape") {
+      key.preventDefault()
+      if (view() === "profiles") setView("transport")
+      else if (view() !== "policy") setView("policy")
+      else props.back()
+      return
+    }
+    if (key.name === "t") { key.preventDefault(); setView("transport"); void loadProfiles(); return }
+    if (key.name === "r") { key.preventDefault(); void refresh(); if (view() === "profiles") void loadProfiles(); return }
+    if (view() === "policy" && key.name === "e") { key.preventDefault(); setView("rules"); return }
+    if (view() === "rules" && (key.name === "a" || key.name === "b")) { key.preventDefault(); addRule(key.name === "a" ? "allow" : "block"); return }
+    if (view() === "rules" && key.name === "d") { key.preventDefault(); forget(rules()[ruleIndex()]); return }
+    if (view() === "profiles" && key.name === "a") { key.preventDefault(); setView("profile"); return }
+    if (view() === "profiles" && key.name === "d") { key.preventDefault(); unsave(profiles()?.[profileSelected()]) }
   })
 
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
@@ -134,10 +230,40 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
         { name: "Tor", badge: snapshot()?.egress?.selected.mode === "tor" ? "Selected" : undefined, description: "Use this Safe's independent Tor gateway. Status becomes ready only after verification.", action: "Use Tor", run: () => route(0) },
         { name: "SOCKS5 proxy", badge: snapshot()?.egress?.selected.mode === "socks5" ? "Selected" : undefined, description: "Configure a proxy for this Safe, with optional authentication and remote DNS.", action: "Configure proxy", run: () => route(1) },
         { name: "Paste SOCKS5 details", description: "Paste a SOCKS5 URL or host:port:user:password at a private terminal prompt.", action: "Open private prompt", run: () => route(2) },
+        { name: "Saved proxies", badge: profiles() ? String(profiles()!.length) : undefined, description: "Use a proxy saved in Oblivion for this Safe, or add and remove saved proxies.", action: "Open saved proxies", run: () => route(3) },
       ]} selected={routeSelected()} change={setRouteSelected} focused disabled={working()} choose={route} back={() => setView("policy")} /></Show>
+    <Show when={view() === "profiles"}><Menu title="Saved proxies" description="Ready for any Safe. Using one changes this Safe's route and interrupts its open connections."
+      toolbar={[{ title: "Add proxy", key: "A", run: () => setView("profile") }, { title: "Remove", key: "D", disabled: !profiles()?.length, run: () => unsave(profiles()?.[profileSelected()]) },
+        { title: "Refresh", key: "R", run: () => { void loadProfiles() } }]}
+      items={(profiles() ?? []).map((profile) => ({ name: profile.name, badge: profile.temporary ? "RAM only" : "Saved encrypted",
+        description: `${profile.transport.endpoint} · ${profile.transport.authenticated ? "With user and password" : "No authentication"}`, action: "Use for this Safe", run: () => chooseProfile(profile) }))}
+      empty={profileError() || (profiles() ? "No saved proxies. Press A to add one." : "Reading saved proxies…")}
+      selected={profileSelected()} change={setProfileSelected} focused disabled={working()} choose={(index) => chooseProfile(profiles()?.[index])} back={() => setView("transport")} /></Show>
+    <Show when={view() === "profile"}><FormView form={{ title: "Save a SOCKS5 proxy", description: "Oblivion keeps saved proxies encrypted. With a username, the password is asked privately in the terminal. Leave the address empty to paste the SOCKS5 details at a private prompt instead.", fields: [
+      { id: "name", label: "Name", validate: validateProfileName },
+      { id: "endpoint", label: "Hostname or IPv4 address and port (optional)", validate: (value, values) => value ? validateProxyEndpoint(value) : values.username ? "Enter the address too, or leave both empty to use the private prompt." : undefined },
+      { id: "username", label: "Username (optional)" },
+    ], submit: "Save proxy", run: async () => {} }} cancel={() => setView("profiles")} submit={(values) => { void saveProfile(values) }} /></Show>
+    <Show when={view() === "unsave" && unsaving()}>{(profile) => <FormView form={{ title: "Remove saved proxy?", description: `${profile().name} · ${profile().transport.endpoint}\nSafes that use it keep their current connection. Its saved details are deleted.`, fields: [], submit: "Remove proxy", run: async () => {} }}
+      cancel={() => setView("profiles")} submit={() => { void removeProfile(profile().name) }} />}</Show>
+    <Show when={view() === "rules"}><Menu title="Network rules" description={`${props.name} · ${policyName()} policy · Allow rules open destinations in Strict. Block rules apply in every policy.`}
+      toolbar={[{ title: "Allow", key: "A", run: () => addRule("allow") }, { title: "Block", key: "B", run: () => addRule("block") },
+        { title: "Remove", key: "D", disabled: !rules().length, run: () => forget(rules()[ruleIndex()]) }]}
+      items={rules().map((rule) => ({ name: ruleTarget(rule), badge: ruleLabel(rule), description: ruleDescription(rule), action: "Remove rule", run: () => forget(rule) }))}
+      empty={error() || `No rules yet.${snapshot()?.safe_access.current === "strict" ? " Strict blocks every destination until you allow one." : ""} Press A to allow a destination or B to block one.`}
+      selected={ruleIndex()} change={setRuleSelected} focused disabled={working()} choose={(index) => forget(rules()[index])} back={() => setView("policy")} /></Show>
+    <Show when={view() === "rule"}><FormView form={{ title: ruleAction() === "allow" ? "Allow a destination" : "Block a destination",
+      description: `${ruleAction() === "allow" ? "In Strict, agents and tools in this Safe can reach it." : "Agents and tools in this Safe cannot reach it in any policy."} Use *.example.com for every subdomain of example.com. Agents running in this Safe lose their open connections while the rules change.`, fields: [
+      { id: "destination", label: "Hostname, *.domain or public IP address", validate: validateRuleDestination },
+      { id: "port", label: "Port", value: "443", validate: validatePort },
+    ], submit: ruleAction() === "allow" ? "Allow destination" : "Block destination", run: async () => {} }} cancel={() => setView("rules")}
+      submit={(values) => { void command(["network", "rule", ruleAction(), "--safe", props.safe, ruleTarget({ destination: values.destination, port: Number(values.port) })], "rules") }} /></Show>
+    <Show when={view() === "forget" && forgetting()}>{(rule) => <FormView form={{ title: "Remove this rule?", description: `${ruleLabel(rule())} · ${ruleTarget(rule())}\n${rule().action === "allow" ? "In Strict, this Safe can no longer reach it." : "Open Internet can reach it again."}\nAgents running in this Safe lose their open connections while the rules change.`, fields: [], submit: "Remove rule", run: async () => {} }}
+      cancel={() => setView("rules")} submit={() => { void command(["network", "rule", "remove", "--safe", props.safe, ruleTarget(rule())], "rules") }} />}</Show>
     <Show when={view() === "policy"}><Menu title="Network access" description={`${props.name} · ${transportLabel()} · Applies to every agent in this Safe.`}
-      toolbar={[{ title: "Change route", key: "T", run: () => setView("transport") }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
-      items={policies.map((policy, index) => ({ name: policy.name, description: policy.description, disabled: unavailable(policy), badge: snapshot()?.safe_access.current === policy.value ? "Current" : undefined, action: "Apply policy", run: () => apply(index) }))}
+      toolbar={[{ title: "Change route", key: "T", run: () => { setView("transport"); void loadProfiles() } }, { title: "Edit rules", key: "E", run: () => setView("rules") }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
+      items={policies.map((policy, index) => ({ name: policy.name, description: policy.value === "strict" && allowed() ? `Only destinations with an allow rule. This Safe allows ${allowed()} destination${allowed() === 1 ? "" : "s"}; everything else is blocked. Press E to edit the rules.` : policy.description,
+        disabled: unavailable(policy), badge: snapshot()?.safe_access.current === policy.value ? "Current" : undefined, action: "Apply policy", run: () => apply(index) }))}
       selected={selected()} change={setSelected} focused disabled={working()}
       choose={apply} back={props.back} /></Show>
     <Show when={error()}><text fg={theme.feedback.warning}>{error()}</text></Show>

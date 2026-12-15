@@ -135,3 +135,142 @@ test.each([[80, 24], [160, 50]])("footer uses only the selected Safe's scoped po
     expect(app.captureCharFrame()).toContain("Lock Oblivion")
   } finally { await app.dispose() }
 })
+
+async function openedFixture(policy: "open-internet" | "strict") {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const safe = (await fixture.status()).sessions[0]
+  await fixture.run(["safe", "open", safe])
+  await fixture.run(["network", "set", "--safe", safe, "--policy", policy])
+  const commands: string[][] = []
+  return { fixture, safe, commands, run: async (args: string[]) => { commands.push(args); return await fixture.run(args) === 0 } }
+}
+
+async function shows(app: Awaited<ReturnType<typeof testRender>>, value: string) {
+  const deadline = performance.now() + 2000
+  while (performance.now() < deadline) {
+    await app.renderOnce()
+    // Narrow terminals wrap descriptions; compare the visible words.
+    if (app.captureCharFrame().replace(/\s+/g, " ").includes(value)) return
+    await Bun.sleep(5)
+  }
+  throw new Error(`Missing ${value}\n${app.captureCharFrame()}`)
+}
+
+test.each([[80, 24], [48, 24], [160, 50]])("Strict rules are added and removed through the launcher at %ix%i", async (width, height) => {
+  const { fixture, safe, commands, run } = await openedFixture("strict")
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width, height, kittyKeyboard: true })
+  try {
+    await shows(app, "Network access")
+    await app.mockInput.pressArrow("down")
+    await shows(app, "with no allow rule every destination is blocked, provider requests included")
+    await app.mockInput.pressKey("e")
+    await shows(app, "No rules yet. Strict blocks every destination until you allow one.")
+    await app.mockInput.pressKey("a")
+    await shows(app, "Allow a destination")
+    await app.mockInput.typeText("printer.local")
+    await app.mockInput.pressEnter()
+    await shows(app, "Local and reserved names are always blocked")
+    for (const _ of "printer.local") await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("API.Example.com")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shows(app, "api.example.com:443")
+    expect(commands).toEqual([["network", "rule", "allow", "--safe", safe, "API.Example.com:443"]])
+    await app.mockInput.pressEscape()
+    await shows(app, "This Safe allows 1 destination; everything else is blocked.")
+    await app.mockInput.pressKey("e")
+    await shows(app, "api.example.com:443")
+    await app.mockInput.pressEnter()
+    await shows(app, "Remove this rule?")
+    await shows(app, "In Strict, this Safe can no longer reach it.")
+    await app.mockInput.pressEnter()
+    await shows(app, "No rules yet.")
+    expect(commands.at(-1)).toEqual(["network", "rule", "remove", "--safe", safe, "api.example.com:443"])
+  } finally { await app.dispose() }
+})
+
+test("block rules take a port and bracket IPv6 addresses for the launcher", async () => {
+  const { fixture, safe, commands, run } = await openedFixture("open-internet")
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await shows(app, "Network access")
+    await app.mockInput.pressKey("e")
+    await shows(app, "No rules yet. Press A to allow a destination or B to block one.")
+    await app.mockInput.pressKey("b")
+    await shows(app, "Block a destination")
+    await app.mockInput.typeText("2606:4700:4700::1111")
+    await app.mockInput.pressEnter()
+    for (const _ of "443") await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("0")
+    await app.mockInput.pressEnter()
+    await shows(app, "Enter a port from 1 to 65535.")
+    await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("853")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shows(app, "[2606:4700:4700::1111]:853")
+    await shows(app, "stays blocked for this Safe in every policy")
+    expect(commands).toEqual([["network", "rule", "block", "--safe", safe, "[2606:4700:4700::1111]:853"]])
+    await app.mockInput.pressKey("b")
+    await app.mockInput.typeText("*.93.184.216.34")
+    await app.mockInput.pressEnter()
+    await shows(app, "Enter a public hostname, *.domain or IP address")
+    await app.mockInput.pressEscape()
+    await shows(app, "Network rules")
+    expect(commands).toHaveLength(1)
+  } finally { await app.dispose() }
+})
+
+test.each([[80, 24], [48, 24]])("saved proxies can be chosen, added and removed at %ix%i", async (width, height) => {
+  const { fixture, safe, commands, run } = await openedFixture("open-internet")
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width, height, kittyKeyboard: true })
+  async function savedProxies() {
+    await app.mockInput.pressKey("t")
+    await shows(app, "Connection privacy")
+    for (const _ of [1, 2, 3]) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shows(app, "Saved proxies")
+  }
+  try {
+    await shows(app, "Network access")
+    await savedProxies()
+    await shows(app, "192.0.2.10:1080 · With user and password")
+    await app.mockInput.pressEnter()
+    await shows(app, "Network access")
+    expect(commands).toEqual([["network", "set", "--safe", safe, "--proxy-profile", "Office"]])
+
+    await savedProxies()
+    await app.mockInput.pressKey("a")
+    await shows(app, "Save a SOCKS5 proxy")
+    await app.mockInput.typeText("Home lab")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await app.mockInput.typeText("alice")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shows(app, "Enter the address too, or leave both empty")
+    await app.mockInput.typeText("198.51.100.7:1080")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shows(app, "Home lab")
+    expect(commands.at(-1)).toEqual(["proxy", "add", "Home lab", "-x", "socks5h://alice@198.51.100.7:1080"])
+
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressKey("d")
+    await shows(app, "Remove saved proxy?")
+    await shows(app, "Home lab · 198.51.100.7:1080")
+    await app.mockInput.pressEnter()
+    await shows(app, "Office")
+    expect(commands.at(-1)).toEqual(["proxy", "remove", "Home lab"])
+    expect(app.captureCharFrame()).not.toContain("Home lab")
+
+    await app.mockInput.pressKey("a")
+    await app.mockInput.typeText("Pasted")
+    for (const _ of [1, 2, 3, 4]) await app.mockInput.pressEnter()
+    await shows(app, "Pasted")
+    expect(commands.at(-1)).toEqual(["proxy", "add", "Pasted"])
+  } finally { await app.dispose() }
+})
