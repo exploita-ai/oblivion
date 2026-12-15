@@ -11,6 +11,9 @@ pub fn explain(error: &str) -> String {
         "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
+        "destination_not_controlled" => {
+            "Oblivion writes only into a folder that belongs to your account (or to Administrators) and that other accounts cannot change. Nothing was written. Choose a folder in your home folder, such as Documents or Downloads."
+        }
         "runtime_not_installed" => {
             "Oblivion is not set up for this account. Run oblivion init. If you removed it with oblivion runtime uninstall, install Oblivion again: your encrypted Safes were kept."
         }
@@ -467,6 +470,8 @@ mod tests {
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
         assert!(explain("runtime_not_installed").starts_with("Oblivion is not set up"));
+        assert!(windows("destination_not_controlled").ends_with("(destination_not_controlled)"));
+        assert!(explain("destination_not_controlled").contains("Nothing was written."));
         assert!(explain("runtime_not_installed").ends_with("(runtime_not_installed)"));
         // Other setup codes keep their own text.
         assert_eq!(windows_setup("setup_timeout"), windows("setup_timeout"));
