@@ -24,3 +24,6 @@ mkdir -p /vault/.oblivion-inbox /vault/imports
 chown 1001:1000 /vault/.oblivion-inbox /vault/imports
 chmod 0700 /vault/.oblivion-inbox
 chmod 0750 /vault/imports
+# Only a finished preparation leaves this marker. documents-ready.sh reports
+# its absence at once instead of leaving the host to wait.
+: > /run/oblivion-vault-prepared

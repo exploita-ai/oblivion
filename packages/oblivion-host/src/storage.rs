@@ -4006,6 +4006,24 @@ fn format_derived_volume(path: &Path, credential: &[u8]) -> Result<()> {
 }
 
 #[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_that_fails_before_reading_its_secret_reports_the_failure() {
+        // More than a pipe holds: the write fails only after the tool closed it.
+        let secret = vec![b'x'; 1 << 20];
+        let code = |script| {
+            let result = run("/bin/sh", &["-c", script], Some(&secret));
+            result.err().map(|error| error.0)
+        };
+        assert_eq!(code("exec 0<&-; exit 5"), Some("operation_failed"));
+        assert_eq!(code("exec 0<&-; exit 0"), Some("secret_pipe_failed"));
+        assert_eq!(code("cat >/dev/null"), None);
+    }
+}
+
+#[cfg(test)]
 mod erase_tests {
     use super::*;
     use std::os::unix::fs::FileExt;
@@ -4606,8 +4624,10 @@ fn run(program: &str, args: &[&str], secret: Option<&[u8]>) -> Result<()> {
         None => Ok(()),
     };
     let status = child.wait().map_err(|_| Error("command_wait_failed"))?;
-    input.map_err(|_| Error("secret_pipe_failed"))?;
-    require(status.success(), "operation_failed")
+    // A tool that fails before it reads the secret closes the pipe first.
+    // Its failure is the cause; a broken pipe alone must not hide it.
+    require(status.success(), "operation_failed")?;
+    input.map_err(|_| Error("secret_pipe_failed"))
 }
 
 fn secure_process() -> Result<()> {

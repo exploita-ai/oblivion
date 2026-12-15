@@ -195,10 +195,18 @@ impl Config {
         // QEMU running alone does not mean the vault or power-key handler is ready.
         qmp(Role::Session, "cont")?;
         let mut ready = [0u8; 6];
-        channel
-            .read_exact(&mut ready)
-            .map_err(|_| Error("documents_not_ready"))?;
-        require(&ready == b"ready\n", "invalid_session_ready")
+        if let Err(error) = channel.read_exact(&mut ready) {
+            // Look before the caller stops the VM: a report must tell a VM that
+            // stopped or paused from a guest that never became ready.
+            let closed = error.kind() == std::io::ErrorKind::UnexpectedEof;
+            return Err(Error(documents_failure(closed, &observe_session())));
+        }
+        match &ready {
+            b"ready\n" => Ok(()),
+            // documents-ready.sh reports a vault preparation that failed.
+            b"vault\n" => Err(Error("documents_vault_failed")),
+            _ => Err(Error("invalid_session_ready")),
+        }
     }
 
     pub fn resize_session(&self, target: u64) -> Result<()> {
@@ -987,6 +995,78 @@ fn prepare_onion_wire(role: Role, name: &str, group: u32) -> Result<String> {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o660))
         .map_err(|_| Error("onion_network_unavailable"))?;
     Ok(path.to_str().ok_or(Error("invalid_vm_path"))?.into())
+}
+
+/// What the host could see of a session VM whose guest did not report ready.
+#[derive(Debug)]
+enum Observed {
+    Stopped,
+    Status(String),
+    Unknown,
+}
+
+fn observe_session() -> Observed {
+    match stopped() {
+        Ok(true) => return Observed::Stopped,
+        Ok(false) => {}
+        Err(_) => return Observed::Unknown,
+    }
+    qmp(Role::Session, "query-status")
+        .ok()
+        .and_then(|value| {
+            value
+                .get("return")?
+                .get("status")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .map_or(Observed::Unknown, Observed::Status)
+}
+
+/// One code per failure point of an offline start. Each still means the Safe
+/// did not finish starting; the code says where it stopped.
+fn documents_failure(closed: bool, observed: &Observed) -> &'static str {
+    match observed {
+        Observed::Stopped => "documents_vm_exited",
+        Observed::Status(status) => match status.as_str() {
+            // QEMU and the guest run, but the guest never wrote its marker.
+            "running" if closed => "documents_channel_closed",
+            "running" => "documents_guest_not_ready",
+            // The host could not read or write the vault: QEMU paused the VM.
+            "io-error" => "documents_vm_io_error",
+            "guest-panicked" | "internal-error" | "shutdown" | "watchdog" => "documents_vm_failed",
+            _ => "documents_vm_paused",
+        },
+        // QEMU closed the channel and its monitor no longer answers.
+        Observed::Unknown if closed => "documents_vm_exited",
+        Observed::Unknown => "documents_not_ready",
+    }
+}
+
+#[cfg(test)]
+mod documents_failure_tests {
+    use super::*;
+
+    #[test]
+    fn each_failure_point_has_its_own_code() {
+        let status = |value: &str| Observed::Status(value.to_owned());
+        let cases = [
+            (false, Observed::Stopped, "documents_vm_exited"),
+            (true, Observed::Stopped, "documents_vm_exited"),
+            (false, status("io-error"), "documents_vm_io_error"),
+            (false, status("paused"), "documents_vm_paused"),
+            (false, status("prelaunch"), "documents_vm_paused"),
+            (false, status("internal-error"), "documents_vm_failed"),
+            (true, status("guest-panicked"), "documents_vm_failed"),
+            (false, status("running"), "documents_guest_not_ready"),
+            (true, status("running"), "documents_channel_closed"),
+            (true, Observed::Unknown, "documents_vm_exited"),
+            (false, Observed::Unknown, "documents_not_ready"),
+        ];
+        for (closed, observed, code) in cases {
+            assert_eq!(documents_failure(closed, &observed), code, "{observed:?}");
+        }
+    }
 }
 
 pub fn state() -> Result<String> {

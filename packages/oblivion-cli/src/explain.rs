@@ -26,7 +26,17 @@ pub fn explain(error: &str) -> String {
         "agent_not_ready" => {
             "This Safe is not answering. Wait for the work inside it to finish, or close it and open it again."
         }
-        "documents_not_ready" | "session_channel_failed" | "session_channel_unavailable" => {
+        // The documents_* codes say where the start stopped, for a report.
+        "documents_not_ready"
+        | "documents_guest_not_ready"
+        | "documents_vault_failed"
+        | "documents_channel_closed"
+        | "documents_vm_exited"
+        | "documents_vm_paused"
+        | "documents_vm_io_error"
+        | "documents_vm_failed"
+        | "session_channel_failed"
+        | "session_channel_unavailable" => {
             "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed."
         }
         "vm_shutdown_timeout" => {
@@ -565,6 +575,9 @@ mod tests {
             explain("session_channel_failed"),
             "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed. (session_channel_failed)"
         );
+        let paused = explain("documents_vm_paused");
+        assert!(paused.starts_with("This Safe did not finish starting, so it was closed."));
+        assert!(paused.ends_with("(documents_vm_paused)"));
         assert!(explain("backing_repair_unavailable").starts_with("This installation has no disk to repair"));
         assert!(explain("backing_repair_not_required").contains("Nothing was changed"));
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));

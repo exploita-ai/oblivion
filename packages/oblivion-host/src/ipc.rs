@@ -401,7 +401,9 @@ fn worker_output(mut command: Command, input: Zeroizing<Vec<u8>>, families: &Fam
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|_| Error("operation_start_failed"))?;
+    let child = command
+        .spawn()
+        .map_err(|_| Error("operation_start_failed"))?;
     // Drop the parent's copy of the worker endpoint; EOF must track the worker.
     drop(command);
     let families = Arc::clone(families);
@@ -409,10 +411,7 @@ fn worker_output(mut command: Command, input: Zeroizing<Vec<u8>>, families: &Fam
     let output = if let Some(deadline) = deadline {
         tool_output(child, input, deadline)
     } else {
-        let sent = child.stdin.take().ok_or(Error("secret_pipe_failed"))?.write_all(&input);
-        drop(input);
-        let output = child.wait_with_output().map_err(|_| Error("operation_wait_failed"));
-        match sent { Ok(()) => output, Err(_) => Err(Error("secret_pipe_failed")) }
+        worker_reply(child, input)
     };
     let served = server.join().map_err(|_| Error("family_channel_failed"))?;
     // A killed worker can close a partially consumed private exchange. Preserve
@@ -420,6 +419,42 @@ fn worker_output(mut command: Command, input: Zeroizing<Vec<u8>>, families: &Fam
     if output.as_ref().is_err_and(|error| error.0 == "safe_tool_outcome_unknown") { return output }
     served?;
     output
+}
+
+/// Send the request and collect the reply. A worker that fails before it reads
+/// its request closes the pipe first. Its own code then says why it failed; a
+/// broken pipe alone would hide that, such as a busy or changed Safe.
+fn worker_reply(mut child: std::process::Child, input: Zeroizing<Vec<u8>>) -> Result<Output> {
+    let sent = child
+        .stdin
+        .take()
+        .ok_or(Error("secret_pipe_failed"))?
+        .write_all(&input);
+    drop(input);
+    let output = child
+        .wait_with_output()
+        .map_err(|_| Error("operation_wait_failed"))?;
+    match sent {
+        Ok(()) => Ok(output),
+        Err(_) => refused_input(output),
+    }
+}
+
+/// Only a worker that failed and named its failure explains an unread
+/// request. Any other outcome without the whole request stays a pipe failure.
+fn refused_input(output: Output) -> Result<Output> {
+    let code = std::str::from_utf8(&output.stderr)
+        .map(str::trim)
+        .unwrap_or_default();
+    let named = (1..=96).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+    if !output.status.success() && named {
+        Ok(output)
+    } else {
+        Err(Error("secret_pipe_failed"))
+    }
 }
 
 fn tool_output(mut child: std::process::Child, input: Zeroizing<Vec<u8>>, deadline: Instant) -> Result<Output> {
@@ -431,7 +466,12 @@ fn tool_output(mut child: std::process::Child, input: Zeroizing<Vec<u8>>, deadli
     let stderr = std::thread::spawn(move || { let mut bytes = Vec::new(); stderr.take(1025).read_to_end(&mut bytes).map(|_| bytes) });
     let sent = send_tool_input(child.stdin.take().ok_or(Error("secret_pipe_failed"))?, &input, deadline);
     drop(input);
-    let mut timed_out = sent.is_err();
+    // A worker that refused its request is exiting on its own: wait for its
+    // code within the same deadline. A missed deadline still kills it.
+    let refused = sent
+        .as_ref()
+        .is_err_and(|error| error.0 == "secret_pipe_failed");
+    let mut timed_out = sent.is_err() && !refused;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|_| Error("operation_wait_failed"))? { break status }
         if timed_out || Instant::now() >= deadline {
@@ -448,8 +488,22 @@ fn tool_output(mut child: std::process::Child, input: Zeroizing<Vec<u8>>, deadli
         .map_err(|_| Error("invalid_safe_tools_response"))?;
     let stderr = stderr.join().map_err(|_| Error("invalid_safe_tools_response"))?
         .map_err(|_| Error("invalid_safe_tools_response"))?;
-    if timed_out { Err(Error("safe_tool_outcome_unknown")) }
-    else { Ok(Output { status, stdout, stderr }) }
+    if timed_out {
+        Err(Error("safe_tool_outcome_unknown"))
+    } else if refused {
+        refused_input(Output {
+            status,
+            stdout,
+            stderr,
+        })
+        .map_err(|_| Error("safe_tool_outcome_unknown"))
+    } else {
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
 }
 
 fn send_tool_input(mut input: std::process::ChildStdin, bytes: &[u8], deadline: Instant) -> Result<()> {
@@ -461,7 +515,15 @@ fn send_tool_input(mut input: std::process::ChildStdin, bytes: &[u8], deadline: 
         let left = deadline.checked_duration_since(Instant::now()).ok_or(Error("safe_tool_outcome_unknown"))?;
         let mut event = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
         let ready = unsafe { libc::poll(&mut event, 1, left.as_millis().clamp(1, i32::MAX as u128) as i32) };
-        require(ready > 0 && event.revents & libc::POLLOUT != 0, "safe_tool_outcome_unknown")?;
+        require(ready > 0, "safe_tool_outcome_unknown")?;
+        if event.revents & libc::POLLOUT == 0 {
+            // POLLERR alone: the worker closed its end and refused the rest.
+            return Err(Error(if event.revents & libc::POLLERR != 0 {
+                "secret_pipe_failed"
+            } else {
+                "safe_tool_outcome_unknown"
+            }));
+        }
         match input.write(&bytes[offset..]) {
             Ok(0) => return Err(Error("safe_tool_outcome_unknown")),
             Ok(size) => offset += size,
@@ -470,6 +532,70 @@ fn send_tool_input(mut input: std::process::ChildStdin, bytes: &[u8], deadline: 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod worker_input_tests {
+    use super::*;
+
+    /// More than a pipe holds, so the write fails only once the worker closed it.
+    fn request() -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(vec![b'x'; 1 << 20])
+    }
+
+    fn worker(script: &str) -> std::process::Child {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// The worker's own code, from a reply that must exist.
+    fn code(output: Result<Output>) -> String {
+        let output = output.unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn a_worker_that_fails_before_reading_reports_its_own_code() {
+        let script = "exec 0<&-; echo controller_busy >&2; exit 1";
+        let output = worker_reply(worker(script), request());
+        assert_eq!(code(output), "controller_busy");
+    }
+
+    #[test]
+    fn an_unread_request_without_a_named_failure_stays_a_pipe_failure() {
+        for script in [
+            "exec 0<&-; exit 0",
+            "exec 0<&-; exit 1",
+            "exec 0<&-; echo 'not a code' >&2; exit 1",
+        ] {
+            let error = worker_reply(worker(script), request()).err();
+            assert_eq!(error.map(|error| error.0), Some("secret_pipe_failed"));
+        }
+    }
+
+    #[test]
+    fn a_worker_that_reads_its_request_is_unchanged() {
+        let script = "cat >/dev/null; echo session_changed >&2; exit 1";
+        let output = worker_reply(worker(script), request());
+        assert_eq!(code(output), "session_changed");
+    }
+
+    #[test]
+    fn a_tool_that_refused_its_request_reports_its_code_or_an_unknown_outcome() {
+        let deadline = || Instant::now() + Duration::from_secs(10);
+        let script = "exec 0<&-; echo session_changed >&2; exit 1";
+        let output = tool_output(worker(script), request(), deadline());
+        assert_eq!(code(output), "session_changed");
+        let error = tool_output(worker("exec 0<&-; exit 0"), request(), deadline()).err();
+        let unknown = Some("safe_tool_outcome_unknown");
+        assert_eq!(error.map(|error| error.0), unknown);
+    }
 }
 
 fn tool_worker(config: &Path, families: &Families, tools: &Arc<crate::safe_tools::Registry>, context: &crate::safe_tools::Context,

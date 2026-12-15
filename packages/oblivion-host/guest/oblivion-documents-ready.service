@@ -1,7 +1,9 @@
 [Unit]
 Description=Confirm the offline session is ready
 ConditionKernelCommandLine=oblivion.documents=1
-Requires=oblivion-vault.service systemd-logind.service
+# Wants, not Requires: a failed vault preparation must still be reported.
+Wants=oblivion-vault.service
+Requires=systemd-logind.service
 After=oblivion-vault.service systemd-logind.service systemd-udev-trigger.service
 
 [Service]
