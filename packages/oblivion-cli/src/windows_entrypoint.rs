@@ -283,7 +283,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                     if review.archive_present {
                         println!(
                             "Encrypted Safes and settings: {} ({} bytes)",
-                            crate::file_review::shown(&review.archive.to_string_lossy()),
+                            crate::file_review::shown(&review.archive),
                             review.data_bytes
                         );
                     } else {

@@ -261,6 +261,7 @@ fn expect_panel(reader: Input, page: Page, prefix: &[u8]) {
         opening: None,
         overlay: None,
         chrome: Some(Chrome::new(Size { rows: 24, cols: 80 }, "test", "codex")),
+        relay_failed: false,
     };
     let mut keys = Keys::default();
     let mut human = crate::activity::HumanInput::default();
