@@ -337,13 +337,30 @@ fn leftovers_removed(count: usize, destination: &Path) -> String {
     )
 }
 
-/// What a person needs to know after an export that did not finish.
-fn export_outcome(published: &Path) -> String {
-    if std::fs::symlink_metadata(published).is_ok() {
-        format!("{} exists. Check it with oblivion files status before you use it.", published.display())
-    } else {
-        "Nothing was exported. Oblivion removed the unfinished files.".into()
+/// What a person needs to know after an export that did not finish. It looks
+/// at the destination itself, so it never claims a removal that failed.
+fn export_outcome(destination: &Path, name: &str, operation: &str) -> String {
+    let published = destination.join(name);
+    if std::fs::symlink_metadata(&published).is_ok() {
+        return format!(
+            "{} exists. Check it with oblivion files status before you use it.",
+            published.display()
+        );
     }
+    let inbox = destination.join(".oblivion-transfers");
+    if [
+        inbox.join(operation),
+        inbox.join("operations").join(operation),
+    ]
+    .iter()
+    .any(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return format!(
+            "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
+            inbox.display()
+        );
+    }
+    "Nothing was exported. Oblivion removed the unfinished files.".into()
 }
 
 fn copy(
@@ -371,6 +388,8 @@ fn copy(
     let mut attachment = None;
     let mut media = None;
     let mut media_started = false;
+    // An export that stopped during the copy leaves its stream unread.
+    let mut unfinished = false;
     let result = (|| -> control::Result<Copied> {
         let prepared = match &selection {
             CopySelection::Upload(sources) => PreparedCopy::Upload(PreparedUpload::prepare(
@@ -488,6 +507,7 @@ fn copy(
                 prepared.watch(stop.watch()?);
                 let result = prepared.receive(&digest, &mut observer);
                 let stopped = stop.restore();
+                unfinished = result.is_err();
                 return match result {
                     Ok(received) => Ok(Copied::Exported(received)),
                     Err(_) if stopped => Ok(Copied::Stopped),
@@ -500,13 +520,9 @@ fn copy(
     let media_cleanup = media.map(super::live_media_commands::Attachment::finish).transpose();
     let media_confirmed = !media_started || media_cleanup.as_ref().is_ok_and(Option::is_some);
     let result = media_cleanup.and(result);
-    let released = if let Some((lease, client)) = attachment {
-        let result = control::release_agent(&client, &opening.safe_id);
-        drop(lease);
-        result
-    } else {
-        Ok(())
-    };
+    let released = end_attachment(attachment, unfinished, |client| {
+        control::release_agent(client, &opening.safe_id)
+    });
     if let Some(events) = &mut events {
         let outcome = if released.is_ok() && media_confirmed {
             match &result {
@@ -522,7 +538,10 @@ fn copy(
         if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
             eprintln!("Oblivion: {reason}");
         } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
-            eprintln!("Oblivion: The export stopped. {}", export_outcome(&destination.join(&context.name)));
+            eprintln!(
+                "Oblivion: The export stopped. {}",
+                export_outcome(destination, &context.name, &context.id)
+            );
         }
         let (receipt, received) = match result {
             Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => (Some(receipt), None),
@@ -551,23 +570,65 @@ fn copy(
     eprintln!();
     let recovery = match &selection {
         CopySelection::MediaExport { .. } => "Check the USB operation folder and removal status before retrying.".into(),
-        CopySelection::Download { destination, .. } => export_outcome(&destination.join(&context.name)),
+        CopySelection::Download { destination, .. } => {
+            export_outcome(destination, &context.name, &context.id)
+        }
         _ => "Inspect the receiver's recorded status before retrying.".to_string(),
     };
     // A refused release keeps an export's records, so its status shows the copy.
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). {recovery}", context.id))?;
-    match result.map_err(|error| explained(error.as_ref()).unwrap_or_else(|| {
-        format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
-    }))? {
+    // An export that stopped before its copy reached the destination knows
+    // its outcome: nothing was exported.
+    let known = unfinished
+        && matches!(&selection, CopySelection::Download { destination, .. }
+            if std::fs::symlink_metadata(destination.join(&context.name)).is_err());
+    match result.map_err(|error| {
+        explained(error.as_ref()).unwrap_or_else(|| {
+            let what = if known {
+                "stopped"
+            } else {
+                "outcome could not be confirmed"
+            };
+            format!("File operation {} {what} ({error}). {recovery}", context.id)
+        })
+    })? {
         Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Exported(received) => { println!("{}", files::completed(&received.finish(), std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
         Copied::Stopped => {
             let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
-            eprintln!("Export stopped. {}", export_outcome(&destination.join(&context.name)));
+            eprintln!(
+                "Export stopped. {}",
+                export_outcome(destination, &context.name, &context.id)
+            );
             Ok(130)
         }
     }
+}
+
+/// Close the copy's file attachment. A copy that finished asks the controller
+/// to release it and waits for the answer before closing.
+///
+/// An export stopped during the copy closes it at once instead. The Safe may
+/// still be sending what nobody will read; on macOS that held up the
+/// controller's replies, this release's included, until the attachment
+/// closed, so Ctrl-C waited two minutes. Closing is enough: the controller
+/// releases a closed attachment by itself.
+fn end_attachment(
+    attachment: Option<(UnixStream, String)>,
+    unfinished: bool,
+    release: impl FnOnce(&str) -> control::Result<()>,
+) -> control::Result<()> {
+    let Some((lease, client)) = attachment else {
+        return Ok(());
+    };
+    if unfinished {
+        drop(lease);
+        return Ok(());
+    }
+    let result = release(&client);
+    drop(lease);
+    result
 }
 
 /// The reason for a copy that published nothing.
@@ -734,13 +795,80 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_export_closes_its_attachment_without_waiting_for_a_release() {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let client = "c".repeat(32);
+        let (lease, mut controller) = UnixStream::pair().unwrap();
+        let mut asked = false;
+        super::end_attachment(Some((lease, client.clone())), true, |_| {
+            asked = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!asked);
+        // The controller sees the attachment close and releases it by itself.
+        assert_eq!(controller.read(&mut [0]).unwrap(), 0);
+
+        // A finished copy keeps its attachment until the release is confirmed.
+        let (lease, mut controller) = UnixStream::pair().unwrap();
+        controller.set_nonblocking(true).unwrap();
+        super::end_attachment(Some((lease, client.clone())), false, |released| {
+            assert_eq!(released, client);
+            assert_eq!(
+                controller.read(&mut [0]).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(controller.read(&mut [0]).unwrap(), 0);
+        let (lease, _controller) = UnixStream::pair().unwrap();
+        assert!(
+            super::end_attachment(Some((lease, client)), false, |_| Err("timed out".into()))
+                .is_err()
+        );
+        assert!(super::end_attachment(None, false, |_| unreachable!()).is_ok());
+    }
+
+    #[test]
     fn export_messages_say_what_was_removed_and_what_is_left() {
         let folder = std::env::temp_dir().join(format!("oblivion-export-outcome-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
+        let operation = "0123456789abcdef0123456789abcdef";
+        let outcome = || super::export_outcome(&folder, "project", operation);
+        assert_eq!(
+            outcome(),
+            "Nothing was exported. Oblivion removed the unfinished files."
+        );
+        // Staging that could not be removed is named, never called removed.
+        let staging = folder
+            .join(".oblivion-transfers")
+            .join(operation)
+            .join("pending");
+        std::fs::create_dir_all(&staging).unwrap();
+        let inbox = folder.join(".oblivion-transfers");
+        assert_eq!(
+            outcome(),
+            format!(
+                "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
+                inbox.display()
+            )
+        );
+        std::fs::remove_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(inbox.join("operations").join(operation)).unwrap();
+        assert!(outcome().starts_with("Nothing was exported, but Oblivion could not remove"));
+        // Another operation's records are not this export's.
+        std::fs::remove_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(inbox.join("operations").join("f".repeat(32))).unwrap();
+        assert_eq!(
+            outcome(),
+            "Nothing was exported. Oblivion removed the unfinished files."
+        );
+        std::fs::remove_dir_all(&inbox).unwrap();
         let copy = folder.join("project");
-        assert_eq!(super::export_outcome(&copy), "Nothing was exported. Oblivion removed the unfinished files.");
         std::fs::write(&copy, b"").unwrap();
-        assert!(super::export_outcome(&copy).starts_with(&format!("{} exists. Check it", copy.display())));
+        assert!(outcome().starts_with(&format!("{} exists. Check it", copy.display())));
         assert!(super::leftovers_removed(1, &folder).contains("an earlier export left in"));
         assert!(super::leftovers_removed(3, &folder).contains("3 earlier exports left in"));
         std::fs::remove_dir_all(&folder).unwrap();

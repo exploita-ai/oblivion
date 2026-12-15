@@ -2297,7 +2297,17 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
     let startup_lock = private_lock(&sidecar(socket, ".startup.lock"))?;
     let mut owns_startup = false;
     let mut child: Option<std::process::Child> = None;
-    if show_progress { eprintln!("Preparing the protected runtime…"); }
+    // A running runtime that does not answer at once is busy, not starting.
+    if show_progress {
+        eprintln!(
+            "{}",
+            if lifecycle::running(&settings)? {
+                "Waiting for the protected runtime…"
+            } else {
+                "Preparing the protected runtime…"
+            }
+        );
+    }
     loop {
         if !lifecycle::owner_alive(&settings)? { return Err("runtime_owner_lost".into()); }
         if let Some(child) = child.as_mut() {

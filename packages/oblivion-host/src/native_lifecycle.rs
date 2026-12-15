@@ -573,6 +573,19 @@ fn own_intent(generation: &Generation) -> Result<bool> {
     owner.alive()
 }
 
+/// Whether the current generation's supervisor still runs: the runtime is
+/// starting, ready or busy, but not stopped.
+pub(super) fn running(settings: &Settings) -> Result<bool> {
+    let registry = Registry::new(settings)?;
+    let _lock = registry.lock()?;
+    Ok(registry
+        .generation()?
+        .and_then(|generation| generation.supervisor)
+        .map(|supervisor| supervisor.alive())
+        .transpose()?
+        .unwrap_or(false))
+}
+
 pub(super) fn owner_alive(settings: &Settings) -> Result<bool> {
     let registry = Registry::new(settings)?;
     let _lock = registry.lock()?;
@@ -1214,6 +1227,25 @@ mod tests {
                 .is_empty()
         );
         assert!(fixture.phase() == Phase::Stopping);
+    }
+
+    #[test]
+    fn the_runtime_runs_only_while_its_supervisor_does() {
+        let fixture = Fixture::new(Phase::Ready);
+        let settings = fixture.settings();
+        assert!(running(&settings).unwrap());
+        let mut exited = Client::new();
+        let mut generation = fixture.generation.clone();
+        generation.supervisor = Some(exited.identity());
+        fixture.registry.save(&generation).unwrap();
+        assert!(running(&settings).unwrap());
+        exited.close();
+        assert!(!running(&settings).unwrap());
+        generation.supervisor = None;
+        fixture.registry.save(&generation).unwrap();
+        assert!(!running(&settings).unwrap());
+        fs::remove_file(fixture.registry.root.join("generation.json")).unwrap();
+        assert!(!running(&settings).unwrap());
     }
 
     #[test]
