@@ -36,21 +36,23 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
         }
         Some("add")
             if args.len() == 2
-                || args.len() == 4 && matches!(args[2].as_str(), "--proxy" | "-x") =>
+                || (args.len() == 4 || args.len() == 5 && args[4] == "--password-stdin")
+                    && matches!(args[2].as_str(), "--proxy" | "-x") =>
         {
             oblivion_transport::proxy_profiles::valid_name(&args[1])?;
+            let proxy = args.get(3).map(|url| proxy::argument(url)).transpose()?;
             Action::Add {
                 name: args[1].clone(),
-                proxy: if args.len() == 4 {
-                    Some(proxy::parse(&args[3])?)
+                proxy: if args.len() == 5 {
+                    Some(proxy::from_stdin(proxy)?)
                 } else {
-                    None
+                    proxy
                 },
             }
         }
         _ => {
             return Err(
-                "Use proxy list [--json], proxy add NAME [-x ENDPOINT], or proxy remove NAME",
+                "Use proxy list [--json], proxy add NAME [-x ENDPOINT [--password-stdin]], or proxy remove NAME",
             );
         }
     };

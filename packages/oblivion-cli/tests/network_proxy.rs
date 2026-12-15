@@ -58,6 +58,14 @@ impl run::Runtime for Runtime {
                 .expect("unexpected password prompt"),
         ))
     }
+    fn piped_password(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        self.prompts.push("standard input");
+        Ok(Zeroizing::new(
+            self.passwords
+                .pop_front()
+                .expect("unexpected piped password"),
+        ))
+    }
     fn new_password(&mut self, _: &'static str) -> Result<Zeroizing<Vec<u8>>> {
         panic!("cannot create storage")
     }
@@ -142,6 +150,174 @@ fn full_pure_parsing_rejects_invalid_changes_and_private_proxy_options() {
     }
     assert!(network::parse(&args(&["set", "--safe", "GB", "--proxy-profile", "Office"])).is_ok());
     assert!(proxy_profiles::parse(&args(&["add", "Office"])).is_ok());
+}
+
+#[test]
+fn a_proxy_password_in_the_arguments_is_refused_without_repeating_it() {
+    for url in [
+        "socks5h://PRIVATE_USER:PRIVATE_PASSWORD@192.0.2.5:1080",
+        "socks5://PRIVATE_USER:PRIVATE_PASSWORD@proxy.example.com:1080",
+        "192.0.2.5:1080:PRIVATE_USER:PRIVATE_PASSWORD",
+    ] {
+        for error in [
+            network::parse(&args(&["set", "--safe", "GB", "-x", url])).err(),
+            proxy_profiles::parse(&args(&["add", "Office", "-x", url])).err(),
+            run::parse(&args(&["--proxy", url, "codex"])).err(),
+        ] {
+            let error = error.expect("a password in argv must be refused");
+            assert!(error.contains("--password-stdin"), "{error}");
+            assert!(!error.contains("PRIVATE_"));
+        }
+    }
+    for values in [
+        vec![
+            "set",
+            "--safe",
+            "GB",
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "--password-stdin",
+        ],
+        vec![
+            "set",
+            "--password-stdin",
+            "--safe",
+            "GB",
+            "-x",
+            "socks5h://user@proxy.example.com:1080",
+        ],
+    ] {
+        assert!(network::parse(&args(&values)).is_ok(), "{values:?}");
+    }
+    for values in [
+        vec!["set", "--safe", "GB", "--password-stdin"],
+        vec!["set", "--safe", "GB", "--tor", "--password-stdin"],
+        vec!["set", "--safe", "GB", "--proxy-prompt", "--password-stdin"],
+        vec![
+            "set",
+            "--safe",
+            "GB",
+            "--policy",
+            "strict",
+            "--password-stdin",
+        ],
+        vec![
+            "set",
+            "--safe",
+            "GB",
+            "-x",
+            "socks5h://192.0.2.5:1080",
+            "--password-stdin",
+        ],
+        vec![
+            "set",
+            "--safe",
+            "GB",
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "--password-stdin",
+            "--password-stdin",
+        ],
+        vec!["status", "--safe", "GB", "--password-stdin"],
+    ] {
+        assert!(network::parse(&args(&values)).is_err(), "{values:?}");
+    }
+    assert!(
+        proxy_profiles::parse(&args(&[
+            "add",
+            "Office",
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "--password-stdin"
+        ]))
+        .is_ok()
+    );
+    for values in [
+        vec!["add", "Office", "--password-stdin"],
+        vec![
+            "add",
+            "Office",
+            "-x",
+            "socks5h://192.0.2.5:1080",
+            "--password-stdin",
+        ],
+        vec![
+            "add",
+            "Office",
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "--json",
+        ],
+    ] {
+        assert!(proxy_profiles::parse(&args(&values)).is_err(), "{values:?}");
+    }
+    assert!(
+        run::parse(&args(&[
+            "--password-stdin",
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "codex"
+        ]))
+        .is_ok()
+    );
+    for values in [
+        vec!["--password-stdin", "codex"],
+        vec!["--tor", "--password-stdin", "codex"],
+        vec!["--proxy-profile", "Office", "--password-stdin", "codex"],
+        vec![
+            "-x",
+            "socks5h://user@192.0.2.5:1080",
+            "--password-stdin",
+            "--password-stdin",
+            "codex",
+        ],
+    ] {
+        assert!(run::parse(&args(&values)).is_err(), "{values:?}");
+    }
+}
+
+#[test]
+fn a_piped_proxy_password_replaces_the_prompt() {
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        String::new(),
+        observation(),
+    ]);
+    runtime.passwords.push_back(b"PRIVATE_PASSWORD".to_vec());
+    let command = network::parse(&args(&[
+        "set",
+        "--safe",
+        "GB",
+        "-x",
+        "socks5h://PRIVATE_USER@192.0.2.5:1080",
+        "--password-stdin",
+    ]))
+    .unwrap();
+    let mut diagnostics = vec![];
+    network::execute(&mut runtime, command, &mut vec![], &mut diagnostics).unwrap();
+    assert_eq!(runtime.prompts, ["standard input"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap()["transport"]["authentication"],
+        json!({"username":"PRIVATE_USER","password":"PRIVATE_PASSWORD"})
+    );
+    assert!(!String::from_utf8(diagnostics).unwrap().contains("PRIVATE_"));
+
+    let mut runtime = Runtime::new(vec![String::new()]);
+    runtime.passwords.push_back(b"PRIVATE_PASSWORD".to_vec());
+    let command = proxy_profiles::parse(&args(&[
+        "add",
+        "Office",
+        "-x",
+        "socks5h://PRIVATE_USER@192.0.2.5:1080",
+        "--password-stdin",
+    ]))
+    .unwrap();
+    proxy_profiles::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap();
+    assert_eq!(runtime.prompts, ["standard input"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[0].body).unwrap()["transport"]["authentication"],
+        json!({"username":"PRIVATE_USER","password":"PRIVATE_PASSWORD"})
+    );
 }
 
 #[test]

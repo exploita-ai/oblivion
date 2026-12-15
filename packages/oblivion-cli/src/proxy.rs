@@ -1,8 +1,11 @@
 //! Proxy input shared by run, network changes and saved profiles.
 use oblivion_transport::policy::Destination;
 use oblivion_transport::{Authentication, Transport};
+use std::io::Read;
 use std::net::{SocketAddr, SocketAddrV4, ToSocketAddrs};
 use zeroize::Zeroizing;
+
+const PIPED_LIMIT: usize = 1024;
 
 // These contain credentials: deliberately no Debug implementation.
 pub enum Request {
@@ -14,6 +17,8 @@ pub enum Request {
 pub struct PasswordRequest {
     endpoint: Endpoint,
     username: Zeroizing<String>,
+    // --password-stdin: read the password from standard input, not a prompt.
+    piped: bool,
 }
 
 pub struct HostnameRequest {
@@ -132,7 +137,11 @@ pub fn complete(
         Request::Ready(transport) => Ok(transport),
         Request::NeedsResolution(request) => Ok(request.resolve()?),
         Request::NeedsPassword(request) => {
-            let password = runtime.password("Proxy password")?;
+            let password = if request.piped {
+                runtime.piped_password()?
+            } else {
+                runtime.password("Proxy password")?
+            };
             let password =
                 std::str::from_utf8(&password).map_err(|_| "invalid_proxy_authentication")?;
             Ok(request.complete(Zeroizing::new(password.to_owned()))?)
@@ -145,6 +154,60 @@ pub fn read_hidden(runtime: &mut impl crate::run::Runtime) -> crate::controller:
     let request = parse(std::str::from_utf8(&entered).map_err(|_| "invalid_proxy_url")?)?;
     drop(entered);
     complete(request, runtime)
+}
+
+/// A proxy given in a command's arguments. Other programs on the computer can
+/// read those arguments, so a password there is refused.
+pub fn argument(url: &str) -> Result<Request, &'static str> {
+    match parse(url)? {
+        Request::Ready(Transport::Socks5 {
+            authentication: Some(_),
+            ..
+        })
+        | Request::NeedsResolution(HostnameRequest {
+            authentication: Some(_),
+            ..
+        }) => Err(
+            "A proxy password in the command can be read by other programs on this computer. Give only the username, as in socks5h://USER@HOST:PORT, and type the password when asked or pipe it with --password-stdin.",
+        ),
+        request => Ok(request),
+    }
+}
+
+/// --password-stdin: only a proxy username without its password asks for one.
+pub fn from_stdin(request: Option<Request>) -> Result<Request, &'static str> {
+    match request {
+        Some(Request::NeedsPassword(request)) => Ok(Request::NeedsPassword(PasswordRequest {
+            piped: true,
+            ..request
+        })),
+        _ => Err(
+            "Use --password-stdin with a proxy username and no password, as in -x socks5h://USER@HOST:PORT",
+        ),
+    }
+}
+
+/// The password piped with --password-stdin: all of standard input without one
+/// final line break, as echo or a file adds.
+pub(crate) fn read_piped(input: impl Read) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    let mut password = Zeroizing::new(Vec::with_capacity(PIPED_LIMIT + 1));
+    input
+        .take(PIPED_LIMIT as u64 + 1)
+        .read_to_end(&mut password)
+        .map_err(|_| "Could not read the proxy password from standard input")?;
+    if password.len() > PIPED_LIMIT {
+        return Err("The proxy password on standard input is too long");
+    }
+    if password.last() == Some(&b'\n') {
+        password.pop();
+        if password.last() == Some(&b'\r') {
+            password.pop();
+        }
+    }
+    if password.is_empty() {
+        return Err("No proxy password on standard input");
+    }
+    Ok(password)
 }
 
 pub fn parse(url: &str) -> Result<Request, &'static str> {
@@ -174,6 +237,7 @@ pub fn parse(url: &str) -> Result<Request, &'static str> {
         return Ok(Request::NeedsPassword(PasswordRequest {
             endpoint,
             username: decode(credentials)?,
+            piped: false,
         }));
     };
     endpoint.request(Some(Authentication {
@@ -208,7 +272,7 @@ fn decode(value: &str) -> Result<Zeroizing<String>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, parse};
+    use super::{Request, parse, read_piped};
     use oblivion_transport::Transport;
     use std::net::SocketAddr;
 
@@ -243,6 +307,29 @@ mod tests {
         let authentication = authentication.unwrap();
         assert_eq!(authentication.username.as_str(), "fixture-user");
         assert_eq!(authentication.password.as_str(), "p%40ss:word@");
+    }
+
+    #[test]
+    fn a_piped_password_loses_only_its_final_line_break() {
+        for (input, password) in [
+            (b"fixture-pass".as_slice(), b"fixture-pass".as_slice()),
+            (b"fixture-pass\n", b"fixture-pass"),
+            (b"fixture-pass\r\n", b"fixture-pass"),
+            (b" fixture pass \n\n", b" fixture pass \n"),
+        ] {
+            assert_eq!(read_piped(input).unwrap().as_slice(), password);
+        }
+        for input in [b"".as_slice(), b"\n", b"\r\n"] {
+            assert_eq!(
+                read_piped(input).err(),
+                Some("No proxy password on standard input")
+            );
+        }
+        assert!(read_piped([b'p'; 1024].as_slice()).is_ok());
+        assert_eq!(
+            read_piped([b'p'; 1025].as_slice()).err(),
+            Some("The proxy password on standard input is too long")
+        );
     }
 
     #[test]

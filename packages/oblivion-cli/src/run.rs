@@ -23,6 +23,7 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
         agent: String::new(),
         argv: vec![],
     };
+    let mut stdin = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -50,7 +51,13 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
                 if result.transport.is_some() || result.proxy_profile.is_some() {
                     return Err("Choose one transport");
                 }
-                result.transport = Some(proxy::parse(args.next().ok_or("Missing proxy URL")?)?);
+                result.transport = Some(proxy::argument(args.next().ok_or("Missing proxy URL")?)?);
+            }
+            "--password-stdin" => {
+                if stdin {
+                    return Err("Duplicate --password-stdin");
+                }
+                stdin = true;
             }
             "--proxy-profile" => {
                 if result.transport.is_some() || result.proxy_profile.is_some() {
@@ -82,6 +89,9 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
     }
     if result.agent.is_empty() {
         return Err("Choose codex, claude or opencode2");
+    }
+    if stdin {
+        result.transport = Some(proxy::from_stdin(result.transport.take())?);
     }
     if result.safe.is_some() && result.name.is_some() {
         return Err("Choose --safe NAME to open an existing Safe or --name NAME to create one, not both");

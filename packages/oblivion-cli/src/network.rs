@@ -39,6 +39,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
     let mut safe = None;
     let mut change = None;
     let mut json = false;
+    let mut stdin = false;
     let mut values = args.iter().skip(1);
     while let Some(value) = values.next() {
         match value.as_str() {
@@ -49,6 +50,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
                 safe = Some(values.next().ok_or("Missing Safe name")?.clone());
             }
             "--json" if !json => json = true,
+            "--password-stdin" if action == Some("set") && !stdin => stdin = true,
             "--tor" | "--proxy" | "-x" | "--proxy-prompt" | "--proxy-profile" | "--policy" => {
                 if action == Some("status") {
                     return Err("Use network set to change the selected transport or policy");
@@ -60,7 +62,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
                     "--tor" => Change::Transport(Some(proxy::Request::Ready(
                         oblivion_transport::Transport::Tor {},
                     ))),
-                    "--proxy" | "-x" => Change::Transport(Some(proxy::parse(
+                    "--proxy" | "-x" => Change::Transport(Some(proxy::argument(
                         values.next().ok_or("Missing proxy endpoint")?,
                     )?)),
                     "--proxy-prompt" => Change::Transport(None),
@@ -82,6 +84,13 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
     }
     if action == Some("set") && change.is_none() {
         return Err("Choose either a transport or a policy for this change");
+    }
+    if stdin {
+        let request = match change {
+            Some(Change::Transport(request)) => request,
+            _ => None,
+        };
+        change = Some(Change::Transport(Some(proxy::from_stdin(request)?)));
     }
     let safe = safe.ok_or("Choose a Safe with --safe NAME")?;
     oblivion_wire::session_title::validate(&safe)?;

@@ -5,6 +5,7 @@ use crate::run::Options;
 use oblivion_transport::Transport;
 use oblivion_wire::control::Operation;
 use oblivion_wire::control_client;
+use std::io::IsTerminal;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -84,6 +85,15 @@ pub trait Runtime: Controller {
     type Mark;
     fn slots(&self) -> Vec<Self::Slot>;
     fn password(&mut self, label: &'static str) -> Result<Zeroizing<Vec<u8>>>;
+    /// A proxy password piped to standard input with --password-stdin. Typed
+    /// into a terminal it would show, so a terminal uses the hidden prompt.
+    fn piped_password(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        let input = std::io::stdin();
+        if input.is_terminal() {
+            return Err("--password-stdin reads a password piped to Oblivion. In a terminal, leave it out and type the password when asked.".into());
+        }
+        Ok(crate::proxy::read_piped(input.lock())?)
+    }
     fn new_password(&mut self, label: &'static str) -> Result<Zeroizing<Vec<u8>>>;
     fn confirm(&mut self, word: &'static str) -> Result<bool>;
     fn now(&self) -> Self::Mark;

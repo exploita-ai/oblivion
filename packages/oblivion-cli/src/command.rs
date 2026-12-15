@@ -285,7 +285,7 @@ Network, scoped to an open Safe
   oblivion network status --safe SAFE --json
   oblivion network set --safe SAFE --policy open-internet|strict|offline
   oblivion network set --safe SAFE --tor
-  oblivion network set --safe SAFE -x socks5h://[USER:PASS@]HOST:PORT
+  oblivion network set --safe SAFE -x socks5h://[USER@]HOST:PORT [--password-stdin]
   oblivion network set --safe SAFE --proxy-prompt
   oblivion network set --safe SAFE --proxy-profile NAME
   oblivion network rule list --safe SAFE [--json]
@@ -304,7 +304,8 @@ Automatic lock
 
 Saved SOCKS5 profiles
   oblivion proxy list [--json]      Show profile names and public metadata
-  oblivion proxy add NAME [-x ENDPOINT]  Save a proxy with an optional private prompt
+  oblivion proxy add NAME [-x ENDPOINT [--password-stdin]]
+                                   Save a proxy; without -x, enter it at a private prompt
   oblivion proxy remove NAME       Remove a profile without changing active Safes
 
 Run options (before the agent)
@@ -312,7 +313,8 @@ Run options (before the agent)
   --name NAME                      Create a new named Safe
   --ephemeral                      Create a RAM-only Safe
   --tor                            Route through Tor
-  -x, --proxy socks5h://[USER:PASS@]HOST:PORT
+  -x, --proxy socks5h://[USER@]HOST:PORT
+  --password-stdin                 Read the proxy password from standard input
   --proxy-profile NAME             Select saved proxy inside the controller
   --policy open-internet|strict|offline
 
@@ -320,7 +322,8 @@ Agents: codex, claude, opencode2
 All arguments after the agent are passed unchanged inside the Safe.
 File copies review their prepared content before confirmation; --yes explicitly
 approves an unattended copy. The manager uses a private event/approval channel.
-Proxy USER without :PASS prompts privately for its password.
+A proxy password never goes in the command, where other programs can read it.
+Give USER@ and type the password when asked, or pipe it with --password-stdin.
 Use --proxy-prompt or proxy add NAME to enter HOST:PORT:USER:PASS privately.
 In an interactive agent: F7 opens Files, F9 opens Network. The agent keeps running.
 Esc returns from the trusted overlay. Function keys in pasted text are passed through.
