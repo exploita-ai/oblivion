@@ -232,7 +232,16 @@ pub fn prepare_environment() -> Result<()> {
     unsafe {
         std::env::set_var("OTUI_ASSET_ROOT", bundle.root.join(&bundle.manifest.assets));
     }
+    remove_opentui_diagnostics();
     Ok(())
+}
+
+/// The manager and its overlays inherit this environment. Like `set_var`
+/// above, this runs before the launcher starts a thread.
+fn remove_opentui_diagnostics() {
+    for name in oblivion_cli::command::OPENTUI_DIAGNOSTICS {
+        unsafe { std::env::remove_var(name) };
+    }
 }
 
 pub(crate) fn digest(path: &Path) -> Result<String> {
@@ -510,5 +519,50 @@ pub(crate) mod tests {
         fs::remove_dir(fixture.root.join("unlisted-empty-directory")).unwrap();
         fs::write(fixture.root.join("bin/oblivion-vm"), b"changed helper").unwrap();
         assert!(Bundle::stored(&fixture.root, &identity, test_platform()).is_err());
+    }
+
+    #[test]
+    fn manager_children_inherit_no_opentui_diagnostics() {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "desktop_bundle::tests::opentui_diagnostics_process",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OBLIVION_DIAGNOSTICS_FIXTURE", "1");
+        for name in oblivion_cli::command::OPENTUI_DIAGNOSTICS {
+            command.env(name, "/tmp/oblivion-opentui-canary");
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let environment = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            environment
+                .lines()
+                .any(|line| line == "OBLIVION_DIAGNOSTICS_FIXTURE=1")
+        );
+        for name in oblivion_cli::command::OPENTUI_DIAGNOSTICS {
+            let prefix = format!("{name}=");
+            assert!(
+                !environment.lines().any(|line| line.starts_with(&prefix)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Removing variables is unsound while other test threads run, so the
+    /// removal happens in its own process. A child then prints the C
+    /// environment that the manager and OpenTUI's native library would see.
+    #[test]
+    #[ignore = "subprocess fixture, invoked by manager_children_inherit_no_opentui_diagnostics"]
+    fn opentui_diagnostics_process() {
+        if std::env::var_os("OBLIVION_DIAGNOSTICS_FIXTURE").is_none() {
+            return;
+        }
+        remove_opentui_diagnostics();
+        let output = std::process::Command::new("/usr/bin/env").output().unwrap();
+        print!("{}", String::from_utf8(output.stdout).unwrap());
     }
 }

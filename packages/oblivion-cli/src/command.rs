@@ -11,6 +11,21 @@ pub const PRODUCT_VERSION: &str = match option_env!("OBLIVION_DESKTOP_VERSION") 
     _ => env!("CARGO_PKG_VERSION"),
 };
 
+/// OpenTUI writes raw input, native calls or its console to files, or leaves
+/// the manager's screens in the terminal scrollback, when one of these is set.
+/// Launchers remove them before they start the manager.
+pub const OPENTUI_DIAGNOSTICS: [&str; 9] = [
+    "OTUI_STDIN_LOG",
+    "OTUI_DEBUG",
+    "OTUI_DEBUG_FFI",
+    "OTUI_TRACE_FFI",
+    "OTUI_DUMP_CAPTURES",
+    "OTUI_GHOSTTY_LOG_LEVEL",
+    "OTUI_USE_ALTERNATE_SCREEN",
+    "SHOW_CONSOLE",
+    "DEBUG",
+];
+
 // Run/proxy options may own credentials. Deliberately no Debug implementation.
 pub enum Command<F, S> {
     Manager,

@@ -39,6 +39,9 @@ pub(crate) fn manager_command(layout: &Layout) -> Command {
         .env("OBLIVION_RUNTIME_MODE", "desktop")
         .env_remove("OBLIVION_LIVE_STORAGE")
         .env_remove("OBLIVION_SHOW_INTRO");
+    for name in crate::command::OPENTUI_DIAGNOSTICS {
+        command.env_remove(name);
+    }
     command
 }
 
