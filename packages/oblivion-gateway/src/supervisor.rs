@@ -1,9 +1,10 @@
 use oblivion_gateway::egress::Tools;
 use oblivion_transport::Transport;
 use oblivion_transport::policy::Access;
+use oblivion_transport::rules::{Refusals, Refused};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const FRAME_LIMIT: usize = 512 * 1024;
+// One JSON line of at most 32 refusals, each naming a hostname of up to 253 bytes.
+const REFUSED_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
@@ -40,6 +43,7 @@ enum Request {
     },
     Status {},
     Observe {},
+    Refused {},
     Shutdown {},
     TorInitialize {
         state: Option<String>,
@@ -98,6 +102,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
     let mut firewall = None;
     let mut access = Access::Strict;
     let mut transport_blocked = false;
+    // Kept only in this process's memory: the gateway VM and its RAM end
+    // when the Safe closes. Never logged, written or included in diagnostics.
+    let mut refused = Refusals::default();
     loop {
         if let Some(grant) = grant.as_mut() {
             if !transport_blocked && grant.poll_rotation(transport.as_ref(), tor.as_ref())? {
@@ -105,6 +112,10 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
             }
         }
         let bytes = channel.read(grant)?;
+        // Collect before any request can stop the connector and lose them.
+        if let Some(plane) = grant.as_mut().and_then(|grant| grant.plane.as_mut()) {
+            refused.merge(plane.refused(), Instant::now());
+        }
         let request: Request =
             serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid_request"))?;
         drop(bytes);
@@ -211,6 +222,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 if access == Access::Offline {
                     return Err(io::Error::other("offline_grant_denied"));
                 }
+                if let Some(tools) = &tools {
+                    refused.retain(tools);
+                }
                 *grant = Some(Grant::start(
                     &token,
                     transport,
@@ -249,6 +263,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 }
                 firewall = Some(crate::network::snapshot()?);
                 access = tools.access;
+                refused.retain(&tools);
                 *grant = Some(Grant::start(
                     &previous.token,
                     transport,
@@ -267,6 +282,21 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 }
             }
             Request::Status {} => {}
+            Request::Refused {} => {
+                #[derive(Serialize)]
+                struct Report {
+                    ok: bool,
+                    refused: Vec<Refused>,
+                }
+                channel.write(
+                    &serde_json::to_vec(&Report {
+                        ok: true,
+                        refused: refused.report(Instant::now()),
+                    })?,
+                    grant,
+                )?;
+                continue;
+            }
             Request::Observe {} => {
                 let isolated = firewall
                     .as_ref()
@@ -410,6 +440,8 @@ struct Plane {
     egress: Process,
     tools: Option<Process>,
     web: Process,
+    // Set after a failed collection: the reply stream may be out of step.
+    refusals_lost: bool,
 }
 
 impl Grant {
@@ -596,6 +628,30 @@ impl Plane {
             egress,
             tools,
             web,
+            refusals_lost: false,
+        })
+    }
+
+    /// Destinations the connector refused since the previous call. Best
+    /// effort: a slow or invalid reply loses only these names, never the grant.
+    fn refused(&mut self) -> Vec<Refused> {
+        let Some(control) = self.egress.control.as_mut().filter(|_| !self.refusals_lost) else {
+            return Vec::new();
+        };
+        let result = (|| {
+            control.set_read_timeout(Some(Duration::from_secs(1)))?;
+            control.write_all(b"R")?;
+            let mut bytes = Vec::new();
+            io::BufReader::new(Read::take(&*control, REFUSED_BYTES as u64 + 1))
+                .read_until(b'\n', &mut bytes)?;
+            if bytes.len() > REFUSED_BYTES || bytes.pop() != Some(b'\n') {
+                return Err(io::Error::other("invalid_refusals"));
+            }
+            serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid_refusals"))
+        })();
+        result.unwrap_or_else(|_: io::Error| {
+            self.refusals_lost = true;
+            Vec::new()
         })
     }
 

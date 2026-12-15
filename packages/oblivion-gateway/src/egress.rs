@@ -1,12 +1,13 @@
 use oblivion_transport::Transport;
 pub use oblivion_transport::policy::Tools;
 use oblivion_transport::policy::{Action, Destination};
+use oblivion_transport::rules::{Refusals, Refused};
 use serde::Deserialize;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -37,6 +38,9 @@ pub struct Credentials {
 pub struct Egress {
     credentials: Credentials,
     cancelled: CancellationToken,
+    // Destinations refused for want of a rule, in memory until the supervisor
+    // collects them. Never logged or written.
+    refused: Mutex<Refusals>,
 }
 
 impl Egress {
@@ -53,11 +57,19 @@ impl Egress {
         Ok(Self {
             credentials,
             cancelled: CancellationToken::new(),
+            refused: Mutex::default(),
         })
     }
 
     pub fn revoke(&self) {
         self.cancelled.cancel();
+    }
+
+    /// Hands over the refusals recorded since the previous call.
+    pub fn take_refused(&self) -> Vec<Refused> {
+        self.refused
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut refused| refused.take(Instant::now()))
     }
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener) -> io::Result<()> {
@@ -160,27 +172,22 @@ impl Egress {
             }
         };
         let port = client.read_u16().await?;
-        let destination = Destination::new(&host, port).ok();
-        let allowed = match (&destination, tools, web) {
-            (Some(destination), true, false) => self
-                .credentials
-                .tools
-                .as_ref()
-                .is_some_and(|tools| tools.decision(destination) == Action::Allow),
-            (Some(destination), false, true) => {
-                destination.port() == 443
-                    && destination.host().parse::<IpAddr>().is_err()
-                    && self
-                        .credentials
-                        .tools
-                        .as_ref()
-                        .is_some_and(|tools| tools.decision(destination) == Action::Allow)
-            }
-            _ => false,
-        };
+        // The web role reaches only HTTPS hostnames, whatever the rules say.
+        let destination = Destination::new(&host, port).ok().filter(|destination| {
+            tools || (destination.port() == 443 && destination.host().parse::<IpAddr>().is_err())
+        });
+        let decision = destination
+            .as_ref()
+            .zip(self.credentials.tools.as_ref())
+            .map(|(destination, tools)| tools.decision(destination));
         // Ask stays closed until the user adds an allow rule in the host manager.
         // No DNS or upstream TCP connection precedes this decision.
-        if !allowed {
+        if let (Some(Action::Ask), Some(destination)) = (decision, &destination) {
+            if let Ok(mut refused) = self.refused.lock() {
+                refused.record(destination, Instant::now());
+            }
+        }
+        if decision != Some(Action::Allow) {
             client.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Err(io::Error::other("destination_denied"));
         }

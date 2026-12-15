@@ -294,7 +294,8 @@ Network, scoped to an open Safe
   oblivion network rule remove --safe SAFE DESTINATION[:PORT]
   DESTINATION is a public hostname, *.domain for its subdomains, or a public
   IP address; PORT defaults to 443. Strict reaches only allowed destinations.
-  Block rules also apply in open-internet.
+  Block rules also apply in open-internet. rule list also shows what the Safe
+  recently blocked for want of a rule, kept in memory until the Safe closes.
 
 Automatic lock
   oblivion settings idle [--json]

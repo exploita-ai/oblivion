@@ -1,4 +1,5 @@
 use oblivion_transport::{Transport, egress, policy, proxy_profiles, rules};
+use std::time::{Duration, Instant};
 
 #[test]
 fn tool_policy_requires_an_explicit_current_access_mode() {
@@ -110,6 +111,7 @@ fn rule_commands_keep_one_strict_wire_shape_for_frontend_and_controller() {
         r#"{"action":"put","rule":{"destination":"api.example.com","port":443,"action":"allow"},"save":true}"#,
         r#"{"action":"remove","rule":{"destination":"*.example.com","port":8443,"action":"deny"},"save":false}"#,
         r#"{"action":"saved"}"#,
+        r#"{"action":"refused"}"#,
     ] {
         let command: rules::Command = serde_json::from_str(json).unwrap();
         assert_eq!(
@@ -124,6 +126,7 @@ fn rule_commands_keep_one_strict_wire_shape_for_frontend_and_controller() {
         r#"{"action":"put","rule":{"destination":"api.example.com","port":0,"action":"allow"},"save":true}"#,
         r#"{"action":"add","rule":{"destination":"api.example.com","port":443,"action":"allow"},"save":true}"#,
         r#"{"action":"saved","save":true}"#,
+        r#"{"action":"refused","save":false}"#,
     ] {
         assert!(
             serde_json::from_str::<rules::Command>(json).is_err(),
@@ -164,6 +167,165 @@ fn rule_status_reports_the_selected_rules_over_the_saved_ones() {
     let mut extra = encoded;
     extra["rules"] = serde_json::json!([]);
     assert!(serde_json::from_value::<rules::Status>(extra).is_err());
+}
+
+fn tools(access: &str, rules: serde_json::Value) -> policy::Tools {
+    serde_json::from_value(serde_json::json!({
+        "session": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "policy": {"version": 1, "rules": rules},
+        "access": access,
+    }))
+    .unwrap()
+}
+
+fn refused(destination: &str, port: u16, count: u32, age_seconds: u64) -> rules::Refused {
+    rules::Refused {
+        destination: destination.into(),
+        port,
+        count,
+        age_seconds,
+    }
+}
+
+fn listed(report: &[rules::Refused]) -> Vec<(String, u16, u32, u64)> {
+    report
+        .iter()
+        .map(|entry| {
+            (
+                entry.destination.clone(),
+                entry.port,
+                entry.count,
+                entry.age_seconds,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn refusals_count_each_destination_once_and_report_the_most_recent_first() {
+    let start = Instant::now();
+    let mut refusals = rules::Refusals::default();
+    let api = policy::Destination::new("API.Example.NET.", 443).unwrap();
+    refusals.record(&api, start);
+    refusals.record(
+        &policy::Destination::new("api.example.net", 8443).unwrap(),
+        start + Duration::from_secs(5),
+    );
+    refusals.record(&api, start + Duration::from_secs(10));
+    assert_eq!(
+        listed(&refusals.report(start + Duration::from_secs(70))),
+        [
+            ("api.example.net".into(), 443, 2, 60),
+            ("api.example.net".into(), 8443, 1, 65),
+        ]
+    );
+    // A report from the connector is checked again before it counts.
+    refusals.merge(
+        vec![
+            refused("api.example.net", 443, 3, 0),
+            refused("localhost", 443, 1, 0),
+            refused("10.0.2.2", 1080, 1, 0),
+            refused("cdn.example.org", 0, 1, 0),
+            refused("cdn.example.org", 443, 0, 0),
+            refused("cdn.example.org", 80, 1, 5),
+        ],
+        start + Duration::from_secs(70),
+    );
+    assert_eq!(
+        listed(&refusals.take(start + Duration::from_secs(70))),
+        [
+            ("api.example.net".into(), 443, 5, 0),
+            ("cdn.example.org".into(), 80, 1, 5),
+            ("api.example.net".into(), 8443, 1, 65),
+        ]
+    );
+    assert!(refusals.report(start).is_empty());
+}
+
+#[test]
+fn refusals_keep_a_fixed_number_and_drop_the_oldest() {
+    let start = Instant::now();
+    let mut refusals = rules::Refusals::default();
+    for index in 0..rules::REFUSED_LIMIT + 8 {
+        let destination =
+            policy::Destination::new(&format!("host-{index}.example.net"), 443).unwrap();
+        refusals.record(&destination, start + Duration::from_secs(index as u64));
+    }
+    let report = refusals.report(start + Duration::from_secs(100));
+    assert_eq!(report.len(), rules::REFUSED_LIMIT);
+    assert_eq!(
+        report[0].destination,
+        format!("host-{}.example.net", rules::REFUSED_LIMIT + 7)
+    );
+    assert_eq!(report.last().unwrap().destination, "host-8.example.net");
+    // An entry older than all kept ones does not push a newer one out.
+    refusals.merge(
+        vec![refused("late.example.net", 443, 1, 99)],
+        start + Duration::from_secs(100),
+    );
+    assert!(
+        !refusals
+            .report(start)
+            .iter()
+            .any(|entry| entry.destination == "late.example.net")
+    );
+    let mut report = Vec::new();
+    for _ in 0..rules::REFUSED_LIMIT + 1 {
+        report.push(refused("flood.example.net", 443, u32::MAX, 0));
+    }
+    refusals.merge(report, start + Duration::from_secs(100));
+    let flood = refusals.report(start + Duration::from_secs(100));
+    assert_eq!(flood[0].count, u32::MAX);
+    assert_eq!(flood.len(), rules::REFUSED_LIMIT);
+}
+
+#[test]
+fn only_destinations_that_no_rule_settles_stay_refused() {
+    let start = Instant::now();
+    let report = || {
+        vec![
+            refused("api.example.net", 443, 1, 0),
+            refused("chat.example.net", 443, 1, 0),
+            refused("cdn.example.org", 443, 1, 0),
+            refused("ab.chatgpt.com", 443, 1, 0),
+            refused("printer.local", 443, 1, 0),
+        ]
+    };
+    let strict = tools(
+        "strict",
+        serde_json::json!([
+            {"destination": "api.example.net", "port": 443, "action": "allow"},
+            {"destination": "*.example.org", "port": 443, "action": "deny"},
+        ]),
+    );
+    let names = |report: Vec<rules::Refused>| -> Vec<String> {
+        report.into_iter().map(|entry| entry.destination).collect()
+    };
+    assert_eq!(
+        names(rules::unsettled_only(report(), &strict)),
+        ["chat.example.net"]
+    );
+    for access in ["open", "offline"] {
+        assert!(rules::unsettled_only(report(), &tools(access, serde_json::json!([]))).is_empty());
+    }
+    let mut refusals = rules::Refusals::default();
+    refusals.merge(report(), start);
+    refusals.retain(&strict);
+    assert_eq!(names(refusals.report(start)), ["chat.example.net"]);
+    let blocked: rules::Blocked = serde_json::from_value(serde_json::json!({
+        "refused": [{"destination": "chat.example.net", "port": 443, "count": 2, "age_seconds": 30}]
+    }))
+    .unwrap();
+    assert_eq!(
+        listed(&blocked.refused),
+        [("chat.example.net".into(), 443, 2, 30)]
+    );
+    assert!(
+        serde_json::from_value::<rules::Blocked>(serde_json::json!({
+            "refused": [{"destination": "chat.example.net", "port": 443, "count": 2, "age_seconds": 30, "path": "/"}]
+        }))
+        .is_err()
+    );
 }
 
 #[test]

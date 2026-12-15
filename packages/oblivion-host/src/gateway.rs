@@ -3,6 +3,7 @@ use crate::vm::{self, Role};
 use oblivion_host::channel::Channel;
 use oblivion_transport::Transport;
 use oblivion_transport::policy::Tools;
+use oblivion_transport::rules::{REFUSED_LIMIT, Refused};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -35,6 +36,7 @@ enum Request<'a> {
     },
     Check {},
     Observe {},
+    Refused {},
     Stop {},
 }
 
@@ -79,6 +81,18 @@ pub fn observation() -> Result<Observation> {
     send(&mut channel, b"{\"operation\":\"observe\"}")?;
     serde_json::from_slice(&receive(&mut channel)?)
         .map_err(|_| Error("invalid_gateway_observation"))
+}
+
+/// Destinations this Safe's gateway refused for want of an allow rule. The
+/// gateway keeps them only in memory; nothing here writes or logs them.
+pub fn refused() -> Result<Vec<Refused>> {
+    let stream = UnixStream::connect(&socket()).map_err(|_| Error("gateway_unavailable"))?;
+    peer(&stream, 0)?;
+    let mut channel = Channel::new(&stream, Duration::from_secs(4));
+    send(&mut channel, b"{\"operation\":\"refused\"}")?;
+    let report: oblivion_transport::rules::Blocked = serde_json::from_slice(&receive(&mut channel)?)
+        .map_err(|_| Error("invalid_gateway_refusals"))?;
+    Ok(report.refused)
 }
 
 fn observe(stream: &UnixStream) -> Result<Observed> {
@@ -363,6 +377,25 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     )?;
                     continue;
                 }
+                if matches!(request, Request::Refused {}) {
+                    #[derive(Deserialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Report {
+                        ok: bool,
+                        refused: Vec<Refused>,
+                    }
+                    let mut private = Channel::new(&stream, Duration::from_secs(10));
+                    send(&mut private, b"{\"operation\":\"refused\"}")?;
+                    let report: Report = serde_json::from_slice(&receive(&mut private)?)
+                        .map_err(|_| Error("invalid_gateway_refusals"))?;
+                    require(report.ok && report.refused.len() <= REFUSED_LIMIT, "invalid_gateway_refusals")?;
+                    send(
+                        &mut Channel::new(&client, Duration::from_secs(2)),
+                        &serde_json::to_vec(&oblivion_transport::rules::Blocked { refused: report.refused })
+                            .map_err(|_| Error("gateway_encode_failed"))?,
+                    )?;
+                    continue;
+                }
                 if let Request::TransportChange { transport: selected } = &request {
                     require(network || matches!(selected, Transport::Tor {}), "external_proxy_requires_network")?;
                     if matches!(selected, Transport::Tor {}) && saved.is_none() {
@@ -434,7 +467,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         true
                     }
                     Request::Check {} => active,
-                    Request::Stop {} | Request::Observe {} | Request::TransportChange { .. } => unreachable!(),
+                    Request::Stop {} | Request::Observe {} | Request::Refused {} | Request::TransportChange { .. } => unreachable!(),
                 };
                 exchange(
                     &stream,

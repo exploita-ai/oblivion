@@ -3,9 +3,9 @@
 use crate::controller::{self, AppMode, Call, Result};
 use crate::{proxy, run};
 use oblivion_transport::policy::{Access, Action, Rule};
-use oblivion_transport::rules;
+use oblivion_transport::rules::{self, Refused};
 use oblivion_wire::control::Operation;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{IpAddr, Ipv6Addr};
 use zeroize::Zeroizing;
@@ -269,11 +269,27 @@ pub fn execute<R: run::Runtime>(
     let status = read_status(runtime, opened.slot, &id)?;
     if command.rules {
         let current: RuleStatus = decode(&status)?;
+        let blocked: rules::Blocked = decode(&runtime.request(Call {
+            operation: Operation::NetworkPolicy,
+            slot: Some(opened.slot),
+            session: None,
+            expected_session: Some(&id),
+            secret: &serde_json::to_vec(&rules::Command::Refused {})?,
+        })?)?;
         if command.json {
+            #[derive(Serialize)]
+            struct Listing<'a> {
+                #[serde(flatten)]
+                status: &'a rules::Status,
+                refused: &'a [Refused],
+            }
             writeln!(
                 output,
                 "{}",
-                serde_json::to_string(&current.network_policy)?
+                serde_json::to_string(&Listing {
+                    status: &current.network_policy,
+                    refused: &blocked.refused,
+                })?
             )?;
             return Ok(0);
         }
@@ -284,16 +300,37 @@ pub fn execute<R: run::Runtime>(
                 Action::Ask => "Ask",
                 Action::Deny => "Block",
             };
-            if rule.destination().parse::<Ipv6Addr>().is_ok() {
-                writeln!(output, "{action}\t[{}]:{}", rule.destination(), rule.port())?;
-            } else {
-                writeln!(output, "{action}\t{}:{}", rule.destination(), rule.port())?;
-            }
+            writeln!(
+                output,
+                "{action}\t{}",
+                target(rule.destination(), rule.port())
+            )?;
         }
         if rules.is_empty() {
             writeln!(diagnostics, "This Safe has no network rules.")?;
         }
-        if current.safe_access.current == Access::Strict
+        if !blocked.refused.is_empty() {
+            if !rules.is_empty() {
+                writeln!(output)?;
+            }
+            writeln!(output, "Recently blocked")?;
+            for entry in &blocked.refused {
+                writeln!(
+                    output,
+                    "{}\t{}\t{}",
+                    target(&entry.destination, entry.port),
+                    match entry.count {
+                        1 => "once".to_owned(),
+                        count => format!("{count} times"),
+                    },
+                    ago(entry.age_seconds)
+                )?;
+            }
+            writeln!(
+                diagnostics,
+                "No rule allows these destinations. Allow one with oblivion network rule allow --safe SAFE DESTINATION[:PORT]. Oblivion keeps them only in memory until the Safe closes."
+            )?;
+        } else if current.safe_access.current == Access::Strict
             && !rules.iter().any(|rule| rule.action() == Action::Allow)
         {
             writeln!(
@@ -329,6 +366,24 @@ pub fn execute<R: run::Runtime>(
         return Ok(1);
     }
     Ok(0)
+}
+
+fn target(destination: &str, port: u16) -> String {
+    if destination.parse::<Ipv6Addr>().is_ok() {
+        format!("[{destination}]:{port}")
+    } else {
+        format!("{destination}:{port}")
+    }
+}
+
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "less than a minute ago".to_owned(),
+        60..120 => "1 minute ago".to_owned(),
+        120..3600 => format!("{} minutes ago", seconds / 60),
+        3600..7200 => "1 hour ago".to_owned(),
+        _ => format!("{} hours ago", seconds / 3600),
+    }
 }
 
 fn read_status<R: run::Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Result<String> {

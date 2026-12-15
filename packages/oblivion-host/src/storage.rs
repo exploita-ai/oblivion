@@ -1677,6 +1677,11 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             require(bytes.len() <= 4096, "invalid_secret_length")?;
             let command =
                 serde_json::from_slice(&bytes).map_err(|_| Error("invalid_network_command"))?;
+            if matches!(command, network::Command::Refused {}) {
+                let blocked = oblivion_transport::rules::Blocked { refused: refused_destinations()? };
+                println!("{}", serde_json::to_string(&blocked).map_err(|_| Error("encode_failed"))?);
+                return Ok(());
+            }
             config.change_network_policy(command)
         }
         "transfers" => {
@@ -2109,6 +2114,17 @@ fn session_policy(id: &str, access: Access) -> Result<Tools> {
     })
 }
 
+/// What this Safe's running gateway refused and no rule settles yet. A Safe
+/// without a running gateway has none: they end with the gateway's memory.
+fn refused_destinations() -> Result<Vec<oblivion_transport::rules::Refused>> {
+    let Some((id, _)) = session_info()? else { return Ok(Vec::new()) };
+    if crate::gateway::state()? != "active" {
+        return Ok(Vec::new());
+    }
+    let tools = session_policy(&id, crate::safe_access_store::status(true)?.current)?;
+    Ok(oblivion_transport::rules::unsettled_only(crate::gateway::refused()?, &tools))
+}
+
 fn backup_origin(id: &str) -> Result<oblivion_host::safe_origin::Origin> {
     if let Some(record) = agent_safe_records()?.into_iter().find(|record| record.id == id) {
         return Ok(oblivion_host::safe_origin::Origin::AgentCreated { record: record.origin() });
@@ -2276,6 +2292,7 @@ impl Config {
         let restore = matches!(command, network::Command::Saved {});
         let mut policy = if restore { saved } else { selected.or(saved) }.unwrap_or_default();
         let save = match command {
+            network::Command::Refused {} => return Err(Error("invalid_network_command")),
             network::Command::Saved {} => false,
             network::Command::Put { rule, save } => {
                 require(

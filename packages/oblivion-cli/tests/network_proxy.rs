@@ -368,6 +368,9 @@ fn rules(access: &str, rules: Value) -> String {
         "network_policy":{"policy":{"version":1,"rules":rules},"enabled":true,"temporary":false}})
     .to_string()
 }
+fn blocked(refused: Value) -> String {
+    json!({ "refused": refused }).to_string()
+}
 
 #[test]
 fn rule_destinations_are_validated_and_canonical_before_any_request() {
@@ -409,6 +412,7 @@ fn rule_destinations_are_validated_and_canonical_before_any_request() {
             state("persistent", true),
             String::new(),
             rules("strict", json!([])),
+            blocked(json!([])),
         ]);
         network::execute(
             &mut runtime,
@@ -505,7 +509,7 @@ fn rules_follow_the_archive_mode_and_warn_only_a_running_agent() {
             "strict",
             json!([{"destination":"api.example.com","port":443,"action":"allow"}]),
         );
-        let mut runtime = Runtime::new(vec![host, String::new(), after]);
+        let mut runtime = Runtime::new(vec![host, String::new(), after, blocked(json!([]))]);
         let mut output = vec![];
         let mut diagnostics = vec![];
         let command =
@@ -514,12 +518,17 @@ fn rules_follow_the_archive_mode_and_warn_only_a_running_agent() {
             network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap(),
             0
         );
-        assert_eq!(runtime.sent.len(), 3);
+        assert_eq!(runtime.sent.len(), 4);
         for call in &runtime.sent[1..] {
             assert_eq!(call.slot, Some(2));
             assert_eq!(call.expected.as_deref(), Some(ID));
         }
         assert_eq!(runtime.sent[2].operation, Operation::Status);
+        assert_eq!(runtime.sent[3].operation, Operation::NetworkPolicy);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&runtime.sent[3].body).unwrap(),
+            json!({"action":"refused"})
+        );
         assert_eq!(
             serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap()["save"],
             mode == "persistent"
@@ -550,6 +559,7 @@ fn removing_a_rule_sends_the_exact_saved_rule_or_changes_nothing() {
             "open",
             json!([{"destination":"api.example.com","port":443,"action":"allow"}]),
         ),
+        blocked(json!([])),
     ]);
     let mut output = vec![];
     let command =
@@ -586,19 +596,24 @@ fn rule_listing_prints_plain_rules_or_the_controller_policy_as_json() {
     let mut runtime = Runtime::new(vec![
         state("persistent", true),
         rules("strict", saved.clone()),
+        blocked(json!([])),
     ]);
     let mut output = vec![];
     let mut diagnostics = vec![];
     let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
     network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap();
-    assert_eq!(runtime.sent.len(), 2);
+    assert_eq!(runtime.sent.len(), 3);
     assert_eq!(
         String::from_utf8(output).unwrap(),
         "Allow\tapi.example.com:443\nBlock\t[2606:4700:4700::1111]:853\n"
     );
     assert!(diagnostics.is_empty());
 
-    let mut runtime = Runtime::new(vec![state("persistent", true), rules("strict", json!([]))]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("strict", json!([])),
+        blocked(json!([])),
+    ]);
     let mut output = vec![];
     let mut diagnostics = vec![];
     let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
@@ -611,13 +626,14 @@ fn rule_listing_prints_plain_rules_or_the_controller_policy_as_json() {
     let mut runtime = Runtime::new(vec![
         state("persistent", true),
         rules("open", saved.clone()),
+        blocked(json!([])),
     ]);
     let mut output = vec![];
     let command = network::parse(&args(&["rule", "list", "--safe", "GB", "--json"])).unwrap();
     network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&output).unwrap(),
-        json!({"policy":{"version":1,"rules":saved},"enabled":true,"temporary":false})
+        json!({"policy":{"version":1,"rules":saved},"enabled":true,"temporary":false,"refused":[]})
     );
 
     for invalid in [
@@ -628,6 +644,68 @@ fn rule_listing_prints_plain_rules_or_the_controller_policy_as_json() {
         ),
     ] {
         let mut runtime = Runtime::new(vec![state("persistent", true), invalid]);
+        let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+        let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.to_string(), "invalid_network_status");
+    }
+}
+
+#[test]
+fn rule_listing_adds_what_the_safe_recently_blocked() {
+    let refused = json!([
+        {"destination":"api.example.net","port":443,"count":3,"age_seconds":125},
+        {"destination":"2606:4700:4700::1111","port":853,"count":1,"age_seconds":4},
+        {"destination":"cdn.example.org","port":8443,"count":12,"age_seconds":7300},
+    ]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules(
+            "strict",
+            json!([{"destination":"*.example.com","port":443,"action":"deny"}]),
+        ),
+        blocked(refused.clone()),
+    ]);
+    let mut output = vec![];
+    let mut diagnostics = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap();
+    assert_eq!(runtime.sent[2].operation, Operation::NetworkPolicy);
+    assert_eq!(runtime.sent[2].expected.as_deref(), Some(ID));
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Block\t*.example.com:443\n\nRecently blocked\n\
+         api.example.net:443\t3 times\t2 minutes ago\n\
+         [2606:4700:4700::1111]:853\tonce\tless than a minute ago\n\
+         cdn.example.org:8443\t12 times\t2 hours ago\n"
+    );
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(diagnostics.contains("oblivion network rule allow --safe SAFE"));
+    assert!(diagnostics.contains("only in memory until the Safe closes"));
+    assert!(!diagnostics.contains("Strict blocks every destination"));
+
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("strict", json!([])),
+        blocked(refused.clone()),
+    ]);
+    let mut output = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB", "--json"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap(),
+        json!({"policy":{"version":1,"rules":[]},"enabled":true,"temporary":false,"refused":refused})
+    );
+
+    for invalid in [
+        json!({"refused":[{"destination":"api.example.net","port":443,"count":1}]}).to_string(),
+        json!({"refused":[],"extra":true}).to_string(),
+        String::new(),
+    ] {
+        let mut runtime = Runtime::new(vec![
+            state("persistent", true),
+            rules("strict", json!([])),
+            invalid,
+        ]);
         let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
         let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
         assert_eq!(error.to_string(), "invalid_network_status");

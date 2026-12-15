@@ -61,6 +61,7 @@ async fn configured_fixture(
             )
         },
         cancelled: CancellationToken::new(),
+        refused: Mutex::default(),
     });
     let server = tokio::spawn(egress.clone().serve(listener));
     let client = TcpStream::connect(address).await.unwrap();
@@ -434,6 +435,60 @@ async fn tools_policy_and_reserved_addresses_fail_before_contacting_the_proxy() 
             server.await.unwrap().unwrap();
         }
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn only_destinations_without_a_rule_are_kept_as_refused_until_collected() {
+    use futures_util::FutureExt;
+    timeout(Duration::from_secs(5), async {
+        let (egress, client, upstream, server) = configured_fixture(
+            false,
+            Some(tools(json!([
+                {"destination": "blocked.example.com", "port": 443, "action": "deny"}
+            ]))),
+        )
+        .await;
+        let address = client.peer_addr().unwrap();
+        drop(client);
+        for (user, host, port) in [
+            (TOOLS_USER, b"API.Example.NET.".as_slice(), 443),
+            (TOOLS_USER, b"api.example.net".as_slice(), 443),
+            (TOOLS_USER, b"api.example.net".as_slice(), 8443),
+            (TOOLS_USER, b"blocked.example.com".as_slice(), 443),
+            (TOOLS_USER, b"ab.chatgpt.com".as_slice(), 443),
+            (TOOLS_USER, b"127.0.0.1".as_slice(), 443),
+            (TOOLS_USER, b"printer.local".as_slice(), 443),
+            (WEB_USER, b"web.example.org".as_slice(), 80),
+            (WEB_USER, b"web.example.org".as_slice(), 443),
+        ] {
+            let mut client = TcpStream::connect(address).await.unwrap();
+            assert_eq!(authenticate_as(&mut client, user, TOKEN.as_bytes()).await, [1, 0]);
+            request(&mut client, host, port).await;
+            let mut reply = [0; 10];
+            client.read_exact(&mut reply).await.unwrap();
+            assert_eq!(reply[1], 2);
+        }
+        assert!(upstream.accept().now_or_never().is_none());
+        let mut refused: Vec<_> = egress
+            .take_refused()
+            .into_iter()
+            .map(|entry| (entry.destination, entry.port, entry.count))
+            .collect();
+        refused.sort();
+        assert_eq!(
+            refused,
+            [
+                ("api.example.net".into(), 443, 2),
+                ("api.example.net".into(), 8443, 1),
+                ("web.example.org".into(), 443, 1),
+            ]
+        );
+        assert!(egress.take_refused().is_empty());
+        egress.revoke();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

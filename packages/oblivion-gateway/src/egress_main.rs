@@ -76,12 +76,23 @@ async fn run() -> io::Result<()> {
     control.get_mut().write_all(b"{\"ready\":true}\n").await?;
     let service = egress.clone().serve(listener);
     tokio::pin!(service);
-    tokio::select! {
-        biased;
-        _ = control.read_u8() => {},
-        _ = termination.recv() => {},
-        _ = interruption.recv() => {},
-        result = &mut service => return result,
+    // The supervisor sends R to collect the destinations refused since its
+    // last request, as one JSON line. Any other byte or a closed channel revokes.
+    loop {
+        tokio::select! {
+            biased;
+            request = control.read_u8() => {
+                if request.ok() != Some(b'R') {
+                    break;
+                }
+                let mut reply = serde_json::to_vec(&egress.take_refused())?;
+                reply.push(b'\n');
+                control.get_mut().write_all(&reply).await?;
+            },
+            _ = termination.recv() => break,
+            _ = interruption.recv() => break,
+            result = &mut service => return result,
+        }
     }
     egress.revoke();
     service.await
