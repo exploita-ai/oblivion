@@ -9,6 +9,14 @@ pub struct Exported {
     pub bytes: u64,
 }
 
+/// The size of the backup file. The controller refuses a restore that does not
+/// fit before it records a transaction or creates its copy.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    pub bytes: u64,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Imported {
@@ -95,7 +103,7 @@ pub fn volume_size(bytes: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Finish, Status, volume_size};
+    use super::{Finish, Import, Status, volume_size};
     use crate::slot::Slot;
     use serde_json::{Value, json};
 
@@ -135,6 +143,23 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn import_request_carries_only_the_backup_size() {
+        let body = json!({"bytes":33554432});
+        assert_eq!(
+            serde_json::from_value::<Import>(body.clone())
+                .unwrap()
+                .bytes,
+            33554432
+        );
+        for key in ["path", "transaction", "slot", "maximum"] {
+            let mut invalid = body.clone();
+            invalid[key] = json!("not authority");
+            assert!(serde_json::from_value::<Import>(invalid).is_err());
+        }
+        assert!(serde_json::from_value::<Import>(json!({})).is_err());
     }
 
     #[test]

@@ -1155,7 +1155,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
         request.operation,
         Operation::InitGeneral
             | Operation::FamilyPasswordChange | Operation::FamilyPasswordRecover
-            | Operation::BackupExportBegin | Operation::BackupImportFinish
+            | Operation::BackupExportBegin | Operation::BackupImportBegin | Operation::BackupImportFinish
 
             | Operation::Unlock
             | Operation::UnlockReadOnly
@@ -1659,6 +1659,7 @@ mod family_tests {
             ("backup-attach", Some(id.clone()), Some(id.clone()), Vec::new(), "invalid_backup_request"),
             ("backup-attach", Some(id.clone()), None, vec![b'x'], "unexpected_secret"),
             ("backup-import-begin", Some(id.clone()), None, Vec::new(), "invalid_session_argument"),
+            ("backup-import-begin", None, None, Vec::new(), "unexpected_secret"),
             ("backup-import-finish", None, None, Vec::new(), "unexpected_secret"),
             ("backup-status", None, Some(id.clone()), Vec::new(), "invalid_backup_request"),
         ];

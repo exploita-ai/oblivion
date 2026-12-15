@@ -570,7 +570,10 @@ fn full_import_finishes_once_with_the_original_password_after_the_verified_recei
     assert_eq!(runtime.prompts, ["Original Safe password"]);
     assert_eq!(runtime.sent[1].operation, Operation::BackupImportBegin);
     assert_eq!(runtime.sent[1].slot, Some(3));
-    assert!(runtime.sent[1].body.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap(),
+        json!({"bytes":33554432})
+    );
     assert_eq!(runtime.sent[3].operation, Operation::BackupImportFinish);
     assert_eq!(runtime.sent[3].slot, Some(3));
     assert!(!String::from_utf8(output).unwrap().contains("CANARY"));
@@ -656,6 +659,35 @@ fn malformed_preparation_and_insufficient_import_capacity_cancel_only_the_prepar
         runtime.sent.last().unwrap().operation,
         Operation::BackupCancel
     );
+}
+
+#[test]
+fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
+    let mut runtime = Runtime::copy(vec![state("persistent")]);
+    runtime.endpoint.as_mut().unwrap().bytes = 2 * 1024 * 1024 * 1024;
+    runtime
+        .responses
+        .push_back(Err("insufficient_restore_space"));
+    assert_eq!(
+        copy(&mut runtime, false).unwrap_err().to_string(),
+        "insufficient_restore_space"
+    );
+    assert_eq!(runtime.sent.len(), 2);
+    assert_eq!(runtime.sent[1].operation, Operation::BackupImportBegin);
+    assert_eq!(runtime.sent[1].slot, Some(3));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap(),
+        json!({"bytes":2147483648u64})
+    );
+    // No transaction was recorded, so there is nothing to cancel or discard.
+    assert!(
+        !runtime
+            .sent
+            .iter()
+            .any(|call| call.operation == Operation::BackupCancel)
+    );
+    assert_eq!(runtime.endpoint.as_ref().unwrap().hooks, ["prepare-import"]);
+    assert!(runtime.prompts.is_empty());
 }
 
 #[test]

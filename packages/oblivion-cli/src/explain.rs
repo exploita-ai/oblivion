@@ -58,6 +58,9 @@ pub fn explain(error: &str) -> String {
             "There is not enough memory to open another Safe. Close one you are not using and retry."
         }
         "insufficient_space" => "The encrypted archive has no room for this Safe.",
+        "insufficient_restore_space" => {
+            "The encrypted archive has no room to restore this backup. Nothing was imported."
+        }
         "safe_not_found" => "There is no Safe with this ID. Run oblivion status to list your Safes.",
         "safe_must_be_closed" => "This Safe is open. Run oblivion close NAME first.",
         "output_exists" => "A file with this name already exists. Nothing was replaced. Choose another name.",
@@ -501,6 +504,7 @@ mod tests {
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
+        assert!(explain("insufficient_restore_space").contains("Nothing was imported"));
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
         assert_eq!(

@@ -128,9 +128,12 @@ pub(crate) fn begin_export(id: &str, source: &File) -> Result<backup::Exported> 
     Ok(result)
 }
 
-pub(crate) fn begin_import() -> Result<backup::Imported> {
+pub(crate) fn begin_import(bytes: u64) -> Result<backup::Imported> {
     admission()?;
     let maximum = crate::storage::restore_budget()?;
+    // A backup that cannot fit is refused before its catalog entry or copy
+    // exists, so it leaves nothing to discard.
+    require(bytes <= maximum, "insufficient_restore_space")?;
     let transaction = crate::storage::random_id()?;
     let result = backup::Imported { transaction: transaction.clone(), maximum };
     write(&Record { version: 1, host_opening: crate::storage::share_export_host()?, created: now(), maximum,

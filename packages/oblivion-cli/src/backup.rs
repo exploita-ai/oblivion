@@ -138,12 +138,15 @@ where
                 diagnostics,
                 "Restore the complete Safe with its original identity and saved logins. It will remain offline after restoration."
             )?;
+            // The controller refuses a backup that does not fit before it
+            // records a transaction, so such a refusal leaves nothing behind.
             let response = runtime.request(Call {
                 operation: Operation::BackupImportBegin,
                 slot: Some(slot),
                 session: None,
                 expected_session: None,
-                secret: &[],
+                secret: &serde_json::to_vec(&backup::Import { bytes })
+                    .map_err(|_| "invalid_backup_request")?,
             })?;
             let prepared: backup::Imported =
                 serde_json::from_str(&response).map_err(|_| "invalid_backup_preparation")?;

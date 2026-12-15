@@ -970,7 +970,10 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             Ok(())
         }
         "backup-import-begin" => {
-            let result = crate::backup_host::begin_import()?;
+            let request: oblivion_host::backup::Import = serde_json::from_slice(&read_storage_request(1024)?)
+                .map_err(|_| Error("invalid_backup_request"))?;
+            require(oblivion_host::backup::volume_size(request.bytes), "invalid_backup_request")?;
+            let result = crate::backup_host::begin_import(request.bytes)?;
             println!("{}", serde_json::to_string(&result).map_err(|_| Error("encode_failed"))?);
             Ok(())
         }
