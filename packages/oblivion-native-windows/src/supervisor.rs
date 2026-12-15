@@ -510,11 +510,31 @@ fn acquire_as(
     deadline: Instant,
 ) -> Result<Lease> {
     let identity = settings.storage_identity();
-    let election = Election::acquire(settings.runtime_id(), &identity, &stop, deadline)?;
+    let (election, previous) = loop {
+        let election = Election::acquire(settings.runtime_id(), &identity, &stop, deadline)?;
+        let previous = Journal::read(settings, &identity)?;
+        // A live supervisor holds the journal and settles its idle check or
+        // its stop on its own, within seconds: wait for that. Only a phase
+        // whose supervisor is gone needs recovery.
+        if previous.as_ref().is_some_and(|record| {
+            matches!(
+                record.phase,
+                Phase::Quiescing | Phase::StopRequested | Phase::Stopped
+            )
+        }) && matches!(
+            Journal::writer(settings, &identity, false),
+            Err(Error("supervision_journal_busy"))
+        ) {
+            drop(election);
+            check(&stop, deadline)?;
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        break (election, previous);
+    };
     // Maintenance owns this same mutex. Do not pin old software while waiting
     // for an update/collection to release it.
     let verified = settings.verify()?;
-    let previous = Journal::read(settings, &identity)?;
     if matches!(boot, Boot::Initialize { .. }) {
         if previous.as_ref().is_some_and(|record| {
             record.phase != Phase::Stopped
