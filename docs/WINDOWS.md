@@ -32,8 +32,8 @@ other text is stored. When the helper exits during startup, or startup times
 out (`runtime_ready_timeout`), that code is saved with Recovery in the private
 supervision journal. `oblivion status`, starting a Safe and `runtime start`
 then fail with that code and a plain explanation, for example "The controller
-VM could not start: ... Run oblivion runtime recover, then try again.
-(invalid_hcs_properties)". A supervisor in Recovery whose helper has exited
+VM needs recovery: ... Run oblivion runtime recover, then try again.
+(invalid_hcs_properties)". The same applies to a stop that got no answer. A supervisor in Recovery whose helper has exited
 and whose last client has gone exits too, so it never keeps the release, the
 configuration or the journal open; the journal's Recovery record remains the
 admission fence.

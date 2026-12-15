@@ -118,6 +118,12 @@ fn execute(
         Command::Controller(command) => {
             controller::execute(runtime, command, &mut std::io::stdout().lock())
         }
+        // Typed by a person, init/unlock/ephemeral keep Oblivion open until
+        // oblivion lock, as on macOS and Linux. The manager's own commands
+        // (it sets OBLIVION_LAUNCHER) end with the manager's last client.
+        Command::Storage(command) if std::env::var_os("OBLIVION_LAUNCHER").is_none() => {
+            storage::execute_standalone(runtime, command)
+        }
         Command::Storage(command) => storage::execute(runtime, command),
         Command::Run(options) => {
             let options = options.resolve_transport(|request| proxy::complete(request, runtime))?;

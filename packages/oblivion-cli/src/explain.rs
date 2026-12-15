@@ -209,6 +209,16 @@ fn controller_failure(code: &str, next: &str) -> Option<String> {
         .map(|reason| format!("The controller VM could not start: {reason} {next} ({code})"))
 }
 
+/// A recorded failure, from its start or from its stop: either way the next
+/// step is recovery.
+fn controller_recovery(code: &str) -> Option<String> {
+    controller_start(code).map(|reason| {
+        format!(
+            "The controller VM needs recovery: {reason} Run oblivion runtime recover, then try again. ({code})"
+        )
+    })
+}
+
 /// A first start that failed during install.cmd. Setup keeps the unfinished
 /// installation; `cleaned` says it already removed what the attempt created.
 pub fn windows_setup_start(code: &str, cleaned: bool) -> String {
@@ -234,7 +244,7 @@ pub fn windows_setup(code: &str) -> String {
 /// by running install.cmd, so these codes say that. Other codes keep the
 /// shared text.
 pub fn windows(error: &str) -> String {
-    if let Some(text) = controller_failure(error, "Run oblivion runtime recover, then try again.") {
+    if let Some(text) = controller_recovery(error) {
         return text;
     }
     let text = match error {
@@ -421,7 +431,7 @@ mod tests {
             assert!(reason.ends_with('.') && !reason.contains(code), "{reason}");
             let text = windows(code);
             assert!(
-                text.starts_with("The controller VM could not start: "),
+                text.starts_with("The controller VM needs recovery: "),
                 "{text}"
             );
             assert!(
@@ -443,7 +453,7 @@ mod tests {
         }
         assert_eq!(
             windows("invalid_hcs_properties"),
-            "The controller VM could not start: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
+            "The controller VM needs recovery: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
         // Other setup codes keep their own text.
