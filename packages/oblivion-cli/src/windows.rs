@@ -594,12 +594,21 @@ impl Runtime {
             secret: &[],
         });
         let closed = channel.close();
-        // A lock or the automatic lock closed the Safe under the agent: say so,
-        // as on macOS and Linux, once the controller confirms it is closed.
-        if result
+        // The controller no longer knows this attachment: a lock or the
+        // automatic lock closed the Safe under the agent. As on macOS and
+        // Linux, the refused release is not the error to report.
+        let stale_release = released
             .as_ref()
-            .is_err_and(|error| channel_lost(error.as_ref()))
-            && released.is_err()
+            .is_err_and(|error| error.to_string() == "session_changed");
+        if !stale_release {
+            return result.and_then(|code| released.and(closed.map_err(Into::into)).map(|_| code));
+        }
+        let stopped = match &result {
+            Ok(code) => *code != 0,
+            Err(error) => channel_lost(error.as_ref()),
+        };
+        // Say so once the controller confirms the Safe is closed.
+        if stopped
             && crate::controller::status(self).is_ok_and(|state| {
                 !state
                     .open_sessions
@@ -609,7 +618,7 @@ impl Runtime {
         {
             return Err("safe_closed_before_agent_exit".into());
         }
-        result.and_then(|code| released.and(closed.map_err(Into::into)).map(|_| code))
+        result
     }
 }
 
