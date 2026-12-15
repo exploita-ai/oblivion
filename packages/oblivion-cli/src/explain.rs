@@ -62,6 +62,13 @@ pub fn explain(error: &str) -> String {
         "controller_busy" | "runtime_busy" => {
             "Oblivion is finishing another operation. Retry in a moment."
         }
+        "backing_recovery_required" => {
+            "The disk that holds the encrypted archive needs a check before Oblivion can open again. Run oblivion repair-backing."
+        }
+        "backing_repair_not_required" => "The disk that holds the encrypted archive does not need a repair. Nothing was changed.",
+        "backing_repair_unavailable" => {
+            "This installation has no disk to repair: repair-backing is for desktop installations, not Oblivion Live. Nothing was changed."
+        }
         "vm_start_failed" | "vm_start_timeout" => {
             "The Safe's virtual machine did not start. Nothing was changed."
         }
@@ -126,6 +133,9 @@ mod tests {
             explain("session_channel_failed"),
             "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed. (session_channel_failed)"
         );
+        assert!(explain("backing_repair_unavailable").starts_with("This installation has no disk to repair"));
+        assert!(explain("backing_repair_not_required").contains("Nothing was changed"));
+        assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
         assert_eq!(

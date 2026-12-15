@@ -184,6 +184,13 @@ discard TRANSACTION` to remove incomplete staging. [Share selection and recovery
   if you also want that copy gone.
 - On Live, `oblivion runtime choose-storage` lets you select a different
   storage mode after closing active work and stopping the controller.
+- `oblivion repair-backing` checks the disk that holds your encrypted archive
+  and Safes on a desktop installation. After a crash, a power cut or a forced
+  stop, Oblivion can refuse to open until that disk is checked; the manager then
+  shows **Repair storage backing**. Lock Oblivion, run the command, read what it
+  will do and type `REPAIR`. It repairs the disk's filesystem, which can replay
+  its journal; it needs no password and does not open your Safes. Oblivion Live
+  does not use this command.
 
 **Permanent removal on standalone macOS, Linux and Windows installations.**
 `oblivion runtime atomic` requires the runtime to be stopped and an interactive

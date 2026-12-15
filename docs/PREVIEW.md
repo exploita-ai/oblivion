@@ -70,7 +70,7 @@ builds of this preview:
   Settings or with `oblivion settings idle`.
 - **A crash or a power cut can lose the last minute of work.** Locking, closing
   and shutting the Mac down save first. After a crash, Oblivion asks you to run
-  `oblivion repair-backing` before it opens again.
+  [`oblivion repair-backing`](CLI.md#runtime-maintenance) before it opens again.
 - **Two Safes can be online at once.** A third one asks you to close one first.
   Several agents can share the same Safe.
 - **The first connection can be slow.** A Safe usually connects through Tor in
