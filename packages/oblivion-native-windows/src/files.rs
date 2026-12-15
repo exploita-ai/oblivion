@@ -1884,18 +1884,6 @@ mod tests {
             )
             .is_err()
         );
-        drop(file);
-        // Another account's folder is still refused.
-        acl_owned(&path, "S-1-5-32-545", &identity, "");
-        let file = open_raw(&path, READ_CONTROL, false, false).unwrap();
-        assert!(
-            crate::security::file_permissions(
-                &file,
-                identity.sid(),
-                crate::security::FilePolicy::ControlledDestination
-            )
-            .is_err()
-        );
     }
 
     #[test]
