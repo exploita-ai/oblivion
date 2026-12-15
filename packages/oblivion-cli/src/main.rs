@@ -8,7 +8,7 @@ fn main() {
     match oblivion_cli::windows_entrypoint::run() {
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("Oblivion: {}", oblivion_cli::explain::explain(&error.to_string()));
+            eprintln!("Oblivion: {}", oblivion_cli::explain::windows(&error.to_string()));
             std::process::exit(1);
         }
     }

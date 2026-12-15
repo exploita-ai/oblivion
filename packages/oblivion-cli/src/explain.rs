@@ -91,6 +91,40 @@ pub fn explain(error: &str) -> String {
     format!("{text} ({error})")
 }
 
+/// Text for the Windows launcher. Before installation finishes, a person acts
+/// by running install.cmd, so these codes say that. Other codes keep the
+/// shared text.
+pub fn windows(error: &str) -> String {
+    let text = match error {
+        "broker_not_installed" | "runtime_not_installed" => {
+            "Oblivion is not installed for this Windows user. Open the folder where you extracted the Oblivion ZIP and run install.cmd there."
+        }
+        "installation_pending" => {
+            "Oblivion setup has not finished. Run install.cmd again from the same Oblivion folder to finish it."
+        }
+        "broker_service_maintenance" => {
+            "An Oblivion installation, update or removal did not finish, so Oblivion cannot start. Run the same install.cmd, update or removal again to finish it."
+        }
+        "setup_installation_failed" | "setup_helper_exited" => {
+            "Windows setup stopped before it finished. Run the same command again, for example install.cmd from the same Oblivion folder."
+        }
+        "setup_cancelled" => {
+            "Setup was cancelled. Run the same command again to continue, for example install.cmd."
+        }
+        "setup_timeout" => {
+            "Setup took too long and stopped. Run the same command again to continue, for example install.cmd."
+        }
+        "setup_review_interrupted" => {
+            "Setup needs an answer typed in this terminal, so it stopped without enabling Hyper-V. Run install.cmd again in a terminal and type ENABLE when asked."
+        }
+        "windows_runtime_operation_not_implemented" => {
+            "This runtime command is not available on Windows. Run oblivion --help to see the commands you can use."
+        }
+        _ => return explain(error),
+    };
+    format!("{text} ({error})")
+}
+
 /// Text for a Windows bundle folder that setup refused: the folder given to
 /// install.cmd or runtime update, or the one a runtime command runs from.
 /// `next` finishes the sentence "extract the ZIP again ... and", for example
@@ -163,7 +197,36 @@ pub fn file_copy(error: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{explain, file_copy, windows_bundle};
+    use super::{explain, file_copy, windows, windows_bundle};
+
+    #[test]
+    fn windows_codes_before_installation_say_to_run_install_cmd() {
+        assert_eq!(
+            windows("broker_not_installed"),
+            "Oblivion is not installed for this Windows user. Open the folder where you extracted the Oblivion ZIP and run install.cmd there. (broker_not_installed)"
+        );
+        assert_eq!(
+            windows("runtime_not_installed"),
+            windows("broker_not_installed").replace("broker_not", "runtime_not")
+        );
+        for code in [
+            "installation_pending",
+            "setup_installation_failed",
+            "setup_helper_exited",
+            "setup_cancelled",
+            "setup_timeout",
+            "setup_review_interrupted",
+        ] {
+            let text = windows(code);
+            assert!(text.contains("install.cmd"), "{text}");
+            assert!(text.ends_with(&format!("({code})")), "{text}");
+        }
+        assert!(windows("broker_service_maintenance").contains("did not finish"));
+        assert!(windows("windows_runtime_operation_not_implemented").contains("oblivion --help"));
+        // Shared codes keep their text; unknown ones stay unchanged.
+        assert_eq!(windows("safe_not_found"), explain("safe_not_found"));
+        assert_eq!(windows("broker_connect_failed"), "broker_connect_failed");
+    }
 
     #[test]
     fn refused_windows_bundle_folders_say_how_to_extract_a_usable_one() {
