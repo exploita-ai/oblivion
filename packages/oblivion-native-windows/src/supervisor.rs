@@ -1413,12 +1413,23 @@ impl Backend {
                     error.downcast_ref::<oblivion_wire::control_client::Error>(),
                     Some(oblivion_wire::control_client::Error::Rejected(_))
                 );
+                let transport = error
+                    .downcast_ref::<oblivion_wire::control_client::Error>()
+                    .and_then(|error| match error {
+                        oblivion_wire::control_client::Error::Io(error) => Some(error.kind()),
+                        _ => None,
+                    })
+                    .or_else(|| error.downcast_ref::<std::io::Error>().map(|e| e.kind()));
                 Error(match error.to_string().as_str() {
                     "runtime_busy" | "controller_busy" => "runtime_busy",
                     // The controller's own refusal is kept, so the journal
                     // names it, rather than reported as an unreachable VM.
                     code if rejected => guest_code(code),
-                    _ => "runtime_control_unavailable",
+                    _ => match transport {
+                        Some(std::io::ErrorKind::UnexpectedEof) => "runtime_control_closed",
+                        Some(std::io::ErrorKind::TimedOut) => "runtime_control_timeout",
+                        _ => "runtime_control_unavailable",
+                    },
                 })
             })
     }

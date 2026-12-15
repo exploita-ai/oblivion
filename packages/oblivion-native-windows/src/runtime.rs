@@ -506,17 +506,24 @@ fn serve(
                     .name("runtime-control".into())
                     .spawn(move || {
                         let deadline = Instant::now() + Duration::from_secs(3);
-                        if let Ok(mut guest) =
+                        let reached =
                             bridge::connect_guest(&vm, config::CONTROL_PORT, &cancelled, deadline)
-                        {
-                            match auth::authenticate(&mut guest, &secret, &cancelled, deadline) {
-                                Ok(()) => {
-                                    let _ = bridge::duplex(local, guest, cancelled);
+                                .and_then(|mut guest| {
+                                    auth::authenticate(&mut guest, &secret, &cancelled, deadline)
+                                        .map(|()| guest)
+                                });
+                        match reached {
+                            Ok(guest) => {
+                                let _ = bridge::duplex(local, guest, cancelled);
+                            }
+                            Err(error) => {
+                                if error.0 == "runtime_control_authentication_failed" {
+                                    failure.store(true, Ordering::Release);
                                 }
-                                Err(Error("runtime_control_authentication_failed")) => {
-                                    failure.store(true, Ordering::Release)
-                                }
-                                Err(_) => {}
+                                // Say which step failed rather than close in
+                                // silence, which the caller cannot tell from
+                                // a controller that vanished mid-request.
+                                refuse(local, error.0);
                             }
                         }
                     })
@@ -541,6 +548,23 @@ fn serve(
         return Err(Error("private_pipe_cancellation_failed"));
     }
     stopped.and(admission).and(workers).and(result)
+}
+
+/// A native control error response, as the guest relay frames one, then the
+/// end of this connection once the caller has read it.
+fn refuse(local: private::Pipe, code: &'static str) {
+    use std::io::Write;
+    let mut channel = crate::client::Channel::new(
+        local,
+        Arc::new(AtomicBool::new(false)),
+        Instant::now() + Duration::from_secs(2),
+    );
+    let body = serde_json::json!({"ok": false, "output": "", "error": code}).to_string();
+    if oblivion_wire::frame::write(&mut channel, body.as_bytes(), 1..=1024).is_ok()
+        && channel.flush().is_ok()
+    {
+        channel.linger(Duration::from_secs(2));
+    }
 }
 
 fn available(capabilities: &hcs::Capabilities) -> bool {
