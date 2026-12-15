@@ -290,9 +290,13 @@ fn preflight_with(helper: &Path) -> Result<()> {
             }
         } else { "This Mac does not advertise the nested virtual machines required by Oblivion. Run oblivion-vm capabilities; hardware acceptance remains separate." }.into());
     }
+    // Installation and the first start both check; say it once.
     #[cfg(target_os = "linux")]
     if let Some(warning) = memory_warning(&value["memory"]) {
-        eprintln!("{warning}");
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{warning}");
+        }
     }
     Ok(())
 }
@@ -1438,7 +1442,8 @@ fn cleanup_plan(
     Ok(plan)
 }
 
-fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Result<()> {
+/// Returns whether it removed or retained anything, and says so when it did.
+fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Result<bool> {
     private_directory(root)?;
     let installation = private_lock(&root.join("installation.lock"))?;
     if !try_lock(&installation)? {
@@ -1497,10 +1502,13 @@ fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Resul
     let (releases, boot_files, retained) = (plan.releases, plan.boot_files, plan.retained);
     plan.remove()?;
     fs::File::open(root)?.sync_all()?;
-    eprintln!(
-        "Removed {releases} verified desktop releases and {boot_files} boot files; retained {retained} unverified entries. Encrypted data was preserved."
-    );
-    Ok(())
+    let changed = uninstall || releases + boot_files + retained > 0;
+    if changed {
+        eprintln!(
+            "Removed {releases} verified desktop releases and {boot_files} boot files; retained {retained} unverified entries. Encrypted data was preserved."
+        );
+    }
+    Ok(changed)
 }
 
 fn collect(uninstall: bool) -> Result<()> {
@@ -1511,7 +1519,10 @@ fn collect(uninstall: bool) -> Result<()> {
         return Err("runtime_not_installed".into());
     }
     let _installation = desktop.lock_installation()?;
-    collect_locked(&root, &desktop, uninstall)
+    if !collect_locked(&root, &desktop, uninstall)? {
+        eprintln!("Nothing to remove. Encrypted data was preserved.");
+    }
+    Ok(())
 }
 
 /// Stop the runtime first. This removes verified software, never Safe data.
