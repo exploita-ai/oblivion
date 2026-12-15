@@ -1,6 +1,7 @@
 binutils
 binwalk
 bsdextrautils
+bubblewrap
 bzip2
 ca-certificates
 curl
