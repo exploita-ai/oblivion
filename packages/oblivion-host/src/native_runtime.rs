@@ -269,7 +269,31 @@ fn preflight_with(helper: &Path) -> Result<()> {
             }
         } else { "This Mac does not advertise the nested virtual machines required by Oblivion. Run oblivion-vm capabilities; hardware acceptance remains separate." }.into());
     }
+    #[cfg(target_os = "linux")]
+    if let Some(warning) = memory_warning(&value["memory"]) {
+        eprintln!("{warning}");
+    }
     Ok(())
+}
+
+/// A plain warning when the controller's memory, with the keys of open Safes,
+/// can reach a disk that is not encrypted. The Linux helper reports whether it
+/// locks guest RAM and where the host swaps.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn memory_warning(memory: &serde_json::Value) -> Option<&'static str> {
+    let locked = memory["locked"] == true;
+    match memory["swap"].as_str()? {
+        "unencrypted" if locked => Some(
+            "Warning: this computer swaps to a disk that is not encrypted. Oblivion locks its memory, but hibernation still writes all memory there. Do not hibernate while Oblivion runs, or turn on encrypted swap.",
+        ),
+        "unencrypted" => Some(
+            "Warning: this computer swaps to a disk that is not encrypted. Oblivion's memory, with the keys of open Safes, can be written there and stay after you lock. Turn on encrypted swap or zram, or let Oblivion lock its memory. See docs/DESKTOP.md.",
+        ),
+        "unknown" if !locked => Some(
+            "Warning: Oblivion cannot tell whether this computer's swap is encrypted. If it is not, Oblivion's memory, with the keys of open Safes, can be written there. See docs/DESKTOP.md.",
+        ),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2510,6 +2534,24 @@ mod tests {
             )
         };
         usize::try_from(length).is_ok_and(|length| &value[..length] == BACKUP_EXCLUSION_VALUE)
+    }
+
+    #[test]
+    fn plain_swap_gets_a_warning_unless_memory_is_locked_and_safe_swap_gets_none() {
+        use serde_json::json;
+        let warning = |memory: serde_json::Value| memory_warning(&memory);
+        assert!(warning(json!({"locked":false,"swap":"unencrypted"})).unwrap().contains("can be written there"));
+        assert!(warning(json!({"locked":true,"swap":"unencrypted"})).unwrap().contains("hibernat"));
+        assert!(warning(json!({"locked":false,"swap":"unknown"})).unwrap().contains("cannot tell"));
+        for quiet in [
+            json!({"locked":true,"swap":"unknown"}),
+            json!({"locked":false,"swap":"encrypted"}),
+            json!({"locked":false,"swap":"ram"}),
+            json!({"locked":false,"swap":"none"}),
+            serde_json::Value::Null,
+        ] {
+            assert!(warning(quiet).is_none());
+        }
     }
 
     #[test]

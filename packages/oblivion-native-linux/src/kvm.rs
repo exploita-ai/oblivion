@@ -11,6 +11,8 @@ pub struct Capabilities {
     pub vsock: bool,
     pub supported: bool,
     pub reason: Option<&'static str>,
+    /// Whether guest RAM is locked and where the host swaps. Linux only.
+    pub memory: Option<crate::memory::Memory>,
 }
 
 pub fn qemu() -> Option<&'static Path> {
@@ -47,6 +49,7 @@ pub fn capabilities() -> Capabilities {
         vsock: false,
         supported: false,
         reason: Some("linux_x86_64_or_aarch64_required"),
+        memory: None,
     };
     #[cfg(all(
         target_os = "linux",
@@ -71,6 +74,9 @@ pub fn capabilities() -> Capabilities {
             },
         };
         result.supported = result.reason.is_none();
+        result.memory = Some(crate::memory::probe(qemu().and_then(|path| {
+            qemu_version(path, std::time::Instant::now() + std::time::Duration::from_secs(2))
+        })));
     }
     #[cfg(not(all(
         target_os = "linux",

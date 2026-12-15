@@ -293,6 +293,21 @@ If the host has KVM but lacks `/dev/vhost-vsock`, an administrator can load
 the kernel module with `sudo modprobe vhost_vsock`. Missing nested
 virtualization cannot be fixed by reinstalling the package.
 
+### Swap and memory on Linux
+
+While Safes are open, the controller's memory holds their keys. Linux can
+write memory to swap. When your swap is on a disk that is not encrypted, or
+Oblivion cannot tell, the runtime prints a warning each time it starts. Use
+encrypted swap, zram or no swap.
+
+Oblivion can also lock its memory so that it never goes to swap. This needs
+QEMU 10.0 or newer and an unlimited memory lock limit for your account.
+Debian's default limit is 8 MiB, so by default Oblivion does not lock and the
+warning stays. An administrator can raise the limit, for example with
+`LimitMEMLOCK=infinity` in a drop-in for `user@.service`; then sign out and
+back in. Hibernation writes all memory to swap, locked or not. Do not
+hibernate while Oblivion runs unless swap is encrypted.
+
 The ARM64 package needs a booted kernel with nested EL2 support and QEMU
 10.1 or newer. On Debian trixie these require the appropriate backports
 packages and host boot configuration. APT resolves dependencies before it

@@ -134,6 +134,11 @@ mod linux {
         if media.is_some() {
             media::reserve_port(&mut arguments);
         }
+        // Keep guest RAM, with the keys of open Safes, out of swap when this
+        // account may lock it. Otherwise the launcher warns about plain swap.
+        if capabilities.memory.is_some_and(|memory| memory.locked) && crate::memory::raise_limit() {
+            arguments.extend(["-overcommit".into(), "mem-lock=on-fault".into()]);
+        }
         command
             .args(arguments)
             .env_clear()

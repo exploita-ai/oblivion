@@ -9,6 +9,7 @@ pub mod lifetime;
 pub mod live_media;
 #[cfg(any(target_os = "linux", test))]
 pub mod media;
+pub mod memory;
 pub mod private;
 pub mod qemu;
 pub mod runtime;
