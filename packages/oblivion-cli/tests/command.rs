@@ -453,3 +453,50 @@ fn an_option_written_with_equals_says_how_to_write_it() {
     );
     assert_eq!(said(&["nonsense=1"]), "Unknown command. Run oblivion --help.");
 }
+
+#[test]
+fn every_command_says_how_to_write_an_option_with_equals() {
+    let said = |values: &[&str]| parse(values).err().unwrap().to_string();
+    let spaced = |option: &str| {
+        format!(
+            "Write an option and its value with a space between them: {option} VALUE, not {option}=VALUE."
+        )
+    };
+    for values in [
+        &["shell", "--safe=ParentOff"][..],
+        &["backup", "export", "--safe=ParentOff", "x.luks"],
+        &["network", "rule", "list", "--safe=ParentOff"],
+        &["network", "rule", "allow", "--safe=P", "example.com"],
+        &["files", "list", "--safe=P", "--json"],
+    ] {
+        assert_eq!(said(values), spaced("--safe"), "{values:?}");
+    }
+    assert_eq!(
+        said(&["proxy", "add", "qa", "-x=socks5h://u@h:1"]),
+        spaced("-x")
+    );
+    for (values, option) in [
+        (&["backup", "status", "--json=1"][..], "--json"),
+        (
+            &["safe", "task", "status", "--json=1", "ParentOff"],
+            "--json",
+        ),
+        (&["safes", "--json=1"], "--json"),
+        (
+            &["backup", "import", "--password-stdin=x", "f"],
+            "--password-stdin",
+        ),
+        (&["unlock", "--read-only=1"], "--read-only"),
+    ] {
+        assert_eq!(
+            said(values),
+            format!("{option} takes no value. Write {option} alone."),
+            "{values:?}"
+        );
+    }
+    // A usage error without an option written with = keeps its text.
+    assert_eq!(
+        said(&["shell", "--safe", "A", "--x"]),
+        "Use oblivion shell --safe SAFE [--policy open-internet|strict|offline]"
+    );
+}

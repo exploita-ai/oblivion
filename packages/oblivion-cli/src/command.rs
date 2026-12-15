@@ -118,10 +118,10 @@ pub fn parse<F, S>(
     if first == "--version" {
         return Ok(Command::Version);
     }
-    if let Some(command) = controller::Command::parse(args)? {
+    if let Some(command) = controller::Command::parse(args).map_err(|error| spaced(args, error))? {
         return Ok(Command::Controller(command));
     }
-    if let Some(command) = storage::Command::parse(args)? {
+    if let Some(command) = storage::Command::parse(args).map_err(|error| spaced(args, error))? {
         return Ok(Command::Storage(command));
     }
     subcommand(first, args, files_copy, share).map_err(|error| spaced(args, error))
@@ -161,13 +161,39 @@ fn subcommand<F, S>(
     })
 }
 
+/// Options that take no value.
+const FLAGS: [&str; 20] = [
+    "json",
+    "tor",
+    "password-stdin",
+    "yes",
+    "proxy-prompt",
+    "version",
+    "help",
+    "rollback",
+    "complete",
+    "reset-incomplete",
+    "confirmed-reset",
+    "read-only",
+    "ephemeral",
+    "already-open",
+    "events",
+    "confirmed",
+    "no-chats",
+    "all",
+    "include-settings",
+    "apply-settings",
+];
+
 /// An option takes its value as the next argument. Someone who wrote
-/// --proxy=URL learns how to write it, not only that the option is unknown.
-/// An agent's own arguments, after its name, are not Oblivion's.
+/// --proxy=URL learns how to write it, not only that the option is unknown
+/// or the command's usage line. An agent's own arguments, after its name,
+/// are not Oblivion's.
 fn spaced(args: &[String], error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
     let text = error.to_string();
     if !(text.starts_with("Unknown") && text.contains("option")
-        || text.starts_with("Expected an Oblivion option"))
+        || text.starts_with("Expected an Oblivion option")
+        || text.starts_with("Use "))
     {
         return error;
     }
@@ -175,16 +201,22 @@ fn spaced(args: &[String], error: Box<dyn std::error::Error>) -> Box<dyn std::er
         .iter()
         .take_while(|arg| !matches!(arg.as_str(), "codex" | "claude" | "opencode2" | "--"))
         .find_map(|arg| {
-            let (name, _) = arg.strip_prefix("--")?.split_once('=')?;
+            let (option, _) = arg.split_once('=')?;
+            let name = option
+                .strip_prefix("--")
+                .or_else(|| option.strip_prefix('-').filter(|name| name.len() == 1))?;
             (!name.is_empty()
                 && name
                     .bytes()
                     .all(|byte| byte.is_ascii_lowercase() || byte == b'-'))
-            .then_some(name)
+            .then_some(option)
         });
     match written {
-        Some(name) => format!(
-            "Write an option and its value with a space between them: --{name} VALUE, not --{name}=VALUE."
+        Some(option) if FLAGS.contains(&option.trim_start_matches('-')) => {
+            format!("{option} takes no value. Write {option} alone.").into()
+        }
+        Some(option) => format!(
+            "Write an option and its value with a space between them: {option} VALUE, not {option}=VALUE."
         )
         .into(),
         None => error,
