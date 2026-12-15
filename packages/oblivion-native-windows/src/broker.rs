@@ -115,9 +115,31 @@ fn identifier(value: &str) -> bool {
     oblivion_wire::control::valid_id(value) && !value.bytes().all(|byte| byte == b'0')
 }
 
+/// Only static codes leave the client: ones it can explain, or a generic one.
+fn reply_error(code: &str) -> Error {
+    if let Some(code) = crate::failure::known(code) {
+        return Error(code);
+    }
+    Error(match code {
+        "runtime_busy" => "runtime_busy",
+        "runtime_not_installed" => "runtime_not_installed",
+        "runtime_recovery_required" => "runtime_recovery_required",
+        "resource_binding_changed" => "resource_binding_changed",
+        "resource_network_binding_changed" => "resource_network_binding_changed",
+        "runtime_file_evidence_changed" => "runtime_file_evidence_changed",
+        "resource_owner_lock_timeout" => "resource_owner_lock_timeout",
+        "resource_recovery_timeout" => "resource_recovery_timeout",
+        "windows_owned_reconciliation_required" => "windows_owned_reconciliation_required",
+        "runtime_closing" => "runtime_closing",
+        "installation_pending" => "installation_pending",
+        "installed_runtime_source_mismatch" => "installed_runtime_source_mismatch",
+        _ => "broker_operation_failed",
+    })
+}
+
 #[cfg(windows)]
 mod native {
-    use super::{Action, LIMIT, Layout, Outcome, Reply, Request};
+    use super::{Action, LIMIT, Layout, Outcome, Reply, Request, reply_error};
     use crate::client::Channel;
     use crate::installation::{self, Installed, Root};
     use crate::private::Pipe;
@@ -209,23 +231,7 @@ mod native {
         }
         let reply = Reply::decode(&bytes, action, source)?;
         if let Outcome::Error { code } = &reply.outcome {
-            return Err(Error(match code.as_str() {
-                "runtime_busy" => "runtime_busy",
-                "runtime_not_installed" => "runtime_not_installed",
-                "runtime_recovery_required" => "runtime_recovery_required",
-                "runtime_resources_require_recovery" => "runtime_resources_require_recovery",
-                "resource_binding_changed" => "resource_binding_changed",
-                "resource_network_binding_changed" => "resource_network_binding_changed",
-                "runtime_file_evidence_changed" => "runtime_file_evidence_changed",
-                "resource_owner_lock_timeout" => "resource_owner_lock_timeout",
-                "resource_recovery_timeout" => "resource_recovery_timeout",
-                "hcs_system_already_exists" => "hcs_system_already_exists",
-                "windows_owned_reconciliation_required" => "windows_owned_reconciliation_required",
-                "runtime_closing" => "runtime_closing",
-                "installation_pending" => "installation_pending",
-                "installed_runtime_source_mismatch" => "installed_runtime_source_mismatch",
-                _ => "broker_operation_failed",
-            }));
+            return Err(reply_error(code));
         }
         Ok((channel, reply.outcome))
     }
@@ -383,6 +389,15 @@ mod native {
         match request.action {
             Action::Describe => {
                 installation::control_id(&root)?;
+                // A start that failed leaves Recovery: status says why. This
+                // read is advisory; start and recovery enforce the fence.
+                if let Some(reason) = installation::owned_settings(&root)
+                    .and_then(|settings| supervisor::recovery_reason(&settings))
+                    .ok()
+                    .flatten()
+                {
+                    return Err(Error(reason));
+                }
                 Ok((Outcome::Control { runtime_id }, None))
             }
             Action::Acquire | Action::Start => {
@@ -474,6 +489,28 @@ mod tests {
                 .as_bytes()
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn error_replies_keep_only_static_codes_including_start_failures() {
+        assert_eq!(reply_error("hcs_create_failed").0, "hcs_create_failed");
+        assert_eq!(
+            reply_error("runtime_auth_timeout").0,
+            "runtime_auth_timeout"
+        );
+        assert_eq!(
+            reply_error("runtime_resources_require_recovery").0,
+            "runtime_resources_require_recovery"
+        );
+        assert_eq!(
+            reply_error("runtime_recovery_required").0,
+            "runtime_recovery_required"
+        );
+        assert_eq!(reply_error("runtime_busy").0, "runtime_busy");
+        assert_eq!(
+            reply_error("private_supervision_file_unavailable").0,
+            "broker_operation_failed"
         );
     }
 

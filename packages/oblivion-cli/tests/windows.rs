@@ -1588,3 +1588,13 @@ fn native_backup_adapter_copies_a_real_synthetic_luks_volume_and_publishes_only_
     assert_eq!(&prefix, b"LUKS\xba\xbe\x00\x02");
     server.join().unwrap();
 }
+
+#[test]
+fn every_controller_start_failure_the_runtime_reports_has_plain_text() {
+    for code in oblivion_native_windows::failure::CODES {
+        let reason = oblivion_cli::explain::controller_start(code)
+            .unwrap_or_else(|| panic!("no explanation for {code}"));
+        assert!(!reason.contains(code));
+        assert!(oblivion_cli::explain::windows(code).ends_with(&format!("({code})")));
+    }
+}

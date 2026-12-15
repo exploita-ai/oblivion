@@ -57,12 +57,15 @@ enum AtomicStage {
     Complete,
 }
 
+/// In `Discarding`, removal of this unfinished installation has begun. Only
+/// its recorded disk, which setup created and no Ready runtime used, is removed.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum PendingDisk {
     Uncreated,
     Staged { data: FileIdentity, leaf: String },
     Published { data: FileIdentity },
+    Discarding { data: Option<FileIdentity> },
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -142,6 +145,7 @@ impl Record {
                     Some(data)
                 }
                 PendingDisk::Published { data } => Some(data),
+                PendingDisk::Discarding { data } => data.as_ref(),
             };
             if data.is_some_and(|data| data.file == [0; 16]) {
                 return Err(Error("invalid_installation_record"));
@@ -266,7 +270,7 @@ mod native {
     use crate::files::{self, Asset, CreationParent, Directory};
     use crate::security::Identity;
     use crate::supervisor::{self, Lease, Settings};
-    use crate::{Error, Result, hcs};
+    use crate::{Error, Result, failure, hcs};
     use oblivion_wire::runtime_auth::Data;
     use sha2::{Digest, Sha256};
     use std::fs::File;
@@ -276,7 +280,7 @@ mod native {
     use std::ptr::{null, null_mut};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
     #[cfg(test)]
     use windows_sys::Win32::Foundation::ERROR_FILE_EXISTS;
     use windows_sys::Win32::Foundation::{
@@ -420,6 +424,24 @@ mod native {
         }
     }
 
+    /// Time kept back from a first-start attempt for setup to reconcile it.
+    const RECOVERY_RESERVE: Duration = Duration::from_secs(120);
+    /// A second attempt is made only when at least this much time is left.
+    const RETRY_MINIMUM: Duration = Duration::from_secs(120);
+
+    pub enum Install {
+        Installed(Installed),
+        /// The new controller VM did not start, twice when time allowed. The
+        /// installation stays Pending: install.cmd retries it, and uninstall
+        /// or a different download's install.cmd removes it. `cleaned` says
+        /// setup reconciled the last attempt: no VM, network or VM file access
+        /// remains and its supervisor has exited.
+        StartFailed {
+            cause: &'static str,
+            cleaned: bool,
+        },
+    }
+
     pub struct Installed {
         root: Root,
         record: Record,
@@ -503,7 +525,7 @@ mod native {
         bytes: u64,
         stop: Arc<AtomicBool>,
         deadline: Instant,
-    ) -> Result<Installed> {
+    ) -> Result<Install> {
         Data::NewDisk {
             runtime_id: "1".repeat(32),
             bytes,
@@ -520,6 +542,17 @@ mod native {
         let previous = exists(&root.file("installation.json")?)?
             .then(|| read_record(root, &identity))
             .transpose()?;
+        // An unfinished installation from another download cannot be resumed
+        // by this one. It never served a Safe, so remove it and start afresh.
+        let previous = match previous {
+            Some(record) if superseded(&record, &requested, bytes)? => {
+                if !discard_locked(root, &stop, deadline)?.1.software_removed {
+                    return Err(Error("installation_discard_incomplete"));
+                }
+                None
+            }
+            previous => previous,
+        };
         let mut record = match previous {
             Some(record)
                 if !matches!(
@@ -533,7 +566,7 @@ mod native {
                 if matches!(&record.phase, Phase::Uninstalled { .. }) {
                     // Reinstall only restores software around the recorded disk.
                     // It must never regain Pending's initialization authority.
-                    return update_bundle(root, incoming, stop, deadline);
+                    return update_bundle(root, incoming, stop, deadline).map(Install::Installed);
                 }
                 if !same_binding(&record.bundle, &requested)? || record.data_bytes != bytes {
                     return Err(Error("installation_resume_requires_matching_bundle"));
@@ -551,7 +584,7 @@ mod native {
                             crate::scm::quiesce(&root.client, Arc::clone(&stop), deadline)?;
                             crate::scm::install(&root.client, Path::new(installed.helper()))?;
                         }
-                        return Ok(installed);
+                        return Ok(Install::Installed(installed));
                     }
                     _ => return Err(Error("installation_already_present_or_pending")),
                 }
@@ -618,12 +651,35 @@ mod native {
             let source = format!(r"{}\{}", bundle.root(), asset.path.replace('/', r"\"));
             copy_boot(&source, &destination, asset, &identity)?;
         }
-        let disk = prepare_disk(root, &mut record, &mut registry, &identity)?;
-        let evidence = disk.evidence()?;
-        let mut lease = supervisor::initialize(&settings, &evidence, Arc::clone(&stop), deadline)?;
-        supervisor::stop(&settings, Arc::clone(&stop), deadline)?;
-        lease.close()?;
-        let _stopped = supervisor::stopped(&settings, Arc::clone(&stop), deadline)?;
+        let mut retried = false;
+        let (disk, _stopped) = loop {
+            let disk = prepare_disk(root, &mut record, &mut registry, &identity)?;
+            let attempt = deadline.checked_sub(RECOVERY_RESERVE).unwrap_or(deadline);
+            let error = match first_start(&settings, &disk, &stop, attempt) {
+                Ok(stopped) => break (disk, stopped),
+                Err(error) => error,
+            };
+            drop(disk);
+            // After cancellation the next setup reconciles this generation
+            // first, as prepare_setup above does.
+            check(&stop, deadline)?;
+            let cause = failure::known(error.0)
+                .or((error.0 == "runtime_recovery_required").then_some(failure::UNKNOWN))
+                .or((Instant::now() >= attempt).then_some(failure::READY_TIMEOUT));
+            // Setup holds the privileges and the journal: end this generation's
+            // supervisor and reconcile its VM, network and file access now,
+            // rather than leave a Recovery that only an installed broker could
+            // clear. The Pending record and its disk stay for a retry.
+            let cleaned = supervisor::prepare_setup(&settings, Arc::clone(&stop), deadline).is_ok();
+            if !retried && cleaned && attempt > Instant::now() + RETRY_MINIMUM {
+                retried = true;
+                continue;
+            }
+            return match cause {
+                Some(cause) => Ok(Install::StartFailed { cause, cleaned }),
+                None => Err(error),
+            };
+        };
         let evidence = disk.evidence()?;
         let (volume, file) = evidence.file_identity();
         let Phase::Pending {
@@ -640,11 +696,197 @@ mod native {
         if root.broker {
             crate::scm::install(&root.client, Path::new(bundle.helper()))?;
         }
-        Ok(Installed {
+        Ok(Install::Installed(Installed {
             root: root.clone(),
             record,
             bundle,
+        }))
+    }
+
+    /// Boot, authenticate and cleanly stop the new controller once.
+    fn first_start(
+        settings: &Settings,
+        disk: &crate::disk::CreatedDisk,
+        stop: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<supervisor::Stopped> {
+        let evidence = disk.evidence()?;
+        let mut lease = supervisor::initialize(settings, &evidence, Arc::clone(stop), deadline)?;
+        supervisor::stop(settings, Arc::clone(stop), deadline)?;
+        lease.close()?;
+        supervisor::stopped(settings, Arc::clone(stop), deadline)
+    }
+
+    /// A Pending record that this download cannot resume, or whose removal
+    /// already began.
+    fn superseded(
+        record: &Record,
+        requested: &oblivion_bundle::Binding,
+        bytes: u64,
+    ) -> Result<bool> {
+        Ok(match &record.phase {
+            Phase::Pending {
+                disk: PendingDisk::Discarding { .. },
+            } => true,
+            Phase::Pending { .. } => {
+                !same_binding(&record.bundle, requested)? || record.data_bytes != bytes
+            }
+            _ => false,
         })
+    }
+
+    /// True when this user's installation never finished setup.
+    pub fn unfinished(root: &Root) -> Result<bool> {
+        let _root = root.guard()?;
+        if !exists(&root.file("installation.json")?)? {
+            return Ok(false);
+        }
+        Ok(matches!(
+            read_record(root, &root.storage)?.phase,
+            Phase::Pending { .. }
+        ))
+    }
+
+    /// Remove an installation that never finished setup, so that any download
+    /// can install again. Pending never published a broker, a PATH entry or
+    /// Safes, and its only disk is the one setup created for it. Ready,
+    /// updating and uninstalled installations are refused.
+    pub fn discard(
+        root: &Root,
+        stop: Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<(String, Cleanup)> {
+        let _root = root.guard()?;
+        let _setup = setup_lock(root)?;
+        discard_locked(root, &stop, deadline)
+    }
+
+    fn discard_locked(
+        root: &Root,
+        stop: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<(String, Cleanup)> {
+        let identity = &root.storage;
+        let (mut registry, mut record) = registry(root, identity)?;
+        if let Phase::Pending {
+            disk: PendingDisk::Staged { .. },
+        } = &record.phase
+        {
+            // Finish the recorded publication, so that the exact disk this
+            // setup created is the one named for removal.
+            drop(prepare_disk(root, &mut record, &mut registry, identity)?);
+        }
+        let data = match &record.phase {
+            Phase::Pending {
+                disk: PendingDisk::Uncreated,
+            } => None,
+            Phase::Pending {
+                disk: PendingDisk::Published { data },
+            } => Some(data.clone()),
+            Phase::Pending {
+                disk: PendingDisk::Discarding { data },
+            } => data.clone(),
+            phase => return Err(phase_error(phase)),
+        };
+        let report = {
+            // Reconcile the last owned generation first: end its supervisor
+            // and remove its VM, network and file access from the receipt.
+            let stopped = if exists(&root.file("vm.json")?)? {
+                let settings = maintenance(root, &record, &record.bundle)?;
+                supervisor::prepare_setup(&settings, Arc::clone(stop), deadline)?;
+                match supervisor::stopped(&settings, Arc::clone(stop), deadline) {
+                    Ok(stopped) => Some(stopped),
+                    Err(Error("runtime_not_owned")) => None,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                // The journal and receipt are named after vm.json and removed
+                // before it; without it no generation can need recovery.
+                for leaf in ["vm.json.supervision.json", "vm.json.resources.json"] {
+                    if exists(&root.file(leaf)?)? {
+                        return Err(Error("runtime_recovery_required"));
+                    }
+                }
+                None
+            };
+            // As for Atomic: no helper may still hold the resource lock, and a
+            // receipt must show that its VM, network and file access are gone.
+            let resources = exclusive_empty_lock(root, "vm.json.resources.lock")?;
+            match &data {
+                Some(data) => drop(atomic_resources(root, &registry.directory, &record, data)?),
+                None => {
+                    if boot_asset(&registry.directory, "vm.json.resources.json", identity)?
+                        .is_some()
+                    {
+                        return Err(Error("runtime_recovery_required"));
+                    }
+                }
+            }
+            if !matches!(
+                &record.phase,
+                Phase::Pending {
+                    disk: PendingDisk::Discarding { .. }
+                }
+            ) {
+                record.phase = Phase::Pending {
+                    disk: PendingDisk::Discarding { data: data.clone() },
+                };
+                registry.save(&record)?;
+            }
+            ensure_directory(&root.path.join("releases"), identity, &root.client)?;
+            ensure_directory(&root.path.join("boot"), identity, identity)?;
+            let report = collect_software(root, &record, true, true, stop, deadline)?;
+            drop(resources);
+            drop(stopped);
+            report
+        };
+        if !report.software_removed {
+            return Ok((record.runtime_id, report));
+        }
+        // The stopped guard held the journal writer open; its file can be
+        // removed only now. The setup lock still excludes another setup and a
+        // Pending installation has no broker that could start it.
+        for leaf in [
+            "vm.json.resources.json",
+            "vm.json.resources.lock",
+            "vm.json.supervision.json",
+            "vm.json",
+        ] {
+            check(stop, deadline)?;
+            if let Some(asset) = boot_asset(&registry.directory, leaf, identity)? {
+                asset.removal(identity)?.remove()?;
+                registry.directory.sync()?;
+            }
+        }
+        if let Some(asset) = boot_asset(&registry.directory, "data.vhdx", identity)? {
+            if !data
+                .as_ref()
+                .is_some_and(|data| asset.identity() == (data.volume, data.file))
+            {
+                // Never remove a disk this setup did not record creating.
+                return Err(Error("installed_data_identity_changed"));
+            }
+            asset.removal(identity)?.remove()?;
+            registry.directory.sync()?;
+        }
+        for name in ["boot", "releases"] {
+            check(stop, deadline)?;
+            if exists(&root.file(name)?)? {
+                registry
+                    .directory
+                    .child(name, identity, true)?
+                    .remove(identity)?;
+                registry.directory.sync()?;
+            }
+        }
+        registry
+            .current
+            .take()
+            .ok_or(Error("installation_record_unavailable"))?
+            .removal(identity)?
+            .remove()?;
+        registry.directory.sync()?;
+        Ok((record.runtime_id, report))
     }
 
     struct SetupLock {
@@ -822,6 +1064,9 @@ mod native {
                     )?,
                     _ => return Err(Error("installation_disk_publication_unconfirmed")),
                 }
+            }
+            PendingDisk::Discarding { .. } => {
+                return Err(Error("installation_discard_incomplete"));
             }
             PendingDisk::Published { data } => {
                 return crate::disk::resume(
@@ -2571,8 +2816,8 @@ mod native {
 }
 #[cfg(windows)]
 pub use native::{
-    Installed, Root, atomic, atomic_review, collect, control_binding, control_id, discover,
-    install_bundle, owned_settings, preflight, uninstall, update_bundle,
+    Install, Installed, Root, atomic, atomic_review, collect, control_binding, control_id, discard,
+    discover, install_bundle, owned_settings, preflight, unfinished, uninstall, update_bundle,
 };
 
 #[cfg(test)]
@@ -2673,6 +2918,33 @@ mod tests {
         assert!(Record::decode(&serde_json::to_vec(&value).unwrap()).is_err());
         value["phase"] = json!({"kind":"pending"});
         assert!(Record::decode(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+    #[test]
+    fn discarding_names_only_the_recorded_setup_disk_and_grants_no_data_authority() {
+        let mut value = record();
+        let data = json!({"volume":1,"file":vec![2;16]});
+        for disk in [
+            json!({"kind":"discarding","data":data}),
+            json!({"kind":"discarding","data":null}),
+        ] {
+            value["phase"] = json!({"kind":"pending","disk":disk});
+            let decoded = Record::decode(&serde_json::to_vec(&value).unwrap()).unwrap();
+            assert!(matches!(
+                decoded.phase,
+                Phase::Pending {
+                    disk: super::PendingDisk::Discarding { .. }
+                }
+            ));
+            // Like the other Pending stages, this grants no update/uninstall authority.
+            assert!(decoded.data().is_none());
+        }
+        for disk in [
+            json!({"kind":"discarding","data":{"volume":1,"file":vec![0;16]}}),
+            json!({"kind":"discarding","data":data,"leaf":"data.vhdx"}),
+        ] {
+            value["phase"] = json!({"kind":"pending","disk":disk});
+            assert!(Record::decode(&serde_json::to_vec(&value).unwrap()).is_err());
+        }
     }
     #[test]
     fn update_target_and_uninstalled_states_retain_the_same_data_authority() {

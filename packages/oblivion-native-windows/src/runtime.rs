@@ -354,6 +354,11 @@ fn run_with_data(
         }
         return Err(Error("runtime_shutdown_unconfirmed"));
     }
+    // Report why the VM stopped before cleanup, whose own failure would
+    // otherwise replace that cause in the supervisor's record.
+    if let Err(error) = &result {
+        report(error.0);
+    }
     // A grant is scoped to this invocation's validated assets, not retained as
     // an installation-wide permission. Failure remains a cleanup error.
     let disconnected = network
@@ -590,8 +595,11 @@ fn finish_workers(
     Ok(())
 }
 
+/// The supervisor reads these events from a pipe. A write must never panic:
+/// if the supervisor is gone, the report is lost but cleanup continues.
 fn report(event: &'static str) {
-    eprintln!("{}", serde_json::json!({"event":event}));
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{}", serde_json::json!({"event":event}));
 }
 
 #[cfg(test)]

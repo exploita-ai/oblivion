@@ -25,6 +25,7 @@ pub mod bundle;
 pub mod client;
 pub mod config;
 pub mod disk;
+pub mod failure;
 #[cfg(windows)]
 pub mod files;
 #[cfg(windows)]

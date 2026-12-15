@@ -91,6 +91,26 @@ fn verify_atomic_completion(
     Ok(())
 }
 
+/// The static code a setup failure reports to the caller. Start failures
+/// keep their cause; other internal codes become one generic setup code.
+fn setup_failure(operation: Operation, code: &str) -> Error {
+    if let Operation::Atomic {} = operation {
+        return atomic_failure(code);
+    }
+    if let Some(code) = crate::failure::known(code) {
+        return Error(code);
+    }
+    Error(match code {
+        "atomic_path_cleanup_pending" if matches!(operation, Operation::Install { .. }) => {
+            "atomic_path_cleanup_pending"
+        }
+        "runtime_busy" => "runtime_busy",
+        "runtime_recovery_required" => "runtime_recovery_required",
+        "installation_discard_incomplete" => "installation_discard_incomplete",
+        _ => "setup_installation_failed",
+    })
+}
+
 fn atomic_failure(code: &str) -> Error {
     Error(match code {
         "runtime_busy" => "runtime_busy",
@@ -121,10 +141,21 @@ enum Event {
     Installed {
         runtime_id: String,
     },
+    /// The new controller VM did not start; `cleaned` says setup reconciled
+    /// the attempt, so no VM, network or file access of it remains.
+    StartFailed {
+        cause: String,
+        cleaned: bool,
+    },
     Updated {
         runtime_id: String,
     },
     Cleaned {
+        runtime_id: String,
+        cleanup: crate::installation::Cleanup,
+    },
+    /// Uninstall removed an installation that never finished setup.
+    Discarded {
         runtime_id: String,
         cleanup: crate::installation::Cleanup,
     },
@@ -148,10 +179,12 @@ impl Response {
         let valid = match &response.event {
             Event::Installed { runtime_id }
             | Event::Updated { runtime_id }
-            | Event::Cleaned { runtime_id, .. } => {
+            | Event::Cleaned { runtime_id, .. }
+            | Event::Discarded { runtime_id, .. } => {
                 oblivion_wire::control::valid_id(runtime_id)
                     && runtime_id.bytes().any(|byte| byte != b'0')
             }
+            Event::StartFailed { cause, .. } => crate::failure::known(cause).is_some(),
             Event::AtomicReview { review } => review.validate().is_ok(),
             Event::Atomic {
                 runtime_id,
@@ -178,12 +211,16 @@ impl Response {
             (operation, &response.event),
             (
                 Operation::Install { .. },
-                Event::Installed { .. } | Event::Requirements { .. } | Event::Declined
+                Event::Installed { .. }
+                    | Event::StartFailed { .. }
+                    | Event::Requirements { .. }
+                    | Event::Declined
             ) | (Operation::Update {}, Event::Updated { .. })
                 | (
                     Operation::Gc {} | Operation::Uninstall {},
                     Event::Cleaned { .. }
                 )
+                | (Operation::Uninstall {}, Event::Discarded { .. })
                 | (
                     Operation::Atomic {},
                     Event::AtomicReview { .. } | Event::Atomic { .. } | Event::Declined
@@ -220,6 +257,12 @@ pub enum Outcome {
     Installed {
         registration: Registration,
     },
+    /// The installation stays unfinished: install.cmd can retry it and
+    /// uninstall can remove it.
+    StartFailed {
+        cause: &'static str,
+        cleaned: bool,
+    },
     Updated {
         registration: Registration,
     },
@@ -228,6 +271,10 @@ pub enum Outcome {
         cleanup: crate::installation::Cleanup,
     },
     Uninstalled {
+        runtime_id: String,
+        cleanup: crate::installation::Cleanup,
+    },
+    Discarded {
         runtime_id: String,
         cleanup: crate::installation::Cleanup,
     },
@@ -246,7 +293,7 @@ pub enum Outcome {
 mod native {
     use super::{
         Approval, AtomicApproval, AtomicReview, Event, LIMIT, Operation, Outcome, Registration,
-        Request, Response, atomic_failure, decode, verify_atomic_completion,
+        Request, Response, decode, setup_failure, verify_atomic_completion,
     };
     use crate::bundle::VerifiedBundle;
     use crate::client::Channel;
@@ -482,18 +529,12 @@ mod native {
                         }
                         event @ (Event::Requirements { .. }
                         | Event::Installed { .. }
+                        | Event::StartFailed { .. }
                         | Event::Updated { .. }
                         | Event::Cleaned { .. }
+                        | Event::Discarded { .. }
                         | Event::Declined) => return Ok(event),
-                        Event::Failed { code } => {
-                            return Err(match (operation, code.as_str()) {
-                                (Operation::Atomic {}, code) => atomic_failure(code),
-                                (Operation::Install { .. }, "atomic_path_cleanup_pending") => {
-                                    Error("atomic_path_cleanup_pending")
-                                }
-                                _ => Error("setup_installation_failed"),
-                            });
-                        }
+                        Event::Failed { code } => return Err(setup_failure(operation, &code)),
                         Event::AtomicReview { .. } => return Err(Error("invalid_setup_response")),
                     }
                 }
@@ -565,15 +606,33 @@ mod native {
         let root = Root::for_user(owner)?;
         match operation {
             Operation::Install { bytes } => {
-                let installed = installation::install_bundle(&root, bundle, bytes, stop, deadline)?;
-                Ok(Event::Installed {
-                    runtime_id: installed.runtime_id().into(),
-                })
+                match installation::install_bundle(&root, bundle, bytes, stop, deadline)? {
+                    installation::Install::Installed(installed) => Ok(Event::Installed {
+                        runtime_id: installed.runtime_id().into(),
+                    }),
+                    installation::Install::StartFailed { cause, cleaned } => {
+                        Ok(Event::StartFailed {
+                            cause: cause.into(),
+                            cleaned,
+                        })
+                    }
+                }
             }
             Operation::Update {} => {
                 let installed = installation::update_bundle(&root, bundle, stop, deadline)?;
                 Ok(Event::Updated {
                     runtime_id: installed.runtime_id().into(),
+                })
+            }
+            Operation::Uninstall {} if installation::unfinished(&root)? => {
+                // Setup never finished, so nothing was published to the user
+                // and its disk holds no Safes. Any verified download may
+                // remove it; that is what makes a failed setup repairable.
+                drop(bundle);
+                let (runtime_id, cleanup) = installation::discard(&root, stop, deadline)?;
+                Ok(Event::Discarded {
+                    runtime_id,
+                    cleanup,
                 })
             }
             Operation::Gc {} | Operation::Uninstall {} => {
@@ -655,6 +714,21 @@ mod native {
                     _ => Err(Error("invalid_setup_response")),
                 }
             }
+            Event::StartFailed { cause, cleaned }
+                if matches!(operation, Operation::Install { .. }) =>
+            {
+                Ok(Outcome::StartFailed {
+                    cause: crate::failure::known(&cause).ok_or(Error("invalid_setup_response"))?,
+                    cleaned,
+                })
+            }
+            Event::Discarded {
+                runtime_id,
+                cleanup,
+            } if matches!(operation, Operation::Uninstall {}) => Ok(Outcome::Discarded {
+                runtime_id,
+                cleanup,
+            }),
             Event::Cleaned {
                 runtime_id,
                 cleanup,
@@ -1007,7 +1081,7 @@ pub use native::{execute, execute_atomic, service};
 mod tests {
     use super::{
         Approval, AtomicApproval, Event, LIMIT, Operation, Request, Response, atomic_failure,
-        decode, verify_atomic_completion,
+        decode, setup_failure, verify_atomic_completion,
     };
     use serde_json::json;
 
@@ -1136,6 +1210,84 @@ mod tests {
         assert!(verify_atomic_completion(Some(&details), &runtime_id, &review_id).is_ok());
         assert!(verify_atomic_completion(Some(&details), &"2".repeat(32), &review_id).is_err());
         assert!(verify_atomic_completion(Some(&details), &runtime_id, &"f".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn a_failed_first_start_reports_only_its_static_cause_for_install() {
+        let manifest = "b".repeat(64);
+        let install = Operation::Install { bytes: 17179869184 };
+        let failed = |cause: &str| {
+            serde_json::to_vec(&json!({"version":1,"manifest_sha256":manifest,"operation":{"kind":"install","bytes":17179869184_u64},"event":{"kind":"start-failed","cause":cause,"cleaned":true}})).unwrap()
+        };
+        let response = Response::decode(&failed("hcs_create_failed"), &manifest, install).unwrap();
+        assert!(matches!(
+            response.event,
+            Event::StartFailed { cause, cleaned: true } if cause == "hcs_create_failed"
+        ));
+        // A raw HCS document, a path or an unlisted code is not a cause.
+        for cause in [
+            r#"{"SystemType":"VirtualMachine"}"#,
+            r"C:\ProgramData\Oblivion\vm.json",
+            "runtime_recovery_required",
+        ] {
+            assert!(Response::decode(&failed(cause), &manifest, install).is_err());
+        }
+        assert!(
+            Response::decode(
+                &failed("hcs_create_failed"),
+                &manifest,
+                Operation::Update {}
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn only_uninstall_reports_a_discarded_unfinished_installation() {
+        let manifest = "b".repeat(64);
+        let discarded = json!({"version":1,"manifest_sha256":manifest,"operation":{"kind":"uninstall"},"event":{"kind":"discarded","runtime_id":"1".repeat(32),"cleanup":{"releases_removed":1,"boot_files_removed":3,"retained":0,"in_use":0,"software_removed":true}}});
+        let bytes = serde_json::to_vec(&discarded).unwrap();
+        let response = Response::decode(&bytes, &manifest, Operation::Uninstall {}).unwrap();
+        assert!(
+            matches!(response.event, Event::Discarded { cleanup, .. } if cleanup.software_removed)
+        );
+        assert!(Response::decode(&bytes, &manifest, Operation::Gc {}).is_err());
+        assert!(
+            Response::decode(&bytes, &manifest, Operation::Install { bytes: 17179869184 }).is_err()
+        );
+    }
+
+    #[test]
+    fn setup_failures_keep_start_causes_and_hide_other_internal_codes() {
+        let install = Operation::Install { bytes: 17179869184 };
+        assert_eq!(
+            setup_failure(install, "invalid_hcs_properties").0,
+            "invalid_hcs_properties"
+        );
+        assert_eq!(
+            setup_failure(Operation::Uninstall {}, "runtime_auth_timeout").0,
+            "runtime_auth_timeout"
+        );
+        assert_eq!(
+            setup_failure(install, "installation_discard_incomplete").0,
+            "installation_discard_incomplete"
+        );
+        assert_eq!(
+            setup_failure(install, "atomic_path_cleanup_pending").0,
+            "atomic_path_cleanup_pending"
+        );
+        assert_eq!(
+            setup_failure(Operation::Update {}, "atomic_path_cleanup_pending").0,
+            "setup_installation_failed"
+        );
+        assert_eq!(
+            setup_failure(install, r"C:\Foreign secret").0,
+            "setup_installation_failed"
+        );
+        assert_eq!(
+            setup_failure(Operation::Atomic {}, "hcs_create_failed").0,
+            "setup_atomic_failed"
+        );
     }
 
     #[test]

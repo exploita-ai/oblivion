@@ -5,7 +5,7 @@ use crate::client::{Channel, Client};
 use crate::files::{self, CreationParent, Executable};
 use crate::private::{self, Endpoint, Pipe, Purpose};
 use crate::security::Identity;
-use crate::{Error, Result, disk, resources};
+use crate::{Error, Result, disk, failure, resources};
 use oblivion_wire::agent;
 use oblivion_wire::control::{Operation, Request, valid_id};
 use oblivion_wire::runtime_auth::Data;
@@ -18,11 +18,11 @@ use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, Command, Stdio};
 use std::ptr::null_mut;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, GetLastError,
@@ -297,6 +297,24 @@ struct Record {
     phase: Phase,
     resident: bool,
     boot: Boot,
+    /// Why this generation's controller VM did not start or stopped: a code
+    /// from `failure::CODES`, kept until the next generation replaces it.
+    /// Present only when one was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<String>,
+}
+
+impl Record {
+    /// The error for a generation that needs recovery: its recorded cause
+    /// when there is one, so the person sees why the VM did not start.
+    fn recovery_error(&self) -> Error {
+        Error(
+            self.failure
+                .as_deref()
+                .and_then(failure::known)
+                .unwrap_or("runtime_recovery_required"),
+        )
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -489,9 +507,7 @@ fn acquire_as(
     let mut spawned = None;
     let generation = match previous {
         Some(record) if record.phase.admitting() => record.generation,
-        Some(record) if record.phase != Phase::Stopped => {
-            return Err(Error("runtime_recovery_required"));
-        }
+        Some(record) if record.phase != Phase::Stopped => return Err(record.recovery_error()),
         _ => {
             let generation = random_id()?;
             let mut journal = Journal::writer(settings, &identity, true)?;
@@ -502,6 +518,7 @@ fn acquire_as(
                 phase: Phase::Starting,
                 resident: false,
                 boot,
+                failure: None,
             })?;
             drop(journal);
             verified.helper.verify()?;
@@ -543,6 +560,7 @@ fn acquire_as(
                         phase: Phase::Stopped,
                         resident: false,
                         boot,
+                        failure: None,
                     })?;
                     return Err(Error("runtime_supervisor_start_failed"));
                 }
@@ -557,7 +575,7 @@ fn acquire_as(
             .as_mut()
             .is_some_and(|child| child.try_wait().ok().flatten().is_some())
         {
-            return Err(Error("runtime_recovery_required"));
+            return Err(recorded_error(settings, &identity, &generation));
         }
         match exchange(
             settings,
@@ -582,7 +600,9 @@ fn acquire_as(
             Err(Error("supervisor_unavailable")) if starting => {
                 std::thread::sleep(Duration::from_millis(50))
             }
-            Err(Error("supervisor_unavailable")) => return Err(Error("runtime_recovery_required")),
+            Err(Error("supervisor_unavailable")) => {
+                return Err(recorded_error(settings, &identity, &generation));
+            }
             Err(error) => return Err(error),
         }
     };
@@ -592,7 +612,7 @@ fn acquire_as(
     while reply.phase != Phase::Ready {
         check(&stop, deadline)?;
         if !reply.phase.admitting() {
-            return Err(Error("runtime_recovery_required"));
+            return Err(recorded_error(settings, &identity, &generation));
         }
         match channel.try_read(&mut [0]) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
@@ -614,6 +634,33 @@ fn acquire_as(
         generation,
         channel,
     })
+}
+
+/// The cause recorded for this generation once its supervisor stopped
+/// admitting clients. The supervisor saves it before it reports Recovery.
+fn recorded_error(settings: &Settings, identity: &Identity, generation: &str) -> Error {
+    match Journal::read(settings, identity) {
+        Ok(Some(record)) if record.generation == generation => record.recovery_error(),
+        _ => Error("runtime_recovery_required"),
+    }
+}
+
+/// Why the installed runtime needs recovery, for status. This reads only the
+/// bounded journal; while maintenance holds the election it reports nothing
+/// rather than delay a status poll.
+pub fn recovery_reason(settings: &Settings) -> Result<Option<&'static str>> {
+    let identity = settings.storage_identity();
+    let Ok(_election) = Election::acquire(
+        settings.runtime_id(),
+        &identity,
+        &AtomicBool::new(false),
+        Instant::now() + Duration::from_millis(250),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Journal::read(settings, &identity)?
+        .filter(|record| record.phase == Phase::Recovery)
+        .map(|record| record.recovery_error().0))
 }
 
 pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<()> {
@@ -799,58 +846,69 @@ fn stopped_for(
 
 /// A live supervisor retries its own stop. Only exclusive journal ownership and
 /// the backend's resource lock authorize reconciliation after losing that owner.
+/// A supervisor whose helper already exited cannot stop anything and exits once
+/// its last client leaves; wait briefly for that handoff, then reconcile here.
 pub fn recover(settings: &Settings, stop: Arc<AtomicBool>, deadline: Instant) -> Result<()> {
     let identity = settings.storage_identity();
-    let election = Election::acquire(settings.runtime_id(), &identity, &stop, deadline)?;
-    let record = Journal::read(settings, &identity)?.ok_or(Error("runtime_not_owned"))?;
-    if record.phase == Phase::Stopped {
-        drop(election);
-        drop(stopped(settings, stop, deadline)?);
-        return Ok(());
-    }
-    match Journal::writer(settings, &identity, false) {
-        Err(Error("supervision_journal_busy")) => {
+    let handoff = deadline.min(Instant::now() + Duration::from_secs(20));
+    loop {
+        let election = Election::acquire(settings.runtime_id(), &identity, &stop, deadline)?;
+        let record = Journal::read(settings, &identity)?.ok_or(Error("runtime_not_owned"))?;
+        if record.phase == Phase::Stopped {
             drop(election);
-            if record.phase.admitting() {
-                return Err(Error("runtime_busy"));
-            }
-            match exchange(
-                settings,
-                Action::Stop,
-                &record.generation,
-                Arc::clone(&stop),
-                deadline,
-                None,
-            ) {
-                Ok((_, reply)) if reply.phase == Phase::Stopped => {}
-                Err(Error("supervisor_unavailable")) => {
-                    return Err(Error("windows_owned_reconciliation_required"));
-                }
-                Err(error) => return Err(error),
-                _ => return Err(Error("runtime_recovery_required")),
-            }
             drop(stopped(settings, stop, deadline)?);
-            Ok(())
+            return Ok(());
         }
-        Err(error) => Err(error),
-        Ok(mut journal) => {
-            let mut record = journal.load()?.ok_or(Error("runtime_not_owned"))?;
-            record.phase = Phase::Recovery;
-            record.resident = false;
-            journal.save(&record)?;
-            let (context, config) = resources::Context::load(
-                settings
-                    .config
-                    .to_str()
-                    .ok_or(Error("invalid_supervisor_path"))?,
-                resource_binding(settings, &record.generation),
-                &identity,
-            )?;
-            let mut owned = context.lock(deadline, &|| check(&stop, deadline))?;
-            owned.recover(&config, &stop, deadline)?;
-            record.phase = Phase::Stopped;
-            journal.save(&record)?;
-            Ok(())
+        match Journal::writer(settings, &identity, false) {
+            Err(Error("supervision_journal_busy")) => {
+                drop(election);
+                if record.phase.admitting() {
+                    return Err(Error("runtime_busy"));
+                }
+                let error = match exchange(
+                    settings,
+                    Action::Stop,
+                    &record.generation,
+                    Arc::clone(&stop),
+                    deadline,
+                    None,
+                ) {
+                    Ok((_, reply)) if reply.phase == Phase::Stopped => {
+                        drop(stopped(settings, stop, deadline)?);
+                        return Ok(());
+                    }
+                    Err(Error("supervisor_unavailable")) => {
+                        Error("windows_owned_reconciliation_required")
+                    }
+                    Err(error) => return Err(error),
+                    Ok(_) => Error("runtime_recovery_required"),
+                };
+                if Instant::now() >= handoff {
+                    return Err(error);
+                }
+                check(&stop, deadline)?;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) => return Err(error),
+            Ok(mut journal) => {
+                let mut record = journal.load()?.ok_or(Error("runtime_not_owned"))?;
+                record.phase = Phase::Recovery;
+                record.resident = false;
+                journal.save(&record)?;
+                let (context, config) = resources::Context::load(
+                    settings
+                        .config
+                        .to_str()
+                        .ok_or(Error("invalid_supervisor_path"))?,
+                    resource_binding(settings, &record.generation),
+                    &identity,
+                )?;
+                let mut owned = context.lock(deadline, &|| check(&stop, deadline))?;
+                owned.recover(&config, &stop, deadline)?;
+                record.phase = Phase::Stopped;
+                journal.save(&record)?;
+                return Ok(());
+            }
         }
     }
 }
@@ -1057,6 +1115,10 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     .is_some()
                     && !matches!(record.phase, Phase::Stopped | Phase::Recovery)
                 {
+                    if record.phase == Phase::Starting {
+                        // Saved with Recovery, before any client can observe it.
+                        record.failure = backend.failure().map(str::to_owned);
+                    }
                     record.phase = Phase::Recovery;
                     record.resident = false;
                     journal.save(&record)?;
@@ -1064,7 +1126,12 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                 if record.phase == Phase::Starting && Instant::now() >= next_probe {
                     next_probe = Instant::now() + Duration::from_millis(250);
                     if Instant::now() >= startup_deadline {
+                        // Closing the lifetime makes the helper stop the VM and
+                        // return its network and file access before it exits.
+                        let _ = backend.close_lifetime();
                         record.phase = Phase::Recovery;
+                        record.resident = false;
+                        record.failure = Some(failure::READY_TIMEOUT.into());
                         journal.save(&record)?;
                     } else if backend.probe().is_ok() {
                         record.phase = Phase::Ready;
@@ -1113,10 +1180,24 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     return Ok(());
                 }
             }
+            // With its helper gone and no client left, this process has nothing
+            // more to stop. The durable Recovery record is the admission fence;
+            // exit so that recovery, setup or removal can take the journal
+            // writer instead of finding the release and configuration pinned.
+            if record.phase == Phase::Recovery
+                && owners == 0
+                && peers.is_empty()
+                && backend.as_mut().map_or(Ok(true), Backend::exited)?
+            {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     })();
-    if result.is_err() {
+    if let Err(error) = &result {
+        if record.phase == Phase::Starting {
+            record.failure = failure::known(error.0).map(str::to_owned);
+        }
         record.phase = Phase::Recovery;
         record.resident = false;
         let _ = journal.save(&record);
@@ -1130,6 +1211,7 @@ struct Backend {
     child: Child,
     writer: Option<ChildStdin>,
     client: Client,
+    events: Option<Events>,
 }
 impl Backend {
     fn start(
@@ -1198,7 +1280,7 @@ impl Backend {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|_| Error("runtime_helper_start_failed"))?;
@@ -1207,6 +1289,13 @@ impl Backend {
             .stdin
             .take()
             .ok_or(Error("runtime_lifetime_unavailable"))?;
+        // Dropping the lifetime writer on an error below ends the helper.
+        let events = Events::start(
+            child
+                .stderr
+                .take()
+                .ok_or(Error("runtime_helper_start_failed"))?,
+        )?;
         let client = Client::for_child(
             settings.runtime_id(),
             &child,
@@ -1216,7 +1305,21 @@ impl Backend {
             child,
             writer: Some(writer),
             client,
+            events: Some(events),
         })
+    }
+
+    fn exited(&mut self) -> Result<bool> {
+        Ok(self
+            .child
+            .try_wait()
+            .map_err(|_| Error("runtime_process_observation_failed"))?
+            .is_some())
+    }
+
+    /// Why the exited helper failed, from its own static report.
+    fn failure(&self) -> Option<&'static str> {
+        self.events.as_ref().and_then(Events::cause)
     }
 
     fn call(&self, operation: Operation, budget: Duration) -> Result<String> {
@@ -1324,6 +1427,51 @@ impl Backend {
 impl Drop for Backend {
     fn drop(&mut self) {
         self.writer.take();
+    }
+}
+
+/// The helper's stderr, read on its own thread until EOF. Only a static code
+/// is kept (see `failure`); the rest of the stream is drained unread so that
+/// the helper never blocks or fails writing a report.
+struct Events {
+    capture: Arc<Mutex<failure::Capture>>,
+    finished: Arc<AtomicBool>,
+}
+impl Events {
+    fn start(mut stderr: ChildStderr) -> Result<Self> {
+        let capture = Arc::new(Mutex::new(failure::Capture::default()));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (reader, done) = (Arc::clone(&capture), Arc::clone(&finished));
+        std::thread::Builder::new()
+            .name("runtime-events".into())
+            .spawn(move || {
+                let mut buffer = [0; 1024];
+                loop {
+                    match stderr.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            if let Ok(mut capture) = reader.lock() {
+                                capture.push(&buffer[..count]);
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut capture) = reader.lock() {
+                    capture.finish();
+                }
+                done.store(true, Ordering::Release);
+            })
+            .map_err(|_| Error("runtime_worker_start_failed"))?;
+        Ok(Self { capture, finished })
+    }
+
+    /// Called after the helper exited, whose stream then ends promptly.
+    fn cause(&self) -> Option<&'static str> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !self.finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.capture.lock().ok()?.cause()
     }
 }
 
@@ -1572,7 +1720,13 @@ fn read_record_for(file: &mut File, bindings: &[&Binding]) -> Result<Option<Reco
     }
     let record: Record =
         serde_json::from_slice(&bytes).map_err(|_| Error("invalid_supervision_journal"))?;
-    if record.version != 1 || !bindings.contains(&&record.binding) || !valid_id(&record.generation)
+    if record.version != 1
+        || !bindings.contains(&&record.binding)
+        || !valid_id(&record.generation)
+        || record
+            .failure
+            .as_deref()
+            .is_some_and(|code| failure::known(code).is_none())
     {
         return Err(Error("invalid_supervision_journal"));
     }
@@ -1699,8 +1853,9 @@ fn check(stop: &AtomicBool, deadline: Instant) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Access, Action, Backend, Binding, Boot, Election, Journal, Peer, Phase, Record, Settings,
-        initialize, open, random_id, recover, stopped, stopped_update,
+        Access, Action, Backend, Binding, Boot, Election, Events, Journal, Peer, Phase, Record,
+        Settings, initialize, open, random_id, recorded_error, recover, recovery_reason, stopped,
+        stopped_update,
     };
     use crate::client::Client;
     use crate::private::{Endpoint, Purpose};
@@ -1921,6 +2076,7 @@ mod tests {
                 phase: Phase::Ready,
                 resident: false,
                 boot: Boot::Existing,
+                failure: None,
             })
             .unwrap();
         drop(journal);
@@ -1952,6 +2108,7 @@ mod tests {
                     phase: Phase::Recovery,
                     resident: false,
                     boot: Boot::Existing,
+                    failure: None,
                 })
                 .unwrap();
             let observed = Journal::read(&settings, &identity).unwrap().unwrap();
@@ -1999,6 +2156,7 @@ mod tests {
                 phase: Phase::Stopped,
                 resident: false,
                 boot: Boot::Existing,
+                failure: None,
             })
             .unwrap();
         let (acquired, waiting) = std::sync::mpsc::sync_channel(0);
@@ -2073,6 +2231,7 @@ mod tests {
                     phase,
                     resident: false,
                     boot: Boot::Existing,
+                    failure: None,
                 })
                 .unwrap();
             drop(writer);
@@ -2134,6 +2293,7 @@ mod tests {
                 phase: Phase::Stopped,
                 resident: false,
                 boot: Boot::Existing,
+                failure: None,
             })
             .unwrap();
         drop(writer);
@@ -2251,6 +2411,7 @@ mod tests {
                 phase: Phase::Stopped,
                 resident: false,
                 boot: Boot::Existing,
+                failure: None,
             })
             .unwrap();
         drop(writer);
@@ -2296,6 +2457,7 @@ mod tests {
             phase: Phase::Recovery,
             resident: false,
             boot: Boot::Existing,
+            failure: None,
         };
         let mut journal = Journal::writer(&settings, &identity, true).unwrap();
         journal.save(&record).unwrap();
@@ -2344,6 +2506,66 @@ mod tests {
     }
 
     #[test]
+    fn recovery_takes_over_from_a_supervisor_that_exits_after_its_helper_failed() {
+        let area = Area::new();
+        let settings = area.settings();
+        let identity = Identity::current().unwrap();
+        let mut record = Record {
+            version: 1,
+            binding: settings.binding.clone(),
+            generation: random_id().unwrap(),
+            phase: Phase::Recovery,
+            resident: false,
+            boot: Boot::Existing,
+            failure: Some("hcs_start_failed".into()),
+        };
+        let mut journal = Journal::writer(&settings, &identity, true).unwrap();
+        journal.save(&record).unwrap();
+        let mut endpoint = Endpoint::bind(&settings.name(), Purpose::Supervision).unwrap();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let pipe = endpoint
+                .accept(&AtomicBool::new(false), deadline)
+                .unwrap()
+                .unwrap();
+            let mut peer = Peer::new(pipe);
+            let message = loop {
+                assert!(Instant::now() < deadline);
+                if let Some(message) = peer.poll() {
+                    break message;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert!(matches!(message.action, Action::Stop));
+            // The helper is gone, so the stop fails and the supervisor, with
+            // no client left, exits and releases its writer.
+            record.phase = Phase::Recovery;
+            journal.save(&record).unwrap();
+            peer.reply(&record, Some("runtime_recovery_required"), false)
+                .unwrap();
+            while !peer.closed {
+                assert!(Instant::now() < deadline);
+                peer.poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(journal);
+        });
+        assert_eq!(
+            recover(
+                &settings,
+                Arc::new(AtomicBool::new(false)),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .unwrap_err()
+            .0,
+            // Recovery took the writer and reached receipt reconciliation,
+            // which this fixture without a bound configuration cannot finish.
+            "runtime_file_unavailable"
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn recovery_never_stops_a_healthy_starting_or_ready_generation() {
         let area = Area::new();
         let settings = area.settings();
@@ -2356,6 +2578,7 @@ mod tests {
                 phase,
                 resident: true,
                 boot: Boot::Existing,
+                failure: None,
             };
             let mut writer = Journal::writer(&settings, &identity, true).unwrap();
             writer.save(&record).unwrap();
@@ -2389,6 +2612,7 @@ mod tests {
             phase: Phase::Starting,
             resident: false,
             boot: Boot::Existing,
+            failure: None,
         };
         writer.save(&record).unwrap();
         let previous = crate::files::data_file_identity(&settings.journal().unwrap()).unwrap();
@@ -2468,6 +2692,91 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Private subprocess fixture; parent tests read its stderr, no VM"]
+    fn events_fixture_child() {
+        if std::env::var("OBLIVION_SUPERVISOR_FIXTURE").as_deref() != Ok("events") {
+            return;
+        }
+        let mut stderr = std::io::stderr().lock();
+        writeln!(stderr, "{}", r"C:\Users\person\secret-token ".repeat(64)).unwrap();
+        writeln!(stderr, r#"{{"event":"runtime_started"}}"#).unwrap();
+        writeln!(stderr, r#"{{"event":"invalid_hcs_properties"}}"#).unwrap();
+        writeln!(stderr, r#"{{"event":"runtime_shutdown_unconfirmed"}}"#).unwrap();
+        // Far beyond the parsing bound: the reader must keep draining.
+        for _ in 0..16 {
+            stderr.write_all(&[b'x'; 64 * 1024]).unwrap();
+        }
+    }
+
+    #[test]
+    fn helper_failure_is_its_first_static_code_and_its_stderr_is_drained() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "supervisor::tests::events_fixture_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OBLIVION_SUPERVISOR_FIXTURE", "events")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let events = Events::start(child.stderr.take().unwrap()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(events.cause(), Some("invalid_hcs_properties"));
+    }
+
+    #[test]
+    fn recovery_reports_the_recorded_start_failure_and_only_a_static_code() {
+        let area = Area::new();
+        let settings = area.settings();
+        let identity = Identity::current().unwrap();
+        let generation = random_id().unwrap();
+        let mut record = Record {
+            version: 1,
+            binding: settings.binding.clone(),
+            generation: generation.clone(),
+            phase: Phase::Recovery,
+            resident: false,
+            boot: Boot::Existing,
+            failure: Some("invalid_hcs_properties".into()),
+        };
+        let mut journal = Journal::writer(&settings, &identity, true).unwrap();
+        journal.save(&record).unwrap();
+        assert_eq!(
+            recorded_error(&settings, &identity, &generation).0,
+            "invalid_hcs_properties"
+        );
+        assert_eq!(
+            recorded_error(&settings, &identity, &random_id().unwrap()).0,
+            "runtime_recovery_required"
+        );
+        assert_eq!(
+            recovery_reason(&settings).unwrap(),
+            Some("invalid_hcs_properties")
+        );
+        record.failure = None;
+        journal.save(&record).unwrap();
+        assert_eq!(
+            recovery_reason(&settings).unwrap(),
+            Some("runtime_recovery_required")
+        );
+        record.phase = Phase::Stopped;
+        record.failure = Some("hcs_create_failed".into());
+        journal.save(&record).unwrap();
+        assert_eq!(recovery_reason(&settings).unwrap(), None);
+        record.failure = Some(r"C:\ProgramData\Oblivion\vm.json".into());
+        journal.save(&record).unwrap();
+        assert_eq!(
+            Journal::read(&settings, &identity).err().unwrap().0,
+            "invalid_supervision_journal"
+        );
+    }
+
+    #[test]
     fn backend_drop_revokes_lifetime_without_a_pid_record_or_detached_reader() {
         let mut child = lifetime_child();
         let writer = child.stdin.take().unwrap();
@@ -2495,6 +2804,7 @@ mod tests {
             child,
             writer: Some(writer),
             client,
+            events: None,
         };
         drop(backend);
         assert_eq!(
@@ -2514,6 +2824,7 @@ mod tests {
             child,
             writer: Some(writer),
             client,
+            events: None,
         };
         backend.cancel_initialization().unwrap();
         assert!(backend.writer.is_none());

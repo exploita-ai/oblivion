@@ -19,6 +19,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 const STARTUP: Duration = Duration::from_secs(400);
+/// Longer than the elevated helper's own 600 s limit, which then governs:
+/// a first start that fails is reconciled and retried within that limit.
+const SETUP: Duration = Duration::from_secs(900);
 const DATA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 pub fn run() -> Result<i32> {
@@ -198,7 +201,7 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 )?,
                 oblivion_native_windows::setup::Operation::Install { bytes: DATA_BYTES },
                 stop,
-                Instant::now() + STARTUP,
+                Instant::now() + SETUP,
                 &mut || {
                     eprintln!(
                         "Oblivion needs the Windows Hyper-V feature. Setup may require a restart."
@@ -211,11 +214,11 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 Err(error) if error.0 == "atomic_path_cleanup_pending" => {
                     Err("Retry runtime atomic from the matching bundle to finish removing the user PATH entry before reinstalling.".into())
                 }
-                result => maintenance_outcome(result?),
+                result => maintenance_outcome(result.map_err(setup_error)?),
             }
         }
-        RuntimeCommand::Update(path) => {
-            maintenance_outcome(oblivion_native_windows::setup::execute(
+        RuntimeCommand::Update(path) => maintenance_outcome(
+            oblivion_native_windows::setup::execute(
                 bundle_input(
                     &path,
                     None,
@@ -223,27 +226,31 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 )?,
                 oblivion_native_windows::setup::Operation::Update {},
                 stop,
-                Instant::now() + STARTUP,
+                Instant::now() + SETUP,
                 &mut || Err(oblivion_native_windows::Error("unexpected_setup_review")),
-            )?)
-        }
+            )
+            .map_err(setup_error)?,
+        ),
         RuntimeCommand::Gc | RuntimeCommand::Uninstall => {
             let operation = if command == RuntimeCommand::Gc {
                 oblivion_native_windows::setup::Operation::Gc {}
             } else {
                 oblivion_native_windows::setup::Operation::Uninstall {}
             };
-            maintenance_outcome(oblivion_native_windows::setup::execute(
-                launcher_bundle(if command == RuntimeCommand::Gc {
-                    "gc"
-                } else {
-                    "uninstall"
-                })?,
-                operation,
-                stop,
-                Instant::now() + STARTUP,
-                &mut || Err(oblivion_native_windows::Error("unexpected_setup_review")),
-            )?)
+            maintenance_outcome(
+                oblivion_native_windows::setup::execute(
+                    launcher_bundle(if command == RuntimeCommand::Gc {
+                        "gc"
+                    } else {
+                        "uninstall"
+                    })?,
+                    operation,
+                    stop,
+                    Instant::now() + SETUP,
+                    &mut || Err(oblivion_native_windows::Error("unexpected_setup_review")),
+                )
+                .map_err(setup_error)?,
+            )
         }
         RuntimeCommand::Atomic => {
             maintenance_outcome(oblivion_native_windows::setup::execute_atomic(
@@ -288,6 +295,13 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 if error.0 == "runtime_busy" {
                     return Err("The protected runtime is active. Use oblivion runtime stop before recovery.".into());
                 }
+                if let Some(reason) = crate::explain::controller_start(error.0) {
+                    return Err(format!(
+                        "Recovery could not finish: {reason} Restart Windows, then run oblivion runtime recover again. ({})",
+                        error.0
+                    )
+                    .into());
+                }
                 return Err(error.into());
             }
             Ok(0)
@@ -296,9 +310,34 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
     }
 }
 
+/// A setup command that stopped on a controller VM code says what that means.
+fn setup_error(error: oblivion_native_windows::Error) -> Box<dyn std::error::Error> {
+    if crate::explain::controller_start(error.0).is_some() {
+        crate::explain::windows_setup(error.0).into()
+    } else {
+        error.into()
+    }
+}
+
 fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Result<i32> {
     use oblivion_native_windows::setup::Outcome;
     match outcome {
+        Outcome::StartFailed { cause, cleaned } => {
+            Err(crate::explain::windows_setup_start(cause, cleaned).into())
+        }
+        Outcome::Discarded { cleanup, .. } => {
+            println!("{}", serde_json::to_string(&cleanup)?);
+            if !cleanup.software_removed {
+                eprintln!(
+                    "Removal of the unfinished installation is incomplete. Close Oblivion programs, then run the same command again. Unknown files were preserved."
+                );
+                return Ok(2);
+            }
+            println!(
+                "The unfinished Oblivion installation was removed. Run install.cmd to install Oblivion again."
+            );
+            Ok(0)
+        }
         Outcome::Installed { registration } => {
             println!("Oblivion installed.");
             println!("\"{}\"", registration.launcher);

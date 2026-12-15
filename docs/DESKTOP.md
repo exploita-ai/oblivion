@@ -389,6 +389,19 @@ preserved; collision or uncertain ownership produces an explicit incomplete
 registration result. Clean Windows startup, UAC with a different administrator,
 actual registry execution and Hyper-V preparation remain acceptance gates.
 
+Setup also starts the new controller VM once and stops it. If that fails, setup
+removes what the attempt created in Windows (the VM, its private network and
+its file access), tries once more, and then prints why, for example "The
+controller VM could not start: Windows refused to create it. ...
+(hcs_create_failed)". Nothing is left running. The installation stays
+unfinished: run `install.cmd` again to retry, or run
+`.\bin\oblivion.exe runtime uninstall` in the extracted folder to remove it.
+Installing a different download replaces an unfinished installation by
+itself. An installation that finished setup is never removed this way, and
+neither is its encrypted data. If the controller of an installed Oblivion stops
+unexpectedly, `oblivion status` and starting it say why; run
+`oblivion runtime recover`, then try again.
+
 The Windows entrypoint uses the same `runtime update BUNDLE`, `runtime gc` and
 `runtime uninstall` grammar. Stop the protected runtime first; maintenance holds
 an exclusive observed-Stopped capability and never boots or initializes storage.

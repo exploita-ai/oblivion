@@ -23,6 +23,21 @@ HCS/network/grant cleanup permits Stopped. Failed or uncertain shutdown persists
 Recovery. After losing the supervisor, recovery requires exclusive journal ownership and
 the backend resource lock. An absent pipe alone cannot clear that fence.
 
+The supervisor reads the helper's stderr on its own thread: at most 16 KiB is
+parsed, lines over 256 bytes are discarded, and the rest is drained unread so
+the helper never blocks. Only the first known static code from the helper's
+`{"event":CODE}` reports is kept (`oblivion-native-windows/src/failure.rs`);
+any other output becomes `runtime_helper_failed`. No HCS document, path or
+other text is stored. When the helper exits during startup, or startup times
+out (`runtime_ready_timeout`), that code is saved with Recovery in the private
+supervision journal. `oblivion status`, starting a Safe and `runtime start`
+then fail with that code and a plain explanation, for example "The controller
+VM could not start: ... Run oblivion runtime recover, then try again.
+(invalid_hcs_properties)". A supervisor in Recovery whose helper has exited
+and whose last client has gone exits too, so it never keeps the release, the
+configuration or the journal open; the journal's Recovery record remains the
+admission fence.
+
 ## Ordinary-user privilege boundary
 
 HCS and HCN calls run in the privileged helper, while the CLI, manager and explicit
@@ -177,7 +192,13 @@ installed bundle's ACLs. The data VHDX remains outside replaceable software.
 
 Setup boots the new controller, waits for authenticated control and stops it
 cleanly. Only after checking the ungranted VHDX UUID, capacity and file identity
-does it commit Ready. Encrypted user storage is created separately by `oblivion
+does it commit Ready. If that first start fails, setup ends the attempt's
+supervisor and reconciles its receipt itself (VM, HCN network and endpoint,
+file grants), then retries once when at least four minutes of its ten-minute
+limit remain. After a second failure it reconciles again and reports the
+helper's static code; `install.cmd` prints "The controller VM could not start:
+REASON" and whether that cleanup finished. The installation stays Pending with
+its disk, so running `install.cmd` again retries. Encrypted user storage is created separately by `oblivion
 init` or the manager. Pending setup has explicit Uncreated, Staged and Published
 disk states. The installer creates a randomly named private VHDX, flushes it,
 records its original FileID/UUID/capacity, then publishes it without replacing a
@@ -189,8 +210,20 @@ Rerunning the exact bundle resumes Pending setup under one exclusive setup lock.
 Software, configuration and boot copies publish atomically and complete verified
 copies can be reused. Only the recorded disk can regain a bootstrap capability;
 a matching filename or VHDX UUID alone is insufficient. Ready removes that
-Pending authorization. No automatic deletion of partial or unknown data is
-implemented.
+Pending authorization.
+
+An unfinished (Pending) installation can be removed, because it never had a
+broker, a PATH entry or Safes. `runtime uninstall`, run from any verified
+extracted download (`.\bin\oblivion.exe runtime uninstall`), and `install.cmd`
+of a different download do this. Setup first reconciles the last owned
+generation as above and holds the stopped guard, then records a Discarding
+state, removes the software and boot copies, the receipt, its lock, the
+journal and `vm.json`, and finally `data.vhdx` only when its file identity is
+the one that Pending setup recorded creating; any other disk stops removal
+with `installed_data_identity_changed`. An interrupted removal resumes from
+Discarding. Ready, updating and uninstalled installations are never discarded,
+and their `data.vhdx` is never deleted outside Atomic. No other automatic
+deletion of partial or unknown data is implemented.
 
 If bootstrap committed Ready but SCM registration failed, rerunning installation
 with the exact verified bundle completes registration under the stopped-runtime
@@ -311,7 +344,9 @@ entry was interrupted. Once cleanup finishes, reinstalling creates a new
 runtime and a new disk.
 
 `runtime recover` refuses a healthy supervisor that still owns its journal.
-A live supervisor already stopping can retry its authenticated stop. If the
+A live supervisor already stopping can retry its authenticated stop. When that
+stop fails because the helper is gone, recovery waits up to 20 seconds for the
+supervisor to exit. If the
 writer is gone, recovery first acquires the exclusive journal writer and the
 backend's lifetime resource lock. It records Recovery before external work and
 records Stopped only after the following checks complete.

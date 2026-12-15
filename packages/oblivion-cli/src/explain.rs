@@ -91,16 +91,132 @@ pub fn explain(error: &str) -> String {
     format!("{text} ({error})")
 }
 
+/// Why the Windows controller VM did not start, for each static code the
+/// runtime helper and supervisor report (`oblivion_native_windows::failure`).
+/// Each reason is a full sentence; the caller adds what to do next.
+pub fn controller_start(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "hcs_nested_virtualization_required" => {
+            "Hyper-V cannot run it on this PC. If Windows itself runs in a virtual machine, turn on nested virtualization for that machine."
+        }
+        "hcs_capabilities_unavailable"
+        | "hcs_capabilities_missing"
+        | "invalid_hcs_capabilities" => {
+            "Windows did not report what Hyper-V supports on this PC. Check that Hyper-V is turned on and Windows is up to date."
+        }
+        "hcs_create_failed" | "hcs_create_handle_missing" => {
+            "Windows refused to create it. Check that Hyper-V is turned on, virtualization is enabled in the PC's firmware settings and Windows is up to date."
+        }
+        "hcs_start_failed" => {
+            "Windows created it but could not start it. Close programs that use a lot of memory, and check that virtualization is enabled in the PC's firmware settings."
+        }
+        "hcs_properties_failed"
+        | "hcs_properties_missing"
+        | "invalid_hcs_properties"
+        | "invalid_hcs_reply"
+        | "hcs_reply_too_large"
+        | "hcs_runtime_id_missing"
+        | "invalid_hcs_runtime_id"
+        | "hcs_inventory_failed"
+        | "hcs_inventory_missing"
+        | "invalid_hcs_inventory" => {
+            "Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed."
+        }
+        "hcs_runtime_identity_changed" => {
+            "Windows reported a different VM than the one Oblivion started, so Oblivion stopped using it."
+        }
+        "hcs_operation_timeout" => "Hyper-V did not answer in time. Restarting Windows can help.",
+        "hcs_operation_unavailable" => {
+            "The Hyper-V compute service is not available. Check that Hyper-V is turned on, then restart Windows."
+        }
+        "hcs_system_already_exists"
+        | "hcn_runtime_resources_exist"
+        | "runtime_resources_require_recovery" => {
+            "Windows still holds the VM, network or file access of an earlier start."
+        }
+        "hcn_private_subnet_unavailable" => {
+            "Windows has no free private network range for it. Disconnect VPNs and remove virtual networks you no longer use."
+        }
+        "hcn_network_creation_unconfirmed"
+        | "hcn_network_inventory_failed"
+        | "hcn_route_inventory_failed"
+        | "hcn_prefix_inventory_too_large"
+        | "invalid_hcn_response"
+        | "hcn_response_too_large"
+        | "hcn_reply_too_large"
+        | "invalid_hcn_properties"
+        | "hcn_object_query_failed"
+        | "hcn_owned_object_missing" => {
+            "Windows could not set up its private network. Restarting Windows can help."
+        }
+        "runtime_vm_access_grant_failed" => "Windows did not let it use its disk and boot files.",
+        "runtime_auth_timeout" | "runtime_ready_timeout" => {
+            "It started but did not answer Oblivion in time. A busy PC can cause this: close programs that use a lot of memory or processor time."
+        }
+        "runtime_auth_provision_failed" => {
+            "Oblivion could not prepare the private key it uses to talk to it."
+        }
+        "runtime_guest_not_running" => "It stopped by itself while it was starting.",
+        "runtime_control_authentication_failed" => {
+            "It did not prove that it is the Oblivion controller, so Oblivion stopped it."
+        }
+        "runtime_shutdown_unconfirmed" => "It did not confirm that it stopped.",
+        "runtime_helper_start_failed" => "Windows did not let the Oblivion VM helper start.",
+        "runtime_worker_failed"
+        | "runtime_worker_start_failed"
+        | "runtime_worker_cleanup_unconfirmed" => {
+            "A part of the Oblivion VM helper stopped working."
+        }
+        "runtime_helper_failed" => "The Oblivion VM helper stopped without giving a reason.",
+        _ => return None,
+    })
+}
+
+fn controller_failure(code: &str, next: &str) -> Option<String> {
+    controller_start(code)
+        .map(|reason| format!("The controller VM could not start: {reason} {next} ({code})"))
+}
+
+/// A first start that failed during install.cmd. Setup keeps the unfinished
+/// installation; `cleaned` says it already removed what the attempt created.
+pub fn windows_setup_start(code: &str, cleaned: bool) -> String {
+    let next = if cleaned {
+        r"Setup removed the VM, network and file access of this attempt. Run install.cmd again to retry, or run .\bin\oblivion.exe runtime uninstall in this folder to remove the unfinished installation."
+    } else {
+        r"Setup could not yet remove everything this attempt created. Restart Windows, then run install.cmd again to finish that and retry, or run .\bin\oblivion.exe runtime uninstall in this folder to remove the unfinished installation."
+    };
+    controller_failure(code, next).unwrap_or_else(|| windows(code))
+}
+
+/// A setup command (install.cmd, update, uninstall) that stopped on a
+/// controller VM code while reconciling an earlier start.
+pub fn windows_setup(code: &str) -> String {
+    controller_failure(
+        code,
+        "Restart Windows, then run the same command again, for example install.cmd from the same Oblivion folder.",
+    )
+    .unwrap_or_else(|| windows(code))
+}
+
 /// Text for the Windows launcher. Before installation finishes, a person acts
 /// by running install.cmd, so these codes say that. Other codes keep the
 /// shared text.
 pub fn windows(error: &str) -> String {
+    if let Some(text) = controller_failure(error, "Run oblivion runtime recover, then try again.") {
+        return text;
+    }
     let text = match error {
         "broker_not_installed" | "runtime_not_installed" => {
             "Oblivion is not installed for this Windows user. Open the folder where you extracted the Oblivion ZIP and run install.cmd there."
         }
         "installation_pending" => {
-            "Oblivion setup has not finished. Run install.cmd again from the same Oblivion folder to finish it."
+            r"Oblivion setup has not finished. Run install.cmd again from the same Oblivion folder to finish it, or run .\bin\oblivion.exe runtime uninstall there to remove the unfinished installation."
+        }
+        "installation_discard_incomplete" => {
+            "The unfinished Oblivion installation could not be removed completely. Close Oblivion programs, then run the same command again, for example install.cmd."
+        }
+        "runtime_recovery_required" => {
+            "The controller VM stopped unexpectedly, so Oblivion must first check what it left in Windows. Run oblivion runtime recover, then try again."
         }
         "broker_service_maintenance" => {
             "An Oblivion installation, update or removal did not finish, so Oblivion cannot start. Run the same install.cmd, update or removal again to finish it."
@@ -197,7 +313,103 @@ pub fn file_copy(error: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{explain, file_copy, windows, windows_bundle};
+    use super::{
+        controller_start, explain, file_copy, windows, windows_bundle, windows_setup,
+        windows_setup_start,
+    };
+
+    /// The codes `oblivion_native_windows::failure::CODES` lists, which this
+    /// crate builds only for Windows. tests/windows.rs checks that list there.
+    const START_FAILURES: &[&str] = &[
+        "hcs_nested_virtualization_required",
+        "hcs_capabilities_unavailable",
+        "hcs_capabilities_missing",
+        "invalid_hcs_capabilities",
+        "hcs_create_failed",
+        "hcs_create_handle_missing",
+        "hcs_start_failed",
+        "hcs_properties_failed",
+        "hcs_properties_missing",
+        "invalid_hcs_properties",
+        "invalid_hcs_reply",
+        "hcs_reply_too_large",
+        "hcs_runtime_id_missing",
+        "invalid_hcs_runtime_id",
+        "hcs_runtime_identity_changed",
+        "hcs_operation_timeout",
+        "hcs_operation_unavailable",
+        "hcs_system_already_exists",
+        "hcs_inventory_failed",
+        "hcs_inventory_missing",
+        "invalid_hcs_inventory",
+        "hcn_network_creation_unconfirmed",
+        "hcn_private_subnet_unavailable",
+        "hcn_network_inventory_failed",
+        "hcn_route_inventory_failed",
+        "hcn_prefix_inventory_too_large",
+        "invalid_hcn_response",
+        "hcn_response_too_large",
+        "hcn_reply_too_large",
+        "invalid_hcn_properties",
+        "hcn_object_query_failed",
+        "hcn_owned_object_missing",
+        "hcn_runtime_resources_exist",
+        "runtime_resources_require_recovery",
+        "runtime_vm_access_grant_failed",
+        "runtime_auth_timeout",
+        "runtime_auth_provision_failed",
+        "runtime_guest_not_running",
+        "runtime_control_authentication_failed",
+        "runtime_shutdown_unconfirmed",
+        "runtime_ready_timeout",
+        "runtime_helper_start_failed",
+        "runtime_worker_failed",
+        "runtime_worker_start_failed",
+        "runtime_worker_cleanup_unconfirmed",
+        "runtime_helper_failed",
+    ];
+
+    #[test]
+    fn every_controller_start_failure_has_a_plain_reason_and_a_next_step() {
+        for code in START_FAILURES {
+            let reason = controller_start(code).unwrap_or_else(|| panic!("{code}"));
+            assert!(reason.ends_with('.') && !reason.contains(code), "{reason}");
+            let text = windows(code);
+            assert!(
+                text.starts_with("The controller VM could not start: "),
+                "{text}"
+            );
+            assert!(
+                text.ends_with(&format!(
+                    "Run oblivion runtime recover, then try again. ({code})"
+                )),
+                "{text}"
+            );
+            assert!(windows_setup(code).contains("same command again"));
+            for cleaned in [true, false] {
+                let text = windows_setup_start(code, cleaned);
+                assert!(text.contains("install.cmd again"), "{text}");
+                assert!(
+                    text.contains(r".\bin\oblivion.exe runtime uninstall"),
+                    "{text}"
+                );
+                assert!(text.ends_with(&format!("({code})")), "{text}");
+            }
+        }
+        assert_eq!(
+            windows("invalid_hcs_properties"),
+            "The controller VM could not start: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
+        );
+        assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
+        // Other setup codes keep their own text.
+        assert_eq!(windows_setup("setup_timeout"), windows("setup_timeout"));
+        assert_eq!(
+            windows_setup_start("setup_timeout", true),
+            windows("setup_timeout")
+        );
+        assert!(controller_start("broker_operation_failed").is_none());
+        assert!(controller_start("runtime_recovery_required").is_none());
+    }
 
     #[test]
     fn windows_codes_before_installation_say_to_run_install_cmd() {
@@ -211,6 +423,7 @@ mod tests {
         );
         for code in [
             "installation_pending",
+            "installation_discard_incomplete",
             "setup_installation_failed",
             "setup_helper_exited",
             "setup_cancelled",
