@@ -416,6 +416,17 @@ pub fn execute<B: Backend>(
                 writeln!(output, "{}", serde_json::to_string(&page)?)?;
                 return Ok(0);
             }
+            if page.entries.is_empty() && page.next_cursor.is_none() && page.skipped == 0 {
+                writeln!(
+                    diagnostics,
+                    "{}",
+                    if destination.is_some() {
+                        "No recorded exports in this folder."
+                    } else {
+                        "No recorded imports for this Safe."
+                    }
+                )?;
+            }
             for entry in page.entries {
                 writeln!(output, "{}\t{:?}", entry.operation_id, entry.name)?;
             }
