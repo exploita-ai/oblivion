@@ -8,11 +8,15 @@ import type { FileCopyRequest, FileEvent } from "../src/native-file-events"
 const identity = { operation_id: "a".repeat(32), safe_id: "b".repeat(32), opening: "c".repeat(32) }
 const digest = "f".repeat(64)
 
+// The fake launcher fails unless its command line is empty: the manager passes
+// source paths and names in OBLIVION_ARGUMENTS.
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "oblivion-copy-events-"))
   const script = path.join(root, "child.ts")
+  const launcher = path.join(root, "oblivion")
+  await writeFile(launcher, `#!/bin/sh\n[ "$#" = 0 ] || exit 7\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`, { mode: 0o755 })
   await writeFile(script, `
-const mode=process.argv[2];const identity=JSON.parse(process.argv[3]);const digest="f".repeat(64)
+const [mode,owner,events]=JSON.parse(process.env.OBLIVION_ARGUMENTS);if(events!=="--events")process.exit(6);const identity=JSON.parse(owner);const digest="f".repeat(64)
 const total=mode==="empty"?0:12
 const multi=mode.startsWith("multi")
 const mappings=multi?[{input_index:0,alias:null,covered_by:4},{input_index:1,alias:"same.txt",covered_by:null},{input_index:2,alias:"same~2.txt",covered_by:null},{input_index:3,alias:"città.txt",covered_by:null},{input_index:4,alias:"parent",covered_by:null}]:[{input_index:0,alias:"città.txt",covered_by:null}]
@@ -42,7 +46,7 @@ await emit({event:"progress",identity,phase:"finalizing",bytes:total,total_bytes
 await emit({event:"finished",identity,outcome:"completed",receipt:{id:identity.operation_id,manifest_sha256:mode==="wrong-receipt"?"e".repeat(64):digest,entries:review.summary.entries,bytes:total}});process.exit(0)
 }}
 `)
-  return { root, request(mode: string, selected = identity): FileCopyRequest { return { args: [script, mode, JSON.stringify(selected)], identity: selected, direction: mode.includes("export") ? "export" : "import", name: mode.startsWith("multi") ? "Collection" : "città.txt", sources: mode.startsWith("multi") ? ["/a/child", "/a/same.txt", "/b/same.txt", "/c/città.txt", "/a"] : ["/tmp/città.txt"] } } }
+  return { root, launcher, request(mode: string, selected = identity): FileCopyRequest { return { args: [mode, JSON.stringify(selected)], identity: selected, direction: mode.includes("export") ? "export" : "import", name: mode.startsWith("multi") ? "Collection" : "città.txt", sources: mode.startsWith("multi") ? ["/a/child", "/a/same.txt", "/b/same.txt", "/c/città.txt", "/a"] : ["/tmp/città.txt"] } } }
 }
 
 function observer() {
@@ -53,7 +57,7 @@ function observer() {
 
 test.each(["normal", "empty"])("a real child reviews before approval and drains byte progress and receipt (%s)", async (mode) => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const seen = observer()
   const copy = client.start(source.request(mode), seen.event)
   try {
@@ -72,7 +76,7 @@ test.each(["normal", "empty"])("a real child reviews before approval and drains 
 
 test("Cancel closes the owned child's input before any payload approval", async () => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const seen = observer()
   const copy = client.start(source.request("normal"), seen.event)
   try {
@@ -86,7 +90,7 @@ test("Cancel closes the owned child's input before any payload approval", async 
 
 test.each(["oversize", "wrong-identity", "truncated", "backwards", "wrong-receipt", "multi-incomplete", "multi-bad-page", "multi-bad-owner", "multi-bad-digest", "multi-bad-nfc", "mapping-after-review", "export-wrong-count"])("invalid %s events reap the child and leave the outcome uncertain", async (mode) => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const seen = observer()
   const copy = client.start(source.request(mode), seen.event)
   try {
@@ -97,7 +101,7 @@ test.each(["oversize", "wrong-identity", "truncated", "backwards", "wrong-receip
 
 test("a negative terminal event before review is not a fabricated completion", async () => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const seen = observer()
   try {
     const result = await client.start(source.request("early"), seen.event).done
@@ -110,7 +114,7 @@ test("bounded cancellation escalates only the exact owned child while another co
   const source = await fixture()
   const timers: { delay: number; fire: () => void }[] = []
   const waits = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-  const client = createNativeFileClient(process.execPath, (delay, fire) => { const index = timers.length; timers.push({ delay, fire }); waits[index]?.resolve(); return () => {} })
+  const client = createNativeFileClient(source.launcher, (delay, fire) => { const index = timers.length; timers.push({ delay, fire }); waits[index]?.resolve(); return () => {} })
   const first = observer()
   const second = observer()
   const stuck = client.start(source.request("ignore"), first.event)
@@ -133,7 +137,7 @@ test("bounded cancellation escalates only the exact owned child while another co
 
 test("manager exit closes and reaps every pending copy and cannot start another one", async () => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const first = observer()
   const second = observer()
   const one = client.start(source.request("normal"), first.event)
@@ -150,7 +154,7 @@ test("manager exit closes and reaps every pending copy and cannot start another 
 
 test.each(["multi", "multi-export"])("paged mappings cover every source, accept a later owner, and bind aliases before collection approval (%s)", async (mode) => {
   const source = await fixture()
-  const client = createNativeFileClient(process.execPath)
+  const client = createNativeFileClient(source.launcher)
   const seen = observer()
   const copy = client.start(source.request(mode), seen.event)
   try {

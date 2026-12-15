@@ -105,6 +105,13 @@ export function nativeLauncher() {
   return process.env.OBLIVION_LAUNCHER ?? managerLauncherPath(process.execPath, systemManagerTarget())
 }
 
+// Other programs of the same user can read a command line while it runs. The
+// launcher reads its arguments from OBLIVION_ARGUMENTS when it has none, so
+// Safe titles, file names and paths never appear on its command line.
+export function launcherEnvironment(args: string[]) {
+  return { ...process.env, OBLIVION_ARGUMENTS: JSON.stringify(args) }
+}
+
 export function nativeOverlay(args: string[]): NativeOverlay | undefined {
   if (!args.includes("--native-overlay")) return undefined
   const parsed = z.tuple([z.literal("--native-overlay"), z.enum(["files", "network"]), z.literal("--safe"), z.string().regex(/^[a-f0-9]{32}$/)]).safeParse(args)
@@ -128,8 +135,8 @@ export async function readNativeStatus(launcher: string, timeout = 10_000) {
 }
 
 export async function readNativeJson(launcher: string, args: string[], timeout = 10_000) {
-  const child = Bun.spawn([launcher, ...args], {
-    stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout,
+  const child = Bun.spawn([launcher], {
+    env: launcherEnvironment(args), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout,
   })
   const output = await new Response(child.stdout).text()
   if (await child.exited !== 0) throw new Error("The Oblivion runtime is unavailable. Press R to retry.")
@@ -137,8 +144,8 @@ export async function readNativeJson(launcher: string, args: string[], timeout =
 }
 
 export async function reportNativeActivity(launcher: string, input: z.infer<typeof nativeActivity>) {
-  const child = Bun.spawn([launcher, "activity"], {
-    stdin: "pipe", stdout: "ignore", stderr: "ignore", timeout: 2000,
+  const child = Bun.spawn([launcher], {
+    env: launcherEnvironment(["activity"]), stdin: "pipe", stdout: "ignore", stderr: "ignore", timeout: 2000,
   })
   child.stdin.write(JSON.stringify(input))
   child.stdin.end()

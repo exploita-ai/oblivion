@@ -9,7 +9,7 @@ import { createNativeUsbClient } from "./native-usb"
 import { launcherError } from "./launcher-error"
 import { launchNativeAgent, type AgentEvent } from "./native-agent"
 import { Startup } from "./startup"
-import { chooseLiveStorage, leaveManager, nativeLauncher, nativeOverlay, nativePreview, readNativeJson, readNativeStatus, reportNativeActivity, statusReader, type NativeRuntime } from "./native-control"
+import { chooseLiveStorage, launcherEnvironment, leaveManager, nativeLauncher, nativeOverlay, nativePreview, readNativeJson, readNativeStatus, reportNativeActivity, statusReader, type NativeRuntime } from "./native-control"
 
 const demonstration = process.argv.includes("--preview")
 const overlay = nativeOverlay(process.argv.slice(2))
@@ -49,7 +49,7 @@ const terminal = {
 
 async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => void, explain?: (reason: string) => void) {
   if (runsWithoutTerminal(args)) {
-    const child = Bun.spawn([nativeLauncher(), ...args], { stdin: "ignore", stdout: "ignore", stderr: "pipe" })
+    const child = Bun.spawn([nativeLauncher()], { env: launcherEnvironment(args), stdin: "ignore", stdout: "ignore", stderr: "pipe" })
     const reason = await launcherError(child.stderr).catch(() => undefined)
     const code = await child.exited
     if (code !== 0 && reason) explain?.(reason)
@@ -60,9 +60,9 @@ async function launch(args: string[], reportAgentEvent?: (event: AgentEvent) => 
   }
   await terminal.suspend()
   try {
-    const child = Bun.spawn([nativeLauncher(), ...args], {
+    const child = Bun.spawn([nativeLauncher()], {
       // Explanations and questions then reach the terminal in their order.
-      env: { ...process.env, OBLIVION_TERMINAL_MESSAGES: "1" },
+      env: { ...launcherEnvironment(args), OBLIVION_TERMINAL_MESSAGES: "1" },
       stdin: "inherit", stdout: "inherit", stderr: "pipe",
     })
     const reason = await launcherError(child.stderr, (chunk) => { process.stderr.write(chunk) }).catch(() => undefined)

@@ -89,3 +89,40 @@ fn compiled_help_uses_the_same_portable_text_without_a_runtime() {
         oblivion_cli::command::help(oblivion_cli::command::HelpProfile::Desktop)
     );
 }
+
+#[test]
+fn manager_arguments_from_the_environment_parse_like_the_command_line() {
+    for args in [
+        vec!["--version"],
+        vec!["files", "import", "--source", "/PRIVATE_PATH_CANARY"],
+        vec!["share", "export", "--safe", "GB"],
+    ] {
+        let direct = std::process::Command::new(env!("CARGO_BIN_EXE_oblivion"))
+            .args(&args)
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let private = std::process::Command::new(env!("CARGO_BIN_EXE_oblivion"))
+            .env_clear()
+            .env("OBLIVION_ARGUMENTS", serde_json::to_string(&args).unwrap())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            (private.status.code(), private.stdout, private.stderr),
+            (direct.status.code(), direct.stdout, direct.stderr)
+        );
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_oblivion"))
+        .env_clear()
+        .env("OBLIVION_ARGUMENTS", "files import")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "Oblivion: Invalid launcher arguments\n"
+    );
+}

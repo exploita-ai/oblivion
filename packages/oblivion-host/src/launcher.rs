@@ -45,11 +45,15 @@ extern "C" fn interrupt(value: i32) {
 }
 
 fn main() {
-    let terminal = match ManagerTerminal::open() {
+    let args = command::arguments();
+    let agent = args
+        .as_ref()
+        .is_ok_and(|args| args.first().is_some_and(|arg| arg == "run"));
+    let terminal = match ManagerTerminal::open(agent) {
         Ok(value) => value.map(Arc::new),
         Err(_) => std::process::exit(1),
     };
-    let result = run(terminal.as_ref());
+    let result = run(args, terminal.as_ref());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let result = {
         let cleanup = oblivion_host::native_runtime::release_owner();
@@ -76,15 +80,12 @@ fn main() {
     }
 }
 
-fn run(terminal: Option<&Arc<ManagerTerminal>>) -> control::Result<i32> {
+fn run(
+    args: control::Result<Vec<String>>,
+    terminal: Option<&Arc<ManagerTerminal>>,
+) -> control::Result<i32> {
     control::protect()?;
-    let args = std::env::args_os()
-        .skip(1)
-        .map(|arg| {
-            arg.into_string()
-                .map_err(|_| "Arguments must use valid UTF-8")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let args = args?;
     let command = command::parse(&args, oblivion_cli::file_copy::parse, oblivion_cli::share::parse)?;
     let live_media = match &command {
         command::Command::Files(command::Files::MediaBrowse(_)) => true,
@@ -146,8 +147,9 @@ fn run(terminal: Option<&Arc<ManagerTerminal>>) -> control::Result<i32> {
                 _ => Some(oblivion_host::native_runtime::packaged_launcher(true)?),
             };
             if let Some(launcher) = launcher {
+                // Like the manager's, these stay off the command line.
                 return Err(Command::new(launcher)
-                    .args(std::env::args_os().skip(1))
+                    .env(command::ARGUMENTS, serde_json::to_string(&args)?)
                     .exec()
                     .into());
             }

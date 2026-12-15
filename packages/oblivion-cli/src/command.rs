@@ -26,6 +26,32 @@ pub const OPENTUI_DIAGNOSTICS: [&str; 9] = [
     "DEBUG",
 ];
 
+/// Other programs of the same user can read a command line while it runs. The
+/// manager passes Safe titles, file names and paths here, as a JSON list.
+pub const ARGUMENTS: &str = "OBLIVION_ARGUMENTS";
+
+/// The command line, or the `ARGUMENTS` list when the command line is empty.
+/// Call it before the process starts a thread: it removes the variable, so
+/// that no child inherits the list.
+pub fn arguments() -> Result<Vec<String>> {
+    let private = std::env::var_os(ARGUMENTS);
+    unsafe { std::env::remove_var(ARGUMENTS) };
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "Arguments must use valid UTF-8")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    match private {
+        Some(value) if args.is_empty() => {
+            let value = value.to_str().ok_or("Arguments must use valid UTF-8")?;
+            Ok(serde_json::from_str(value).map_err(|_| "Invalid launcher arguments")?)
+        }
+        _ => Ok(args),
+    }
+}
+
 // Run/proxy options may own credentials. Deliberately no Debug implementation.
 pub enum Command<F, S> {
     Manager,

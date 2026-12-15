@@ -1,4 +1,5 @@
 import { launcherError } from "./launcher-error"
+import { launcherEnvironment } from "./native-control"
 import { fileEvent, type FileEvent, type FileFinished, type FileMappingEntry, type FileReview, type NativeFileClient, type RunningFileCopy } from "./native-file-events"
 
 // The protocol cap includes its newline. Keep at most one partial line in RAM.
@@ -14,7 +15,7 @@ export function createNativeFileClient(launcher: string, schedule: Schedule = (m
   return {
     start(request, event) {
       if (closed) throw new Error("File copy client is closing.")
-      const child = Bun.spawn([launcher, ...request.args, "--events"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+      const child = Bun.spawn([launcher], { env: launcherEnvironment([...request.args, "--events"]), stdin: "pipe", stdout: "pipe", stderr: "pipe" })
       const explanation = launcherError(child.stderr).catch(() => undefined)
       let exited = false
       let settled = false

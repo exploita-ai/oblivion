@@ -25,14 +25,7 @@ const SETUP: Duration = Duration::from_secs(900);
 const DATA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 pub fn run() -> Result<i32> {
-    let args = std::env::args_os()
-        .skip(1)
-        .map(|value| {
-            value
-                .into_string()
-                .map_err(|_| "Arguments must use valid UTF-8")
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let args = command::arguments()?;
     let command = command::parse(&args, file_copy::parse, share::parse)?;
     // Reject unavailable endpoints and missing review before discovering or
     // booting a runtime. Files uses native local endpoints after this admission.

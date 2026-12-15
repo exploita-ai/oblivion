@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { launcherEnvironment } from "./native-control"
 
 export const liveMedia = z.object({
   version: z.literal(1),
@@ -28,8 +29,8 @@ export function createNativeUsbClient(launcher: string): NativeUsbClient {
   return {
     open(safe: string, device: string, opening: string): UsbBrowser {
       if (active || operation) throw new Error("A USB attachment is already open.")
-      const child = Bun.spawn([launcher, "files", "usb-browse", "--safe", safe, "--usb", device, "--opening", opening], {
-        stdin: "pipe", stdout: "pipe", stderr: "ignore",
+      const child = Bun.spawn([launcher], {
+        env: launcherEnvironment(["files", "usb-browse", "--safe", safe, "--usb", device, "--opening", opening]), stdin: "pipe", stdout: "pipe", stderr: "ignore",
       })
       const reader = child.stdout.getReader()
       let busy = false
@@ -82,7 +83,7 @@ export function createNativeUsbClient(launcher: string): NativeUsbClient {
     },
     async operate(args, signal) {
       if (active || operation || signal.aborted) throw new Error("A USB attachment is unavailable.")
-      const child = Bun.spawn([launcher, "files", ...args, "--json"], { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 40 * 60_000 })
+      const child = Bun.spawn([launcher], { env: launcherEnvironment(["files", ...args, "--json"]), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 40 * 60_000 })
       const cancel = () => { if (child.exitCode === null) child.kill("SIGTERM") }
       const running = { cancel, exited: child.exited }
       operation = running

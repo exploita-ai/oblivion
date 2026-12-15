@@ -1,5 +1,6 @@
 import { closeSync, writeSync } from "node:fs"
 import { launcherError } from "./launcher-error"
+import { launcherEnvironment } from "./native-control"
 
 export type AgentStartup = "opening" | "connecting" | "gateway-failed" | "gateway-timeout" | "ephemeral-storage-full"
 export type AgentEvent = AgentStartup | "safe-closed-before-exit"
@@ -11,8 +12,8 @@ export async function launchNativeAgent(
   report: (event: AgentEvent) => void,
   explain?: (reason: string) => void,
 ) {
-  const child = Bun.spawn([launcher, ...args], {
-    env: { ...process.env, OBLIVION_MANAGER_HANDOFF: "1" },
+  const child = Bun.spawn([launcher], {
+    env: { ...launcherEnvironment(args), OBLIVION_MANAGER_HANDOFF: "1" },
     // The launcher keeps the agent's own output on stdout. Its errors return
     // to the manager instead of appearing under the redrawn screen.
     stdio: ["inherit", "inherit", "pipe", "pipe"],

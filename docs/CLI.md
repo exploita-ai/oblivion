@@ -57,6 +57,14 @@ setup if needed. Lock Oblivion before switching from an open persistent
 archive to ephemeral mode. Authenticate inside each Safe using the agent's
 own login flow. [Provider setup](PROVIDERS.md)
 
+Other programs that run as your user can read the arguments of a running
+command, for example with `ps`. A Safe name you type yourself, as in
+`oblivion run --name research codex`, stays readable this way while the agent
+runs; so do names and paths you type in `safe rename`, `files`, `backup` and
+`share` commands. To open an existing Safe, use `--safe` with its full ID from
+`oblivion safes`. The manager never puts names, file names or paths among the
+arguments of the commands it starts, so a Safe you name there is not shown.
+
 `shell` opens the Safe's tmux Workspace. Use `--policy offline` to set the
 Safe's policy to Offline before opening the Workspace. In an interactive agent
 or Workspace, **F7** opens Files and **F9** opens Network. **Esc** returns to the

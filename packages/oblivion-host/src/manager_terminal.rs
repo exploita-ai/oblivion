@@ -8,10 +8,8 @@ use std::time::Duration;
 pub(super) struct ManagerTerminal(UnixStream);
 
 impl ManagerTerminal {
-    pub(super) fn open() -> control::Result<Option<Self>> {
-        if std::env::var("OBLIVION_MANAGER_HANDOFF").as_deref() != Ok("1")
-            || std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("run"))
-        {
+    pub(super) fn open(agent: bool) -> control::Result<Option<Self>> {
+        if std::env::var("OBLIVION_MANAGER_HANDOFF").as_deref() != Ok("1") || !agent {
             return Ok(None);
         }
         // The private descriptor belongs to this launcher, not its children.
