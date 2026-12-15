@@ -30,9 +30,12 @@ const CONTENT: &[u8] = b"public synthetic Share payload\n";
 struct Scope(PathBuf);
 impl Scope {
     fn new() -> Self {
+        // Tests run in parallel and the macOS clock counts microseconds.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "oblivion-share-export-{}-{}",
+            "oblivion-share-export-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
