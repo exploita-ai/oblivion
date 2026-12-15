@@ -14,6 +14,7 @@ import json
 import os
 import resource
 import selectors
+import signal
 import socket
 import struct
 import threading
@@ -238,15 +239,31 @@ def serve_client(remote, token, controller=CONTROL):
         remote.close()
 
 
+class Stopping(Exception):
+    pass
+
+
+def stopping(signum, frame):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Stopping()
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
     active = threading.BoundedSemaphore(MAX_CLIENTS)
     token = runtime_token()
-    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
-        listener.bind((socket.VMADDR_CID_ANY, PORT))
-        listener.listen(MAX_CLIENTS)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CLIENTS) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CLIENTS)
+    # A shutdown request powers the guest off right after the controller has
+    # answered it, and systemd stops this relay first. Dying at once on
+    # SIGTERM lost that answer: the host saw no reply and required recovery.
+    # Stop accepting, then let requests already in flight deliver their reply
+    # (systemd's TimeoutStopSec bounds the wait).
+    signal.signal(signal.SIGTERM, stopping)
+    try:
+        with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+            listener.bind((socket.VMADDR_CID_ANY, PORT))
+            listener.listen(MAX_CLIENTS)
             while True:
                 remote, address = listener.accept()
                 # CID2 identifies the hypervisor host, not its OS user. QEMU
@@ -256,6 +273,10 @@ def main():
                     continue
                 future = pool.submit(serve_client, remote, token)
                 future.add_done_callback(lambda _: active.release())
+    except Stopping:
+        pass
+    finally:
+        pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

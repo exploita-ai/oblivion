@@ -179,6 +179,60 @@ class NativeRuntime(unittest.TestCase):
                 self.assertEqual(size, 8 * 1024**3)
 
 
+class RelayStop(unittest.TestCase):
+    def test_stop_signal_lets_a_reply_in_flight_finish(self):
+        """systemd stops the relay as the guest powers off after answering a
+        shutdown request; that answer must still reach the host."""
+        import threading
+        import time
+        import types
+        served = threading.Event()
+        accepted = threading.Event()
+
+        class Client:
+            def close(self):
+                pass
+
+        class Listener:
+            calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                return False
+
+            def bind(self, address):
+                pass
+
+            def listen(self, backlog):
+                pass
+
+            def accept(self):
+                Listener.calls += 1
+                if Listener.calls == 1:
+                    return Client(), (2, 1)
+                accepted.wait(1)
+                relay.stopping(None, None)
+
+        def serve(remote, token):
+            accepted.set()
+            time.sleep(0.3)
+            served.set()
+
+        saved = (relay.socket, relay.serve_client, relay.runtime_token, relay.signal.getsignal(relay.signal.SIGTERM))
+        relay.socket = types.SimpleNamespace(
+            socket=lambda *arguments: Listener(), AF_VSOCK=40, SOCK_STREAM=1, VMADDR_CID_ANY=-1, VMADDR_CID_HOST=2)
+        relay.serve_client = serve
+        relay.runtime_token = lambda: b"t" * 32
+        try:
+            relay.main()
+        finally:
+            relay.socket, relay.serve_client, relay.runtime_token = saved[:3]
+            relay.signal.signal(relay.signal.SIGTERM, saved[3])
+        self.assertTrue(served.is_set())
+
+
 class NativeDiskAuthority(unittest.TestCase):
     CAPACITY = 8 * 1024**3
 
