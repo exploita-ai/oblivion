@@ -16,7 +16,7 @@ pub fn explain(error: &str) -> String {
         "agent_not_ready" => {
             "This Safe is not answering. Wait for the work inside it to finish, or close it and open it again."
         }
-        "documents_not_ready" => {
+        "documents_not_ready" | "session_channel_failed" | "session_channel_unavailable" => {
             "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed."
         }
         "vm_shutdown_timeout" => {
@@ -121,6 +121,10 @@ mod tests {
         assert_eq!(
             explain("volume_unlock_failed"),
             "Wrong password, or a damaged encrypted volume. Nothing was opened. (volume_unlock_failed)"
+        );
+        assert_eq!(
+            explain("session_channel_failed"),
+            "This Safe did not finish starting, so it was closed. Open it again. Its files were not changed. (session_channel_failed)"
         );
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
