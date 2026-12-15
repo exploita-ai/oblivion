@@ -436,10 +436,16 @@ Linux guest CID, lock files, the original `storage.raw` directory and a private
 `uninstalled.json` receipt. The receipt prevents startup until a development
 bundle is installed again. Reinstalling recreates boot assets while reusing
 the same storage path and identity; it does not initialize or copy that disk.
-There is no data-purge option. Uninstall does not delete your shell
+Uninstall does not delete your shell
 configuration or change host networking or system packages. If removal encounters an I/O error,
 inspect the retained files before retrying from the original bundle's
 `bin/oblivion runtime uninstall` command.
+
+Uninstall never deletes encrypted data. To delete the Safes as well, run
+`oblivion runtime atomic` instead of `uninstall`. It lists what it will remove
+and asks you to type `ATOMIC`; it cannot be undone. It works only on a
+standalone installation, not with the Debian package. See
+[permanent removal](CLI.md#runtime-maintenance).
 
 Linux hosts must already provide QEMU/KVM and the access required by the
 native backend. Consult the [Linux helper requirements](../packages/oblivion-native-linux/README.md)
