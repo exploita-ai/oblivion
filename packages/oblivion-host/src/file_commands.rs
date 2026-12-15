@@ -338,7 +338,7 @@ fn leftovers_removed(count: usize, destination: &Path) -> String {
 /// What a person needs to know after an export that did not finish.
 fn export_outcome(published: &Path) -> String {
     if std::fs::symlink_metadata(published).is_ok() {
-        format!("{} exists. Check it before you use it. Oblivion removed its unfinished files.", published.display())
+        format!("{} exists. Check it with oblivion files status before you use it.", published.display())
     } else {
         "Nothing was exported. Oblivion removed the unfinished files.".into()
     }

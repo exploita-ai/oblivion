@@ -375,9 +375,13 @@ impl<T: Transport> PreparedDownload<T> {
     }
 
     /// The export leaves nothing in the destination but its published copy.
-    /// On success and on every error it removes its private staging and its
-    /// records: they hold plaintext, the Safe id and every path and hash. Only
-    /// a process killed outright leaves them, for the next export to remove.
+    /// On success and on every error before publication it removes its private
+    /// staging and its records: they hold plaintext, the Safe id and every path
+    /// and hash. After an error once the copy reached the destination, such as
+    /// a lost final acknowledgment, the records stay without any file content:
+    /// they are the only proof that the copy was verified, for status and
+    /// recovery. A process killed outright leaves everything. The next export
+    /// to this folder removes whatever is left.
     pub fn receive(
         mut self,
         approved_digest: &str,
@@ -409,7 +413,8 @@ impl<T: Transport> PreparedDownload<T> {
         // Under this lock no other export uses the inbox: all of it is left over.
         operations::remove_all(&inbox)?;
         let result = self.transfer(&inbox, summary, observer);
-        if operations::remove_all(&inbox).is_ok() {
+        let proof_needed = result.is_err() && reached_destination(&inbox, &self.target, &self.context.id);
+        if !proof_needed && operations::remove_all(&inbox).is_ok() {
             remove_empty_inbox(&self.target, &inbox);
         }
         result
@@ -472,6 +477,22 @@ impl PreparedDownload<Channel> {
 
 /// The receiver's private folder inside an export destination.
 const INBOX: &str = ".oblivion-transfers";
+
+/// Whether this operation's verified copy was moved into the destination. Its
+/// staging then holds only records, and no file content.
+fn reached_destination(inbox: &Directory, target: &Directory, id: &str) -> bool {
+    let publication = inbox.directory(id).and_then(|transaction| {
+        let file = transaction.record("publication.json", 8192)?;
+        serde_json::from_reader::<_, Publication>(file.take(8193))
+            .map_err(|_| invalid("invalid_file_publication"))
+    });
+    publication.is_ok_and(|publication| {
+        target
+            .source(&publication.name)
+            .and_then(|output| publication.source.matches(&output))
+            .unwrap_or(false)
+    })
+}
 
 /// An empty inbox goes too, so the folder shows no trace of the export. Only
 /// the inbox this export used is removed, never a folder put in its place. On

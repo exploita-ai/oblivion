@@ -235,7 +235,7 @@ fn import_ack_loss_after_publication_reconciles_without_recopy_or_deleting_edits
     );
 }
 #[test]
-fn export_ack_loss_after_publication_keeps_the_copy_and_no_records() {
+fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
     let source = source();
     let target = Tree::new();
     let context = context(Direction::Export);
@@ -277,14 +277,6 @@ fn export_ack_loss_after_publication_keeps_the_copy_and_no_records() {
             .is_err()
     );
     sender.join().unwrap();
-    // The copy was published before the source went away. The export still
-    // leaves no record, staging or Safe id beside it.
-    assert_eq!(
-        fs::read(target.0.join("project/note.txt")).unwrap(),
-        b"original"
-    );
-    assert!(!target.0.join(".oblivion-transfers").exists());
-    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 1);
     assert_eq!(
         stream::operations::manage(
             &target.0.join(".oblivion-transfers"),
@@ -297,8 +289,14 @@ fn export_ack_loss_after_publication_keeps_the_copy_and_no_records() {
         )
         .unwrap()
         .state,
-        State::Unknown
+        State::Published
     );
+    assert_eq!(
+        fs::read(target.0.join("project/note.txt")).unwrap(),
+        b"original"
+    );
+    // The records that prove the publication keep no file content.
+    assert!(!contains(&target.0.join(".oblivion-transfers"), b"original"));
 }
 #[test]
 fn unknown_and_incomplete_never_claim_success_or_authorize_deleting_outputs() {

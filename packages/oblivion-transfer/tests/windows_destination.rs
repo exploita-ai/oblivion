@@ -197,9 +197,10 @@ fn moved_before_marker_recovery_keeps_the_now_edited_output_and_refuses_discard(
     let area = Area::new();
     let context = context();
     let manifest = manifest(b"original");
-    let prepared = prepared(&area.0, context.clone(), &manifest, b"original", true).unwrap();
+    // A lost final ack keeps the records of a copy that reached the target.
+    let prepared = prepared(&area.0, context.clone(), &manifest, b"original", false).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
-    prepared.receive(&digest, &mut |_, _| Ok(())).unwrap();
+    assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     // Durable rename observed, completion-marker durability was interrupted.
     fs::remove_file(area.inbox().join(&context.id).join("published")).unwrap();
     fs::write(area.0.join("result"), b"user edits after publication").unwrap();
@@ -247,14 +248,17 @@ fn existing_empty_directory_is_never_replaced_and_only_private_receive_is_discar
     fs::create_dir(area.0.join("result")).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
-    assert!(area.0.join("result").is_dir());
-    let ready = status(&area, &context, &context.opening, Action::Status);
-    assert_eq!(ready.state, State::Ready);
-    assert!(ready.can_discard);
+    // The copy never reached the target, so the export discarded its private
+    // receive and records itself. Only the empty lock file stays.
     assert_eq!(
-        status(&area, &context, &context.opening, Action::Discard).state,
-        State::Discarded
+        status(&area, &context, &context.opening, Action::Status).state,
+        State::Unknown
     );
+    let left: Vec<_> = fs::read_dir(area.inbox())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [std::ffi::OsString::from(".lock")]);
     assert!(area.0.join("result").is_dir());
     assert_eq!(fs::read_dir(area.0.join("result")).unwrap().count(), 0);
 }
@@ -328,12 +332,16 @@ fn modified_private_bytes_cannot_be_published_by_recovery() {
     let area = Area::new();
     let context = context();
     let manifest = manifest(b"original");
-    let prepared = prepared(&area.0, context.clone(), &manifest, b"original", true).unwrap();
-    // Taken after the review: an occupied name never reaches it.
-    fs::create_dir(area.0.join("result")).unwrap();
+    let prepared = prepared(&area.0, context.clone(), &manifest, b"original", false).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
+    // A failed export removes a copy that never reached the target, so rebuild
+    // what a crash after the publication record and before the move leaves:
+    // the records of a lost final ack, with the same file moved back.
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
-    fs::remove_dir(area.0.join("result")).unwrap();
+    let transaction = area.inbox().join(&context.id);
+    fs::remove_file(transaction.join("published")).unwrap();
+    fs::rename(area.0.join("result"), transaction.join("files/item")).unwrap();
+    assert!(status(&area, &context, &context.opening, Action::Status).can_recover);
     fs::write(
         area.inbox().join(&context.id).join("files/item"),
         b"tampered",
@@ -359,9 +367,10 @@ fn changed_target_file_id_record_never_authorizes_recovery_or_inventory() {
     let area = Area::new();
     let context = context();
     let manifest = manifest(b"data");
-    let prepared = prepared(&area.0, context.clone(), &manifest, b"data", true).unwrap();
+    // A lost final ack keeps the records of a copy that reached the target.
+    let prepared = prepared(&area.0, context.clone(), &manifest, b"data", false).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
-    prepared.receive(&digest, &mut |_, _| Ok(())).unwrap();
+    assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     let record = area
         .inbox()
         .join("operations")
