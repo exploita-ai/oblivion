@@ -276,7 +276,10 @@ Share (closed persistent Safes, no provider credentials)
   oblivion share import FILE [--apply-settings]
   oblivion share imports [--json]   Inspect incomplete and committed imports
   oblivion share discard TRANSACTION
+  --chat UUID                      With --safe, share only the conversations named
   --exclude PATH / --exclude-chat UUID omit reviewed content
+  --include-sensitive PATH / --include-sensitive-chat UUID
+                                   Keep content the review flagged as a possible secret
 
 Network, scoped to an open Safe
   oblivion network status --safe SAFE --json

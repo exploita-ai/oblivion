@@ -1,3 +1,4 @@
+use oblivion_cli::command::{HelpProfile, help};
 use oblivion_cli::share::command::{Action, Selector, parse};
 
 #[test]
@@ -167,5 +168,63 @@ fn only_the_single_safe_selector_accepts_explicit_conversation_ids() {
             .err()
             .unwrap();
         assert!(!format!("{error:?}").contains("CANARY"));
+    }
+}
+
+#[test]
+fn help_names_every_share_option_the_parser_accepts() {
+    const CHAT: &str = "11111111-1111-4111-8111-111111111111";
+    let parsed = parse(
+        &[
+            "export",
+            "--safe",
+            "GB",
+            "file",
+            "--path",
+            "workspace/project",
+            "--chat",
+            CHAT,
+            "--exclude",
+            "workspace/project/notes",
+            "--include-sensitive",
+            "workspace/project/.env",
+            "--include-sensitive-chat",
+            CHAT,
+        ]
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let Action::Export { selection, .. } = parsed.into_action() else {
+        panic!("expected export")
+    };
+    assert_eq!(selection.chat_ids, Some(vec![CHAT.to_owned()]));
+    assert_eq!(
+        selection.include_sensitive_paths,
+        ["workspace/project/.env"]
+    );
+    assert_eq!(selection.include_sensitive_chats, [CHAT]);
+    for profile in [
+        HelpProfile::Desktop,
+        HelpProfile::PackagedLinux,
+        HelpProfile::Windows,
+        HelpProfile::Live,
+    ] {
+        let text = help(profile);
+        for option in [
+            "--safe SAFE",
+            "--branch SAFE",
+            "--all FILE",
+            "--include-settings",
+            "--path workspace/PATH",
+            "--no-chats",
+            "--chat UUID",
+            "--exclude PATH",
+            "--exclude-chat UUID",
+            "--include-sensitive PATH",
+            "--include-sensitive-chat UUID",
+            "--apply-settings",
+        ] {
+            assert!(text.contains(option), "{option}");
+        }
     }
 }
