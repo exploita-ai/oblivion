@@ -36,8 +36,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     READ_CONTROL, SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::Storage::Vhd::{
-    GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_IDENTIFIER, GET_VIRTUAL_DISK_INFO_IS_LOADED,
-    GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE, GET_VIRTUAL_DISK_INFO_SIZE, GetVirtualDiskInformation,
+    GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_IS_LOADED, GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE,
+    GET_VIRTUAL_DISK_INFO_SIZE, GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID, GetVirtualDiskInformation,
     OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, OPEN_VIRTUAL_DISK_PARAMETERS,
     OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_0, OPEN_VIRTUAL_DISK_VERSION_1,
     OpenVirtualDisk, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_STORAGE_TYPE,
@@ -1370,14 +1370,17 @@ fn virtual_disk(pinned: &Pinned, runtime_id: &str) -> Result<u64> {
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let size = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_SIZE)?;
-    let identifier = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_IDENTIFIER)?;
+    // The UniqueId given at creation stays the VirtualDiskId. Measured on
+    // Windows 11 25H2, Hyper-V gives the disk a new Identifier once a VM has
+    // used it, so that one cannot name the disk setup created.
+    let identifier = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID)?;
     let subtype = disk_info(
         handle.as_raw_handle(),
         GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE,
     )?;
     let loaded = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_IS_LOADED)?;
     let size = unsafe { size.Anonymous.Size };
-    let identifier = unsafe { identifier.Anonymous.Identifier };
+    let identifier = unsafe { identifier.Anonymous.VirtualDiskId };
     let expected = u128::from_str_radix(runtime_id, 16)
         .map_err(|_| Error("runtime_disk_identity_mismatch"))?;
     let expected = windows_sys::core::GUID::from_u128(expected);

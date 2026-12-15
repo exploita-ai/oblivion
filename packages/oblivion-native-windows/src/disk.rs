@@ -304,7 +304,7 @@ mod windows_tests {
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
     use windows_sys::Win32::Storage::Vhd::{
-        GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_IDENTIFIER, GET_VIRTUAL_DISK_INFO_SIZE,
+        GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_SIZE, GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID,
         GetVirtualDiskInformation, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, OPEN_VIRTUAL_DISK_PARAMETERS,
         OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_0,
         OPEN_VIRTUAL_DISK_VERSION_1, OpenVirtualDisk, VIRTUAL_DISK_ACCESS_GET_INFO,
@@ -396,7 +396,7 @@ mod windows_tests {
         );
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
         let mut identifier = GET_VIRTUAL_DISK_INFO {
-            Version: GET_VIRTUAL_DISK_INFO_IDENTIFIER,
+            Version: GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID,
             ..Default::default()
         };
         let mut length = size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
@@ -411,7 +411,7 @@ mod windows_tests {
             },
             0
         );
-        let identifier = unsafe { identifier.Anonymous.Identifier };
+        let identifier = unsafe { identifier.Anonymous.VirtualDiskId };
         assert_eq!(identifier.data1, 0x01234567);
         assert_eq!(identifier.data2, 0x89ab);
         assert_eq!(identifier.data3, 0xcdef);
