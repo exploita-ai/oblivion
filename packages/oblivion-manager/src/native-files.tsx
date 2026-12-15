@@ -68,8 +68,8 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
   const discardable = () => !!current() && !props.blocked && ["ready", "incomplete"].includes(observed()?.state ?? "") && observed()?.can_discard
 
   async function read(entry: FileReference) {
-    if (entry.usbExport) {
-      const receipt = entry.usbExport.receipt ?? null
+    if (entry.usbExport || entry.exported) {
+      const receipt = entry.exported ?? entry.usbExport?.receipt ?? null
       return fileOutcome.parse({ operation_id: entry.id, safe_id: entry.safe, opening: entry.opening, source_opening: receipt ? entry.opening : null,
         state: receipt ? "published" : "unknown", receipt, can_recover: false, can_discard: false })
     }
@@ -153,7 +153,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
   async function inspect(entry: FileReference, location: "recent" | "inventory" = "recent") {
     if (working()) return
     setReference({ entry, location }); setObserved(undefined); setConfirmation(undefined); setNotice(""); setPage("outcome")
-    if (entry.usbExport) { await refresh(); return }
+    if (entry.usbExport || entry.exported) { await refresh(); return }
     try {
       if (!await props.run(["safe", "open", props.safe])) { setNotice("Open this Safe to inspect the recorded outcome. No copy will be retried automatically."); return }
       await refresh()
@@ -170,8 +170,8 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
       if (finished?.outcome !== "completed") reason = result.reason
       usbUnconfirmed = fromUsb && (!finished || finished.outcome === "interrupted")
       if (!approval.requested && finished && finished.outcome !== "completed") beforeApproval = finished.outcome
-      if (entry.usbExport && finished?.outcome === "completed" && finished.receipt) {
-        const updated = { ...entry, usbExport: { receipt: finished.receipt } }
+      if (entry.kind === "export" && finished?.outcome === "completed" && finished.receipt) {
+        const updated = entry.usbExport ? { ...entry, usbExport: { receipt: finished.receipt } } : { ...entry, exported: finished.receipt }
         transfers.remember(updated)
         if (!stopped && epoch === copyEpoch && current()?.id === entry.id) setReference({ entry: updated, location: "recent" })
       }
@@ -499,7 +499,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
         <Show when={details()}>{(entry) => <text fg={theme.text.muted}>{`From · ${entry().sources.join("\n")}`}</text>}</Show>
         <text fg={theme.text.muted}>{`Name · ${current()?.name}\nTo · ${current()?.kind === "export" && !current()?.usbExport ? path.join(current()!.destination, current()!.name) : current()?.destination}`}</text>
         <Show when={observed()?.receipt}>{(receipt) => <text fg={theme.text.muted}>{`Manifest entries · ${receipt().entries} · ${receipt().bytes.toLocaleString("en-US")} B\nSHA-256 ${receipt().manifest_sha256}`}</text>}</Show>
-        <Show when={observed()?.state === "published"}><text fg={theme.text.muted}>{current()?.usbExport ? "USB receipt from this manager run. The device's current contents have not been rechecked." : "Recorded publication receipt. Later changes to destination files are not checked."}</text></Show>
+        <Show when={observed()?.state === "published"}><text fg={theme.text.muted}>{current()?.usbExport ? "USB receipt from this manager run. The device's current contents have not been rechecked." : current()?.exported ? "Receipt from this manager run. The destination keeps no Oblivion record. Later changes to its files are not checked." : "Recorded publication receipt. Later changes to destination files are not checked."}</text></Show>
         <Show when={observed()?.source_opening && observed()?.source_opening !== observed()?.opening}><text fg={theme.feedback.info}>This copy belongs to an earlier opening. Its status was checked against the current Safe opening.</text></Show>
         <Show when={!observed() || observed()?.state === "unknown"}><text fg={theme.text.muted}>{current()?.usbExport ? "The copy may have reached the USB. Check removal status and the operation folder before trying again." : "The copy may have reached its destination. Check recorded status and the destination before creating another operation."}</text></Show>
         <Show when={props.blocked}><text fg={theme.feedback.warning}>{props.blocked}</text></Show>

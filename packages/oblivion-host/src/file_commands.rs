@@ -15,7 +15,8 @@ use serde_json::json;
 use std::fs::File;
 use std::io::IsTerminal;
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -261,6 +262,86 @@ impl PreparedCopy {
 enum Copied {
     Complete(Receipt),
     Cancelled,
+    /// A signal stopped an export after approval.
+    Stopped,
+}
+
+static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// The first signal asks the export to stop and clean up; a second one ends
+/// the process at once, and the next export to that folder cleans up.
+extern "C" fn stop_export(_: libc::c_int) {
+    if STOP_REQUESTED.swap(true, Ordering::SeqCst) {
+        unsafe { libc::_exit(130) }
+    }
+    let descriptor = STOP_PIPE.load(Ordering::SeqCst);
+    if descriptor >= 0 {
+        unsafe { libc::write(descriptor, b"x".as_ptr().cast(), 1) };
+    }
+}
+
+const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+struct StopSignals {
+    read: OwnedFd,
+    write: OwnedFd,
+    previous: Vec<libc::sighandler_t>,
+}
+
+impl StopSignals {
+    fn install() -> std::io::Result<Self> {
+        let mut descriptors = [-1; 2];
+        if unsafe { libc::pipe(descriptors.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (read, write) = unsafe { (OwnedFd::from_raw_fd(descriptors[0]), OwnedFd::from_raw_fd(descriptors[1])) };
+        for (descriptor, flags) in [(&read, 0), (&write, libc::O_NONBLOCK)] {
+            if unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+                || unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_SETFL, flags) } != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        STOP_REQUESTED.store(false, Ordering::SeqCst);
+        STOP_PIPE.store(write.as_raw_fd(), Ordering::SeqCst);
+        let previous = STOP_SIGNALS
+            .iter()
+            .map(|value| unsafe { libc::signal(*value, stop_export as *const () as libc::sighandler_t) })
+            .collect();
+        Ok(Self { read, write, previous })
+    }
+
+    fn watch(&self) -> std::io::Result<OwnedFd> {
+        self.read.try_clone()
+    }
+
+    /// Put the earlier handlers back and say whether a signal came.
+    fn restore(self) -> bool {
+        for (value, handler) in STOP_SIGNALS.iter().zip(&self.previous) {
+            unsafe { libc::signal(*value, *handler) };
+        }
+        STOP_PIPE.store(-1, Ordering::SeqCst);
+        drop(self.write);
+        STOP_REQUESTED.load(Ordering::SeqCst)
+    }
+}
+
+fn leftovers_removed(count: usize, destination: &Path) -> String {
+    let what = if count == 1 { "an earlier export".to_string() } else { format!("{count} earlier exports") };
+    format!(
+        "Oblivion removed unfinished files that {what} left in {}. That export was stopped before it finished.",
+        destination.join(".oblivion-transfers").display()
+    )
+}
+
+/// What a person needs to know after an export that did not finish.
+fn export_outcome(published: &Path) -> String {
+    if std::fs::symlink_metadata(published).is_ok() {
+        format!("{} exists. Check it before you use it. Oblivion removed its unfinished files.", published.display())
+    } else {
+        "Nothing was exported. Oblivion removed the unfinished files.".into()
+    }
 }
 
 fn copy(
@@ -393,7 +474,24 @@ fn copy(
                 }
                 prepared.send(&mut channel, &digest, &mut observer)?
             }
-            PreparedCopy::Download(prepared) => prepared.receive(&digest, &mut observer)?,
+            PreparedCopy::Download(mut prepared) => {
+                let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
+                let removed = prepared.remove_leftovers()?;
+                if removed > 0 {
+                    eprintln!("{}", leftovers_removed(removed, destination));
+                }
+                // Ctrl-C, a closed terminal or a stop from the manager ends the
+                // copy at its next read, and receive removes what it staged.
+                let stop = StopSignals::install()?;
+                prepared.watch(stop.watch()?);
+                let result = prepared.receive(&digest, &mut observer);
+                let stopped = stop.restore();
+                match result {
+                    Ok(receipt) => receipt,
+                    Err(_) if stopped => return Ok(Copied::Stopped),
+                    Err(error) => return Err(error.into()),
+                }
+            }
         };
         Ok(Copied::Complete(receipt))
     })();
@@ -421,6 +519,8 @@ fn copy(
         // Events stay path-free. The manager reads the reason from stderr.
         if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
             eprintln!("Oblivion: {reason}");
+        } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
+            eprintln!("Oblivion: The export stopped. {}", export_outcome(&destination.join(&context.name)));
         }
         let receipt = match result {
             Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => Some(receipt),
@@ -442,10 +542,10 @@ fn copy(
         });
     }
     eprintln!();
-    let recovery = if matches!(&selection, CopySelection::MediaExport { .. }) {
-        "Check the USB operation folder and removal status before retrying."
-    } else {
-        "Inspect the receiver's recorded status before retrying."
+    let recovery = match &selection {
+        CopySelection::MediaExport { .. } => "Check the USB operation folder and removal status before retrying.".into(),
+        CopySelection::Download { destination, .. } => export_outcome(&destination.join(&context.name)),
+        _ => "Inspect the receiver's recorded status before retrying.".to_string(),
     };
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). {recovery}", context.id))?;
     match result.map_err(|error| explained(error.as_ref()).unwrap_or_else(|| {
@@ -453,6 +553,11 @@ fn copy(
     }))? {
         Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
+        Copied::Stopped => {
+            let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
+            eprintln!("Export stopped. {}", export_outcome(&destination.join(&context.name)));
+            Ok(130)
+        }
     }
 }
 
@@ -600,5 +705,35 @@ mod tests {
         let unsafe_name = super::CopySelection::Upload(vec!["/a/note\\draft".into()]);
         assert!(unsafe_name.name(None).is_err());
         assert_eq!(unsafe_name.name(Some("note_draft")).unwrap(), "note_draft");
+    }
+
+    #[test]
+    fn a_stop_signal_wakes_the_export_and_the_earlier_handler_comes_back() {
+        use std::os::fd::AsRawFd;
+        let stop = super::StopSignals::install().unwrap();
+        let watch = stop.watch().unwrap();
+        let mut ready = libc::pollfd { fd: watch.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0);
+        // SIGHUP is what closing the terminal sends.
+        assert_eq!(unsafe { libc::raise(libc::SIGHUP) }, 0);
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        assert!(stop.restore());
+        let current = unsafe { libc::signal(libc::SIGHUP, libc::SIG_DFL) };
+        assert_eq!(current, libc::SIG_DFL);
+        let quiet = super::StopSignals::install().unwrap();
+        assert!(!quiet.restore());
+    }
+
+    #[test]
+    fn export_messages_say_what_was_removed_and_what_is_left() {
+        let folder = std::env::temp_dir().join(format!("oblivion-export-outcome-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let copy = folder.join("project");
+        assert_eq!(super::export_outcome(&copy), "Nothing was exported. Oblivion removed the unfinished files.");
+        std::fs::write(&copy, b"").unwrap();
+        assert!(super::export_outcome(&copy).starts_with(&format!("{} exists. Check it", copy.display())));
+        assert!(super::leftovers_removed(1, &folder).contains("an earlier export left in"));
+        assert!(super::leftovers_removed(3, &folder).contains("3 earlier exports left in"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

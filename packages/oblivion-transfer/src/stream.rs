@@ -358,6 +358,26 @@ impl<T: Transport> PreparedDownload<T> {
         &self.plan
     }
 
+    /// Remove what earlier exports to this folder left in .oblivion-transfers
+    /// when a crash, a kill or a power loss stopped them. Returns how many.
+    /// Call it only after approval; receive does the same without counting.
+    pub fn remove_leftovers(&self) -> io::Result<usize> {
+        let inbox = match self.target.directory(INBOX) {
+            Ok(inbox) => inbox,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        inbox.require_private()?;
+        inbox.lock()?;
+        let removed = operations::remove_all(&inbox)?;
+        remove_empty_inbox(&self.target, &inbox);
+        Ok(removed)
+    }
+
+    /// The export leaves nothing in the destination but its published copy.
+    /// On success and on every error it removes its private staging and its
+    /// records: they hold plaintext, the Safe id and every path and hash. Only
+    /// a process killed outright leaves them, for the next export to remove.
     pub fn receive(
         mut self,
         approved_digest: &str,
@@ -372,7 +392,7 @@ impl<T: Transport> PreparedDownload<T> {
         self.channel.check()?;
         // Create staging only after approval, beneath the reviewed descriptor
         // even if the destination's pathname was replaced while showing review.
-        let inbox = match self.target.create_directory(".oblivion-transfers") {
+        let inbox = match self.target.create_directory(INBOX) {
             Ok(directory) => {
                 #[cfg(windows)]
                 directory.initialize_lock()?;
@@ -380,13 +400,28 @@ impl<T: Transport> PreparedDownload<T> {
                 directory
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                self.target.directory(".oblivion-transfers")?
+                self.target.directory(INBOX)?
             }
             Err(error) => return Err(error),
         };
         inbox.require_private()?;
         inbox.lock()?;
-        operations::begin_at(&inbox, &self.target, &self.context)?;
+        // Under this lock no other export uses the inbox: all of it is left over.
+        operations::remove_all(&inbox)?;
+        let result = self.transfer(&inbox, summary, observer);
+        if operations::remove_all(&inbox).is_ok() {
+            remove_empty_inbox(&self.target, &inbox);
+        }
+        result
+    }
+
+    fn transfer(
+        &mut self,
+        inbox: &Directory,
+        summary: Summary,
+        observer: &mut dyn FnMut(Phase, u64) -> io::Result<()>,
+    ) -> io::Result<Receipt> {
+        operations::begin_at(inbox, &self.target, &self.context)?;
         self.channel.check()?;
         write_message(
             &mut self.channel,
@@ -404,13 +439,13 @@ impl<T: Transport> PreparedDownload<T> {
                 total: summary.bytes,
             },
             &self.manifest,
-            &inbox,
+            inbox,
             &self.context.id,
         )?;
         observer(Phase::Finalizing, summary.bytes)?;
         self.channel.check()?;
         publish(
-            &inbox,
+            inbox,
             &self.target,
             &self.context.name,
             &self.plan.selected,
@@ -424,6 +459,36 @@ impl<T: Transport> PreparedDownload<T> {
         require(&completed == b"copied\n", "source_not_completed")?;
         Ok(receipt)
     }
+}
+
+#[cfg(unix)]
+impl PreparedDownload<Channel> {
+    /// Any input on this descriptor, such as a byte from a signal handler,
+    /// stops the export at its next read; receive then removes its staging.
+    pub fn watch(&mut self, descriptor: std::os::fd::OwnedFd) {
+        self.channel.watch(descriptor);
+    }
+}
+
+/// The receiver's private folder inside an export destination.
+const INBOX: &str = ".oblivion-transfers";
+
+/// An empty inbox goes too, so the folder shows no trace of the export. Only
+/// the inbox this export used is removed, never a folder put in its place. On
+/// Windows the inbox keeps only its empty lock file, which the open lock pins.
+fn remove_empty_inbox(target: &Directory, inbox: &Directory) {
+    #[cfg(unix)]
+    {
+        let same = match (target.directory(INBOX), inbox.identity()) {
+            (Ok(current), Ok(inbox)) => current.identity().is_ok_and(|current| current == inbox),
+            _ => false,
+        };
+        if same && target.remove_empty_directory(INBOX).is_ok() {
+            let _ = target.sync();
+        }
+    }
+    #[cfg(windows)]
+    let _ = (target, inbox);
 }
 
 fn receive_payload(

@@ -201,6 +201,8 @@ fn desktop_download_uses_existing_document_sender_and_copies_only_the_selected_e
         fs::read(target.0.join("exported.txt")).unwrap(),
         b"selected"
     );
-    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 2);
+    // Only the copy remains: no staging, no records, no Safe id.
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 1);
+    assert!(!target.0.join(".oblivion-transfers").exists());
     assert_eq!(receipt.bytes, 8);
 }

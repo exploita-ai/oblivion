@@ -81,8 +81,13 @@ confirmation prompt; `--yes` is its explicit unattended-copy option.
 
 The desktop CLI creates an operation ID before mutating a receiver. Native
 import operations keep bounded context and receipts in the Safe's encrypted
-staging; exports keep them in `.oblivion-transfers` inside the explicitly chosen
-destination. No absolute host source path is saved in that durable context. The manager keeps
+staging. An export stages in `.oblivion-transfers` inside the explicitly chosen
+destination, outside any Safe. It removes that staging and its records when it
+ends, on success and on every error: they hold plaintext, the Safe ID and every
+path and hash. The launcher turns SIGINT, SIGTERM and SIGHUP into a stop that
+takes this path; a second signal exits at once. Only a process killed outright
+leaves staging, and the next export to that destination removes it under the
+inbox lock and says so. No absolute host source path is saved in the context. The manager keeps
 only its latest 32 operation references in RAM, clearing them when Oblivion locks.
 
 `files transfers` enumerates the receiver's operation references after the

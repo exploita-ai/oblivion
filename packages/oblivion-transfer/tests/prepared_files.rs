@@ -379,6 +379,8 @@ fn cancellation_while_copying_or_before_publication_never_reports_success() {
         );
         assert!(source.join().unwrap().is_err());
         assert!(!target.0.join("reviewed").exists());
+        // A cancelled export removes its staging and records at once.
+        assert!(fs::read_dir(&target.0).unwrap().next().is_none());
         let outcome = stream::operations::manage(
             &target.0.join(".oblivion-transfers"),
             &target.0,
@@ -389,8 +391,8 @@ fn cancellation_while_copying_or_before_publication_never_reports_success() {
             Action::Status,
         )
         .unwrap();
-        assert_ne!(outcome.state, State::Published);
-        assert!(outcome.can_discard);
+        assert_eq!(outcome.state, State::Unknown);
+        assert!(!outcome.can_discard);
     }
 }
 
@@ -442,19 +444,7 @@ fn export_keeps_the_reviewed_destination_descriptor_across_the_review_pause() {
         fs::metadata(moved.join("reviewed")).unwrap().len(),
         BYTES as u64
     );
-    assert_eq!(
-        stream::operations::manage(
-            &moved.join(".oblivion-transfers"),
-            &moved,
-            ID,
-            SAFE,
-            OPENING,
-            Direction::Export,
-            Action::Status
-        )
-        .unwrap()
-        .state,
-        State::Published
-    );
+    // The reviewed folder keeps only the copy.
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
     fs::remove_dir_all(moved).unwrap();
 }

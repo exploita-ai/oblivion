@@ -179,6 +179,14 @@ fn copy(
             )? {
                 return Ok(Copied::Cancelled);
             }
+            let removed = prepared.remove_leftovers()?;
+            if removed > 0 {
+                eprintln!(
+                    "Oblivion removed unfinished files that {} left in {}. That export was stopped before it finished.",
+                    if removed == 1 { "an earlier export".to_string() } else { format!("{removed} earlier exports") },
+                    destination.join(".oblivion-transfers").display()
+                );
+            }
             let mut previous = None;
             Ok(Copied::Complete(prepared.receive(
                 &summary.manifest_sha256,
@@ -219,7 +227,12 @@ fn copy(
     }
     eprintln!();
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). Inspect its status before retrying.", context.id))?;
-    match result.map_err(|error| format!("File operation {} outcome could not be confirmed ({error}). Inspect its status; do not recopy automatically.", context.id))? {
+    let recovery = if matches!(selection, Selection::Download { .. }) {
+        "Oblivion removed its unfinished files. Check the destination before you copy again."
+    } else {
+        "Inspect its status; do not recopy automatically."
+    };
+    match result.map_err(|error| format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id))? {
         Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
         Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
     }

@@ -345,6 +345,11 @@ impl Directory {
         self.unlink(name, libc::AT_REMOVEDIR)
     }
 
+    /// Remove an empty directory; a directory with any entry stays.
+    pub fn remove_empty_directory(&self, name: &str) -> io::Result<()> {
+        self.unlink(name, libc::AT_REMOVEDIR)
+    }
+
     pub fn remove_file(&self, name: &str, expected: &File) -> io::Result<()> {
         let file = self.source(name)?.metadata()?;
         let expected = expected.metadata()?;

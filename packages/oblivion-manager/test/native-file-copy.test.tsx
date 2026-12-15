@@ -209,6 +209,49 @@ test("USB export reviews the Safe selection and displays the verified removal re
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
 })
 
+test("a finished export to a folder shows its receipt without asking the destination for records", async () => {
+  const state = await fixture()
+  const runtime = {
+    ...state.runtime,
+    async query(args: string[]) {
+      if (args[0] === "files" && args[1] === "list") {
+        const inside = args.includes("workspace")
+        return { path: inside ? "workspace" : "", next_cursor: null, entries: inside
+          ? [{ name: "report.md", path: "workspace/report.md", kind: "file", bytes: 12 }]
+          : [{ name: "workspace", path: "workspace", kind: "directory", bytes: 0 }] }
+      }
+      return state.runtime.query(args)
+    },
+  }
+  const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "workspace/")
+    await app.mockInput.pressEnter()
+    await visible(app, "report.md")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressKey(" ")
+    await visible(app, "1 selected")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Choose destination directory")
+    await app.mockInput.pressKey(".")
+    await visible(app, "Preparing recursive copy review")
+    const request = state.requests[0]!
+    expect(request.args).toContain("--destination")
+    state.review([{ input_index: 0, alias: "report.md", covered_by: null }])
+    await visible(app, "Approve copy")
+    await app.mockInput.pressEnter()
+    await state.approved
+    state.finish()
+    await visible(app, "Copy completed and verified.")
+    await visible(app, "keeps no Oblivion record")
+    // The export removed its records, so the receipt in hand is the proof.
+    expect(state.queries).toHaveLength(0)
+  } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
+})
+
 test.each([[80, 24], [160, 50]])("recursive manifest approval and actual progress remain in the rendered Files page at %ix%i", async (width, height) => {
   const state = await fixture()
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={state.nonce()} transfers={state.transfers} runtime={state.runtime} run={state.run} back={() => {}} />, { width, height, kittyKeyboard: true })

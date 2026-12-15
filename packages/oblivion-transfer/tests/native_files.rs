@@ -235,7 +235,7 @@ fn import_ack_loss_after_publication_reconciles_without_recopy_or_deleting_edits
     );
 }
 #[test]
-fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
+fn export_ack_loss_after_publication_keeps_the_copy_and_no_records() {
     let source = source();
     let target = Tree::new();
     let context = context(Direction::Export);
@@ -277,6 +277,14 @@ fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
             .is_err()
     );
     sender.join().unwrap();
+    // The copy was published before the source went away. The export still
+    // leaves no record, staging or Safe id beside it.
+    assert_eq!(
+        fs::read(target.0.join("project/note.txt")).unwrap(),
+        b"original"
+    );
+    assert!(!target.0.join(".oblivion-transfers").exists());
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 1);
     assert_eq!(
         stream::operations::manage(
             &target.0.join(".oblivion-transfers"),
@@ -289,11 +297,7 @@ fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
         )
         .unwrap()
         .state,
-        State::Published
-    );
-    assert_eq!(
-        fs::read(target.0.join("project/note.txt")).unwrap(),
-        b"original"
+        State::Unknown
     );
 }
 #[test]
@@ -537,44 +541,187 @@ fn tracked_copy_keeps_both_reviewed_receiver_roots_when_paths_are_replaced() {
         fs::DirBuilder::new().mode(0o700).create(replaced).unwrap();
         resume.send(()).unwrap();
         assert_eq!(receiver.join().unwrap().unwrap(), sender.join().unwrap());
+        // The folder put in place of the reviewed one is never used or removed.
         assert!(fs::read_dir(replaced).unwrap().next().is_none());
         if replace_inbox {
             assert_eq!(
                 fs::read(target.0.join("project/note.txt")).unwrap(),
                 b"original"
             );
-            assert_eq!(
-                stream::operations::manage(
-                    &moved,
-                    &target.0,
-                    ID,
-                    SAFE,
-                    OPENING,
-                    Direction::Export,
-                    Action::Status
-                )
-                .unwrap()
-                .state,
-                State::Published
-            );
+            // The reviewed inbox was emptied through its descriptor.
+            assert!(fs::read_dir(&moved).unwrap().next().is_none());
         } else {
             assert_eq!(
                 fs::read(moved.join("project/note.txt")).unwrap(),
                 b"original"
             );
-            assert!(
-                stream::operations::manage(
-                    &moved.join(".oblivion-transfers"),
-                    &target.0,
-                    ID,
-                    SAFE,
-                    OPENING,
-                    Direction::Export,
-                    Action::Status
-                )
-                .is_err()
-            );
+            assert!(!moved.join(".oblivion-transfers").exists());
         }
         fs::remove_dir_all(moved).unwrap();
     }
+}
+
+/// The Safe side of one export: offer the project, wait for approval, then
+/// hand the channel to `send`.
+fn export_source(
+    stream: UnixStream,
+    source: Tree,
+    send: impl FnOnce(&mut Channel, &mut Selection) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut channel = channel(stream);
+        let request: OfferRequest = read_message(&mut channel, 4096).unwrap();
+        let plan =
+            oblivion_transfer::selection::Plan::new(&[oblivion_transfer::selection::Input {
+                path: request.paths[0].clone(),
+                directory: true,
+            }])
+            .unwrap();
+        write_message(
+            &mut channel,
+            &oblivion_transfer::endpoint::SelectionOffer {
+                directories: vec![true],
+                plan,
+            },
+        )
+        .unwrap();
+        let mut selection = Selection::prepare(&source.0, &["project".into()], LIMITS).unwrap();
+        selection.manifest().write(&mut channel).unwrap();
+        let _: Approval = read_message(&mut channel, 1024).unwrap();
+        send(&mut channel, &mut selection);
+    })
+}
+
+fn secret_source() -> Tree {
+    let tree = Tree::new();
+    fs::create_dir(tree.0.join("project")).unwrap();
+    fs::write(tree.0.join("project/a-first.txt"), b"CANARY_FIRST").unwrap();
+    fs::write(tree.0.join("project/b-secret.txt"), b"CANARY_BODY_".repeat(40_000)).unwrap();
+    tree
+}
+
+fn contains(path: &std::path::Path, needle: &[u8]) -> bool {
+    if path.is_dir() {
+        return fs::read_dir(path)
+            .unwrap()
+            .any(|entry| contains(&entry.unwrap().path(), needle));
+    }
+    fs::read(path)
+        .unwrap()
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[test]
+fn an_interrupted_export_leaves_no_plaintext_and_no_records_in_the_destination() {
+    for stopped_by_signal in [false, true] {
+        let target = Tree::new();
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let sender = export_source(sender, secret_source(), move |channel, selection| {
+            let mut payload = Vec::new();
+            selection.send_data(&mut payload).unwrap();
+            if stopped_by_signal {
+                // The receiver stops on its own; the source may see a closed peer.
+                let _ = channel.write_all(&payload);
+            } else {
+                // The source dies halfway through the second file.
+                channel.write_all(&payload[..payload.len() / 2]).unwrap();
+            }
+        });
+        let mut prepared = stream::PreparedDownload::prepare(
+            channel(receiver),
+            &["workspace/project".into()],
+            &target.0,
+            context(Direction::Export),
+        )
+        .unwrap();
+        // What the launcher's signal handler does: write one byte to a watch.
+        let (stop, watch) = UnixStream::pair().unwrap();
+        prepared.watch(OwnedFd::from(watch));
+        let mut stop = Some(stop);
+        let summary = prepared.summary().unwrap();
+        let error = prepared
+            .receive(&summary.manifest_sha256, &mut |_, bytes| {
+                if stopped_by_signal && bytes > 0 {
+                    if let Some(mut stop) = stop.take() {
+                        stop.write_all(b"x").unwrap();
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        sender.join().unwrap();
+        if stopped_by_signal {
+            assert_eq!(error.to_string(), "transfer_revoked");
+        }
+        assert!(!target.0.join(".oblivion-transfers").exists());
+        assert!(fs::read_dir(&target.0).unwrap().next().is_none());
+        assert!(!contains(&target.0, b"CANARY_"));
+    }
+}
+
+#[test]
+fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
+    use std::os::unix::fs::DirBuilderExt;
+    let target = Tree::new();
+    // Nothing to remove in a folder that never received an export.
+    let (_unused, receiver) = UnixStream::pair().unwrap();
+    let probe = std::thread::spawn({
+        let path = target.0.clone();
+        move || {
+            let prepared = stream::PreparedDownload::prepare(
+                channel(receiver),
+                &["workspace/project".into()],
+                &path,
+                context(Direction::Export),
+            );
+            prepared.map(|prepared| prepared.remove_leftovers().unwrap())
+        }
+    });
+    // The probe has no source; prepare fails before it writes anything.
+    drop(_unused);
+    assert!(probe.join().unwrap().is_err());
+    assert!(!target.0.join(".oblivion-transfers").exists());
+
+    // What a kill -9 during two earlier exports leaves behind.
+    let inbox = target.0.join(".oblivion-transfers");
+    let first = "a".repeat(32);
+    let second = "b".repeat(32);
+    let private = |path: &std::path::Path| fs::DirBuilder::new().mode(0o700).recursive(true).create(path).unwrap();
+    private(&inbox.join("operations").join(&first));
+    fs::write(inbox.join("operations").join(&first).join("context.json"), SAFE).unwrap();
+    private(&inbox.join(&first).join("pending"));
+    fs::write(inbox.join(&first).join("pending/note.txt"), b"CANARY_LEFT").unwrap();
+    private(&inbox.join(&second).join("files/project"));
+    fs::write(inbox.join(&second).join("files/project/note.txt"), b"CANARY_LEFT").unwrap();
+    fs::write(inbox.join(&second).join("manifest.bin"), b"CANARY_LEFT").unwrap();
+
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    let sender = export_source(sender, source(), |channel, selection| {
+        selection.send_data(channel).unwrap();
+        let _: oblivion_transfer::Receipt = read_message(channel, 1024).unwrap();
+        channel.write_all(b"copied\n").unwrap();
+    });
+    let prepared = stream::PreparedDownload::prepare(
+        channel(receiver),
+        &["workspace/project".into()],
+        &target.0,
+        context(Direction::Export),
+    )
+    .unwrap();
+    assert_eq!(prepared.remove_leftovers().unwrap(), 2);
+    assert!(!inbox.exists());
+    assert_eq!(prepared.remove_leftovers().unwrap(), 0);
+    let summary = prepared.summary().unwrap();
+    prepared
+        .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+        .unwrap();
+    sender.join().unwrap();
+    assert_eq!(
+        fs::read(target.0.join("project/note.txt")).unwrap(),
+        b"original"
+    );
+    assert!(!inbox.exists());
+    assert!(!contains(&target.0, b"CANARY_LEFT"));
+    assert!(!contains(&target.0, SAFE.as_bytes()));
 }

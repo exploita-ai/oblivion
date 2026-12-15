@@ -61,6 +61,36 @@ pub(super) fn begin_at(root: &Directory, target: &Directory, context: &Context) 
     root.sync()
 }
 
+/// Remove every operation in an export inbox: its records and its staging.
+/// The caller holds the inbox lock, so no live export uses any of them.
+/// Other names, such as the Windows lock file, stay. Returns how many
+/// operations were removed.
+pub(super) fn remove_all(root: &Directory) -> io::Result<usize> {
+    root.require_private()?;
+    let mut ids = BTreeSet::new();
+    if let Some(operations) = optional(root.directory("operations"))? {
+        operations.require_private()?;
+        operations.visit(|name| {
+            if let Some(name) = name.to_str().ok().filter(|name| validate_id(name).is_ok()) {
+                ids.insert(name.to_owned());
+            }
+            Ok(())
+        })?;
+        drop(operations);
+        root.remove_directory("operations")?;
+    }
+    for name in root.names(crate::MAX_ENTRIES)? {
+        if validate_id(&name).is_ok() {
+            root.remove_directory(&name)?;
+            ids.insert(name);
+        }
+    }
+    if !ids.is_empty() {
+        root.sync()?;
+    }
+    Ok(ids.len())
+}
+
 fn read<T: serde::de::DeserializeOwned>(
     directory: &Directory,
     name: &str,
