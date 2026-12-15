@@ -260,6 +260,9 @@ Oblivion protects storage boundaries and controls a Safe's network path. It is
   dumps. Persistent Safe writes stay inside its encrypted volume.
 - A closed Safe's disk is not mounted by the controller or desktop. Cleanup
   failures remain visible as recovery states rather than successful locks.
+- Your computer can still tell that you use Oblivion, and roughly when and how
+  much. [What Oblivion does not hide](SECURITY.md#what-oblivion-does-not-hide-on-your-computer)
+  lists what it can see.
 
 Oblivion has not received an independent security audit. Local inference is not
 part of 1.0.

@@ -70,6 +70,47 @@ policy. Personal encrypted-volume backups may contain saved agent credentials;
 portable Share excludes known credential stores but cannot remove arbitrary
 secrets written into selected conversations or files.
 
+## What Oblivion does not hide on your computer
+
+Oblivion keeps what is inside your Safes encrypted. It does not hide that you
+use Oblivion, or roughly when and how much:
+
+- **The archive file.** All Safes live in one file, `storage.raw`. On a Mac it
+  is in `~/Library/Application Support/Oblivion.noindex`; Spotlight skips a
+  folder with that name, and Oblivion keeps the file out of Time Machine. An
+  installation made before this moves there at its next start. The file is
+  sparse: which parts hold data shows roughly how much was written. Its outer
+  file system is not encrypted and is labelled `OBLIVION-RUNTIME`; it records
+  the runtime's ID, when it was created and last used, how often it was opened
+  and how much was written.
+- **Deleted Safes.** Deleting a Safe does not make `storage.raw` smaller, and
+  the space does not return to your computer. Oblivion overwrites the deleted
+  Safe's LUKS2 header and keys; its data stays in the file, encrypted.
+- **Backups.** A personal backup is a byte-for-byte copy of the Safe's
+  encrypted volume; its files, logins and software stay encrypted. Without the
+  password, its header still shows that it is an Oblivion Safe, its size, the
+  Safe ID and the family ID it shares with Safes created from it. Oblivion
+  needs those IDs before a password is typed, to find the family and the right
+  key. The header also holds what is needed to test a password: the Argon2id
+  settings (256 MiB, 4 passes, 1 lane), a salt, a nonce and the encrypted family
+  key. Anyone with the file can link it to that Safe and try passwords offline,
+  so use a long password and keep backups private.
+- **Claude Code download on a Mac.** By the maintainers' choice, the installer
+  downloads Claude Code from `registry.npmjs.org` directly, so npm sees your
+  real IP address and your DNS server sees the name. A Safe that finds no copy
+  downloads it through Tor instead. See [Providers](docs/PROVIDERS.md).
+- **macOS logs.** The macOS unified log records when Oblivion's VM helper runs,
+  without what you do in it.
+- **The private link to the controller.** On a Mac, the computer announces its
+  name and services (for example `_ssh` and `_companion-link`) on the private
+  virtual network it shares with the controller VM. Safes do not see these
+  announcements; they reach the network only through their gateway.
+- **Running commands.** Other programs of your user can list running commands
+  and their arguments, for example with `ps`. A Safe name you type yourself
+  stays visible this way while the command runs; see [CLI](docs/CLI.md). The
+  manager passes names and paths to the commands it starts in their
+  environment instead; on Linux, other programs of your user can read that too.
+
 ## In scope
 
 - plaintext Safe or credential data written outside the intended encrypted volume;
