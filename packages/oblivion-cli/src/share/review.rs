@@ -191,7 +191,8 @@ pub fn show_review(
 ) -> Result<()> {
     writeln!(
         output,
-        "{title:?} · {} entries · {} bytes · {} conversations",
+        "{} · {} entries · {} bytes · {} conversations",
+        crate::file_review::shown(title),
         manifest.entries().len(),
         review.bytes,
         review.chats.len()

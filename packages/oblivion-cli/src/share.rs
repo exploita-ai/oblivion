@@ -196,8 +196,8 @@ where
         publication.publish()?;
         writeln!(
             sources.diagnostics,
-            "Encrypted Share saved to {:?}",
-            publication.path()
+            "Encrypted Share saved to {}",
+            crate::file_review::shown(&publication.path().to_string_lossy())
         )?;
         Ok(0)
     })();
@@ -493,7 +493,11 @@ where
                 .ok_or("unreviewed_share_source")?
                 .clone();
             let metadata = self.open_source(&approved.source, false)?;
-            writeln!(self.diagnostics, "Sharing {:?}…", metadata.title)?;
+            writeln!(
+                self.diagnostics,
+                "Sharing {}…",
+                crate::file_review::shown(&metadata.title)
+            )?;
             let (review, manifest) = self.plan(&approved.request_id, &approved.selection)?;
             if review.plan_sha256 != approved.plan_sha256
                 || review.manifest_sha256 != safe.contents_sha256

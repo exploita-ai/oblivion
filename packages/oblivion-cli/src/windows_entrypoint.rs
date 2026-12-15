@@ -282,8 +282,9 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                     println!("Permanently remove Oblivion runtime {}?", review.runtime_id);
                     if review.archive_present {
                         println!(
-                            "Encrypted Safes and settings: {:?} ({} bytes)",
-                            review.archive, review.data_bytes
+                            "Encrypted Safes and settings: {} ({} bytes)",
+                            crate::file_review::shown(&review.archive.to_string_lossy()),
+                            review.data_bytes
                         );
                     } else {
                         println!("The encrypted archive has already been removed. Resume cleanup?");

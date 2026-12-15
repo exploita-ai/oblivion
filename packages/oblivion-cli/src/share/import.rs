@@ -230,8 +230,8 @@ where
                 if destination.title != safe.title {
                     writeln!(
                         self.diagnostics,
-                        "    Source title: {:?} · renamed to avoid a conflict",
-                        safe.title
+                        "    Source title: {} · renamed to avoid a conflict",
+                        crate::file_review::shown(&safe.title)
                     )?;
                 }
                 if let Some(proxy) = &safe.required_proxy {
@@ -336,8 +336,8 @@ where
                 manifest.write(attachment.stream())?;
                 writeln!(
                     self.diagnostics,
-                    "Importing {:?} into its new offline Safe…",
-                    destination.title
+                    "Importing {} into its new offline Safe…",
+                    crate::file_review::shown(&destination.title)
                 )?;
                 Ok(())
             })();
