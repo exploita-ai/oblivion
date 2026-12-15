@@ -738,6 +738,10 @@ fn change_bundle(
     if previous.is_none() && updating && !deploy && transaction.is_none() {
         return Err("Runtime is not installed".into());
     }
+    if let Some(current) = &previous {
+        // Installations made before the exclusion existed get it on update.
+        protect_from_backup(&current.disks[1].path);
+    }
     if previous.is_none() && fs::symlink_metadata(root.join("uninstalled.json")).is_ok() {
         return Err(
             "Preserved runtime metadata is missing; inspect the retained data before installing"
@@ -805,6 +809,7 @@ fn change_bundle(
                 .create_new(true)
                 .mode(0o600)
                 .open(&disk)?;
+            protect_from_backup(&disk);
             file.set_len(16 * 1024 * 1024 * 1024)?;
             file.write_all(format!("OBLIVION-RUNTIME-1\n{runtime_id}\n").as_bytes())?;
             file.sync_all()?;
@@ -863,6 +868,58 @@ fn change_bundle(
         let _ = fs::remove_dir_all(assets);
     }
     result
+}
+
+/// Keep the encrypted Safe store out of Time Machine. An old copy of it and an
+/// old password keep opening current Safe data (see docs/PASSWORDS.md). This is
+/// the sticky exclusion `tmutil addexclusion` writes; it needs no root and stays
+/// with the file. A failure is reported and never blocks Oblivion.
+fn protect_from_backup(path: &Path) {
+    if let Err(error) = exclude_from_backup(path) {
+        eprintln!(
+            "Oblivion could not keep {} out of Time Machine backups ({error}). Exclude it in System Settings > General > Time Machine > Options.",
+            path.display()
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+const BACKUP_EXCLUSION: &[u8] = b"com.apple.metadata:com_apple_backup_excludeItem\0";
+
+/// A binary property list with the string "com.apple.backupd", byte for byte
+/// what `tmutil addexclusion` writes.
+#[cfg(target_os = "macos")]
+const BACKUP_EXCLUSION_VALUE: &[u8] = b"bplist00\x5f\x10\x11com.apple.backupd\x08\
+    \x00\x00\x00\x00\x00\x00\x01\x01\
+    \x00\x00\x00\x00\x00\x00\x00\x01\
+    \x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x1c";
+
+#[cfg(target_os = "macos")]
+fn exclude_from_backup(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    if unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            BACKUP_EXCLUSION.as_ptr().cast(),
+            BACKUP_EXCLUSION_VALUE.as_ptr().cast(),
+            BACKUP_EXCLUSION_VALUE.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Linux and Windows have no shared backup exclusion; see docs/PASSWORDS.md.
+#[cfg(not(target_os = "macos"))]
+fn exclude_from_backup(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Half of the computer's memory, from 6 to 12 GiB. The controller divides it
@@ -2164,6 +2221,7 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<()> {
                 {
                     return Err("Run oblivion runtime recover to inspect and remove disconnected runtime sockets".into());
                 }
+                protect_from_backup(&settings.disks[1].path);
                 write_projection(&root, &settings)
             })?;
         }
@@ -2434,6 +2492,57 @@ mod tests {
                 None
             },
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn excluded_from_backup(path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut value = [0u8; 256];
+        let length = unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                BACKUP_EXCLUSION.as_ptr().cast(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
+        usize::try_from(length).is_ok_and(|length| &value[..length] == BACKUP_EXCLUSION_VALUE)
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_safe_store_gets_the_sticky_time_machine_exclusion_without_following_links() {
+        let fixture = Fixture::new();
+        let disk = fixture.0.join("storage.raw");
+        fs::write(&disk, b"encrypted store sentinel").unwrap();
+        assert!(!excluded_from_backup(&disk));
+        exclude_from_backup(&disk).unwrap();
+        assert!(excluded_from_backup(&disk));
+        exclude_from_backup(&disk).unwrap();
+        assert!(excluded_from_backup(&disk));
+        assert_eq!(fs::read(&disk).unwrap(), b"encrypted store sentinel");
+
+        // Byte for byte what tmutil writes, where tmutil can run here.
+        let reference = fixture.0.join("reference");
+        fs::write(&reference, b"").unwrap();
+        if Command::new("/usr/bin/tmutil")
+            .arg("addexclusion")
+            .arg(&reference)
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            assert!(excluded_from_backup(&reference));
+        }
+
+        let target = fixture.0.join("elsewhere");
+        fs::write(&target, b"").unwrap();
+        let link = fixture.0.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let _ = exclude_from_backup(&link);
+        assert!(!excluded_from_backup(&target));
     }
 
     fn installed_fixture() -> (Fixture, DesktopPaths, Settings, String) {
@@ -2743,6 +2852,8 @@ mod tests {
             let inode = backing.metadata().unwrap().ino();
             let bytes = fs::read(&previous.disks[1].path).unwrap();
             change_bundle(&fixture.0, &fixture.0, &candidate, true, true).unwrap();
+            #[cfg(target_os = "macos")]
+            assert!(excluded_from_backup(&previous.disks[1].path));
             if !committed {
                 write_settings(&fixture.0, &previous).unwrap();
             }

@@ -68,6 +68,12 @@ capability and data keys. This operation is a password-wrapper update, not
 compromise recovery or data-key revocation. Use [Share](SHARING.md) to create
 separately keyed portable data; it has a different credential policy.
 
+An old copy of the archive file `storage.raw` and the old password open your
+Safes' current data, including files written after the change. Delete every old
+copy you know of; for a clean start with new keys, copy out what you need and
+make a new installation. On a Mac, Oblivion keeps `storage.raw` out of Time
+Machine. On Linux, exclude `~/.local/share/oblivion` from your backup tool.
+
 A child backed up after the change can still be restored independently with
 its then-current password, without its mother. Real-LUKS2 regular-file fixtures
 cover interrupted completion, rollback, unchanged keys, and standalone child
