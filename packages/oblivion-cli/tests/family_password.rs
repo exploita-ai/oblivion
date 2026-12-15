@@ -319,3 +319,41 @@ fn failed_change_reports_recovery_instead_of_claiming_success_or_retrying() {
     );
     assert_eq!(runtime.sent.len(), 4);
 }
+
+#[test]
+fn safes_named_like_password_commands_stay_reachable() {
+    for name in ["status", "preview", "recover"] {
+        let mut named = state("persistent");
+        named["session_titles"][SAFE] = json!(name);
+        let mut runtime = Runtime::new(vec![named.clone(), plan(), current(HOST)]);
+        runtime.confirmed = false;
+        let (code, _, _) = invoke(&mut runtime, &[name, "--confirmed-plan", SHA]).unwrap();
+        assert_eq!(code, 130);
+        assert_eq!(runtime.sent[1].operation, Operation::FamilyPasswordPreview);
+        assert_eq!(runtime.sent[1].session.as_deref(), Some(SAFE));
+        assert_eq!(runtime.confirmations, ["CHANGE"]);
+        if name == "status" {
+            continue;
+        }
+        let mut runtime = Runtime::new(vec![named, plan(), current(HOST)]);
+        runtime.confirmed = false;
+        assert_eq!(invoke(&mut runtime, &[name]).unwrap().0, 130);
+        assert_eq!(runtime.sent[1].session.as_deref(), Some(SAFE));
+        // Without such a Safe, the lone word is a command missing its arguments.
+        let mut runtime = Runtime::new(vec![state("persistent")]);
+        let error = invoke(&mut runtime, &[name]).unwrap_err().to_string();
+        assert!(error.starts_with("Use safe password SAFE"), "{error}");
+        assert_eq!(runtime.sent.len(), 1);
+    }
+    let mut named = state("persistent");
+    named["session_titles"][SAFE] = json!("status");
+    let mut runtime = Runtime::new(vec![named, status("complete"), current(HOST)]);
+    let (_, output, diagnostics) = invoke(&mut runtime, &["status"]).unwrap();
+    assert!(String::from_utf8(output).unwrap().contains(TRANSACTION));
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .contains("use its ID from oblivion safes")
+    );
+    assert!(runtime.confirmations.is_empty() && runtime.prompts.is_empty());
+}

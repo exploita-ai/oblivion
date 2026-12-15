@@ -51,7 +51,9 @@ pub fn parse(args: &[String]) -> Result<Command> {
                 },
             }
         }
-        [safe] if !matches!(safe.as_str(), "status" | "preview" | "recover") => {
+        // Only "status" alone is also a command. A Safe with that name is
+        // reached with --confirmed-plan from preview, or by its ID.
+        [safe] => {
             session_title::validate(safe)?;
             Action::Change {
                 safe: safe.clone(),
@@ -59,8 +61,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
             }
         }
         [safe, option, sha]
-            if !matches!(safe.as_str(), "status" | "preview" | "recover")
-                && option == "--confirmed-plan"
+            if option == "--confirmed-plan"
                 && sha.len() == 64
                 && sha
                     .bytes()
@@ -103,6 +104,12 @@ pub fn execute<R: Runtime>(
             if json {
                 writeln!(output, "{}", serde_json::to_string(&status)?)?;
                 return Ok(0);
+            }
+            if state.find_safe("status")?.is_some() {
+                writeln!(
+                    diagnostics,
+                    "To change the password of the Safe named status, use its ID from oblivion safes: oblivion safe password ID"
+                )?;
             }
             for entry in status.transactions {
                 writeln!(
@@ -156,6 +163,14 @@ pub fn execute<R: Runtime>(
             )
         }
         Action::Preview { ref safe } | Action::Change { ref safe, .. } => {
+            // Without such a Safe, a lone preview or recover is a command
+            // missing its arguments.
+            if matches!(command.action, Action::Change { confirmed: None, .. })
+                && matches!(safe.as_str(), "preview" | "recover")
+                && state.find_safe(safe)?.is_none()
+            {
+                return Err(HELP.into());
+            }
             let id = state.safe(&safe)?;
             if !valid_id(&id) {
                 return Err("invalid_safe_id".into());
