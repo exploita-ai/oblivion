@@ -191,7 +191,11 @@ pub fn execute<R: run::Runtime>(
         .open_sessions
         .iter()
         .find(|opened| opened.id.as_deref() == Some(&id))
-        .ok_or("Open the Safe offline before changing its network")?;
+        .ok_or(if command.change.is_some() {
+            "Open the Safe offline before changing its network"
+        } else {
+            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry."
+        })?;
     if !oblivion_wire::control::valid_id(&id) {
         return Err("invalid_safe_id".into());
     }

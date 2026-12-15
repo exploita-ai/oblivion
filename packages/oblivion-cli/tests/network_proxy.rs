@@ -764,6 +764,31 @@ fn removing_a_rule_sends_the_exact_saved_rule_or_changes_nothing() {
 }
 
 #[test]
+fn reading_a_closed_safe_says_how_to_open_it_and_changing_it_says_why_not() {
+    for (values, error) in [
+        (
+            vec!["status", "--safe", "GB"],
+            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry.",
+        ),
+        (
+            vec!["rule", "list", "--safe", "GB"],
+            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry.",
+        ),
+        (
+            vec!["set", "--safe", "GB", "--policy", "strict"],
+            "Open the Safe offline before changing its network",
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![state("persistent", false)]);
+        let command = network::parse(&args(&values)).unwrap();
+        let failure =
+            network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(failure.to_string(), error);
+        assert_eq!(runtime.sent.len(), 1);
+    }
+}
+
+#[test]
 fn rule_listing_prints_plain_rules_or_the_controller_policy_as_json() {
     let saved = json!([
         {"destination":"api.example.com","port":443,"action":"allow"},
