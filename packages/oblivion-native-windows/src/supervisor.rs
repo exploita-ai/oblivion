@@ -1558,7 +1558,11 @@ impl Peer {
         }
     }
     fn poll_io(&mut self) -> io::Result<Option<Message>> {
-        if !self.lease && Instant::now() >= self.deadline {
+        // A queued reply has no deadline of its own: the loop can be busy for
+        // seconds (a boot probe waits up to 2 s) before it writes it, and the
+        // client's exchange deadline bounds that wait. Closing it here would
+        // disconnect the pipe and discard the reply the client is waiting for.
+        if !self.lease && self.outbound.is_empty() && Instant::now() >= self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
         if self.waiting {
@@ -1590,6 +1594,8 @@ impl Peer {
                 Ok(()) => {
                     self.outbound.clear();
                     self.written = 0;
+                    // Delivered: the client now has 2 s to read it and close.
+                    self.deadline = Instant::now() + Duration::from_secs(2);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
                 Err(error) => return Err(error),
@@ -1608,7 +1614,6 @@ impl Peer {
     }
     fn reply(&mut self, record: &Record, error: Option<&str>, lease: bool) -> Result<()> {
         self.lease = lease && error.is_none();
-        self.deadline = Instant::now() + Duration::from_secs(2);
         let bytes = serde_json::to_vec(&Reply {
             version: 1,
             binding: record.binding.clone(),
@@ -1622,6 +1627,9 @@ impl Peer {
         }
         agent::write_frame(&mut self.outbound, 1, &bytes)
             .map_err(|_| Error("invalid_supervision_response"))?;
+        // Deliver it now rather than on the next turn of the loop, which may
+        // first wait seconds for a booting controller. A failure closes the peer.
+        let _ = self.poll();
         Ok(())
     }
 }
@@ -1902,8 +1910,8 @@ fn check(stop: &AtomicBool, deadline: Instant) -> Result<()> {
 mod tests {
     use super::{
         Access, Action, Backend, Binding, Boot, Election, Events, Journal, Peer, Phase, Record,
-        Settings, initialize, open, random_id, recorded_error, recover, recovery_reason, stopped,
-        stopped_update,
+        Settings, exchange, initialize, open, random_id, recorded_error, recover, recovery_reason,
+        stopped, stopped_update,
     };
     use crate::client::Client;
     use crate::private::{Endpoint, Purpose};
@@ -2491,6 +2499,59 @@ mod tests {
         assert_eq!(observed.phase, Phase::Stopped);
         assert!(observed.binding == target.binding);
         assert!(Journal::read(&settings, &identity).is_err());
+    }
+
+    #[test]
+    fn a_reply_reaches_its_client_although_the_supervisor_is_busy_for_seconds() {
+        let area = Area::new();
+        let settings = area.settings();
+        let generation = random_id().unwrap();
+        let record = Record {
+            version: 1,
+            binding: settings.binding.clone(),
+            generation: generation.clone(),
+            phase: Phase::Starting,
+            resident: false,
+            boot: Boot::Existing,
+            failure: None,
+        };
+        let mut endpoint = Endpoint::bind(&settings.name(), Purpose::Supervision).unwrap();
+        let worker = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let pipe = endpoint
+                .accept(&AtomicBool::new(false), deadline)
+                .unwrap()
+                .unwrap();
+            let mut peer = Peer::new(pipe);
+            let message = loop {
+                assert!(Instant::now() < deadline);
+                if let Some(message) = peer.poll() {
+                    break message;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert!(matches!(message.action, Action::Status));
+            peer.reply(&record, None, false).unwrap();
+            // A boot probe that times out holds the loop for 2 s before the
+            // next poll. The reply must not expire while it waits.
+            std::thread::sleep(Duration::from_millis(2500));
+            while !peer.closed {
+                assert!(Instant::now() < deadline);
+                peer.poll();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let (_, reply) = exchange(
+            &settings,
+            Action::Status,
+            &generation,
+            Arc::new(AtomicBool::new(false)),
+            Instant::now() + Duration::from_secs(5),
+            None,
+        )
+        .unwrap();
+        assert!(reply.phase == Phase::Starting);
+        worker.join().unwrap();
     }
 
     #[test]
