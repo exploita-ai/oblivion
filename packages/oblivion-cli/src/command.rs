@@ -288,6 +288,13 @@ Network, scoped to an open Safe
   oblivion network set --safe SAFE -x socks5h://[USER:PASS@]HOST:PORT
   oblivion network set --safe SAFE --proxy-prompt
   oblivion network set --safe SAFE --proxy-profile NAME
+  oblivion network rule list --safe SAFE [--json]
+  oblivion network rule allow --safe SAFE DESTINATION[:PORT]
+  oblivion network rule block --safe SAFE DESTINATION[:PORT]
+  oblivion network rule remove --safe SAFE DESTINATION[:PORT]
+  DESTINATION is a public hostname, *.domain for its subdomains, or a public
+  IP address; PORT defaults to 443. Strict reaches only allowed destinations.
+  Block rules also apply in open-internet.
 
 Automatic lock
   oblivion settings idle [--json]

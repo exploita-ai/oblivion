@@ -2,16 +2,19 @@
 //! read. Parsing has no effects and completes before runtime startup.
 use crate::controller::{self, AppMode, Call, Result};
 use crate::{proxy, run};
-use oblivion_transport::policy::Access;
+use oblivion_transport::policy::{Access, Action, Rule};
+use oblivion_transport::rules;
 use oblivion_wire::control::Operation;
 use serde::Deserialize;
 use std::io::Write;
+use std::net::{IpAddr, Ipv6Addr};
 use zeroize::Zeroizing;
 
 // A transport may contain credentials; neither command type implements Debug.
 pub struct Command {
     safe: String,
     change: Option<Change>,
+    rules: bool,
     json: bool,
 }
 
@@ -19,12 +22,19 @@ enum Change {
     Transport(Option<proxy::Request>),
     Profile(String),
     Policy(Access),
+    Rule(Rule),
+    // The controller removes only an exact rule. Its action is read from the
+    // Safe's current rules, so a person names just the destination and port.
+    Forget(Rule),
 }
 
 pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
     let action = args.first().map(String::as_str);
+    if action == Some("rule") {
+        return parse_rule(&args[1..]);
+    }
     if !matches!(action, Some("status" | "set")) {
-        return Err("Choose network status or network set");
+        return Err("Choose network status, network set or network rule");
     }
     let mut safe = None;
     let mut change = None;
@@ -75,7 +85,86 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
     }
     let safe = safe.ok_or("Choose a Safe with --safe NAME")?;
     oblivion_wire::session_title::validate(&safe)?;
-    Ok(Command { safe, change, json })
+    Ok(Command {
+        safe,
+        change,
+        rules: false,
+        json,
+    })
+}
+
+fn parse_rule(args: &[String]) -> std::result::Result<Command, &'static str> {
+    let usage = "Use network rule list --safe SAFE, or network rule allow|block|remove --safe SAFE DESTINATION[:PORT]";
+    let mut safe = None;
+    let mut target = None;
+    let mut json = false;
+    let mut values = args.iter().skip(1);
+    while let Some(value) = values.next() {
+        match value.as_str() {
+            "--safe" => {
+                if safe.is_some() {
+                    return Err("Duplicate --safe");
+                }
+                safe = Some(values.next().ok_or("Missing Safe name")?.clone());
+            }
+            "--json" if !json => json = true,
+            _ if target.is_none() && !value.starts_with('-') => target = Some(value.as_str()),
+            _ => return Err(usage),
+        }
+    }
+    let change = match (args.first().map(String::as_str), target) {
+        (Some("list"), None) => None,
+        (Some("allow"), Some(target)) => Some(Change::Rule(destination(target, Action::Allow)?)),
+        (Some("block"), Some(target)) => Some(Change::Rule(destination(target, Action::Deny)?)),
+        (Some("remove"), Some(target)) => Some(Change::Forget(destination(target, Action::Deny)?)),
+        _ => return Err(usage),
+    };
+    let safe = safe.ok_or("Choose a Safe with --safe NAME")?;
+    oblivion_wire::session_title::validate(&safe)?;
+    Ok(Command {
+        safe,
+        change,
+        rules: true,
+        json,
+    })
+}
+
+/// A public hostname, `*.` and a domain for its subdomains, or a public IP
+/// address, with an optional port. An IPv6 address takes brackets before a port.
+fn destination(value: &str, action: Action) -> std::result::Result<Rule, &'static str> {
+    let invalid = "Give a public hostname, *.domain or IP address and an optional :PORT, for example api.example.com or *.example.com:8443";
+    let (host, port) = if value.parse::<IpAddr>().is_ok() {
+        (value, None)
+    } else if let Some(bracketed) = value.strip_prefix('[') {
+        let (host, rest) = bracketed.split_once(']').ok_or(invalid)?;
+        if host.parse::<Ipv6Addr>().is_err() {
+            return Err(invalid);
+        }
+        let port = match rest {
+            "" => None,
+            _ => Some(rest.strip_prefix(':').ok_or(invalid)?),
+        };
+        (host, port)
+    } else {
+        match value.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (value, None),
+        }
+    };
+    let port = match port {
+        None => 443,
+        Some(port) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
+            port.parse().map_err(|_| invalid)?
+        }
+        Some(_) => return Err(invalid),
+    };
+    Rule::new(host.to_owned(), port, action, None).map_err(|error| {
+        if error == "reserved_destination" {
+            "A rule needs a public destination. Local, private and reserved names and addresses are always blocked."
+        } else {
+            invalid
+        }
+    })
 }
 
 pub fn execute<R: run::Runtime>(
@@ -99,6 +188,7 @@ pub fn execute<R: run::Runtime>(
     }
     let changed = command.change.is_some();
     if let Some(change) = command.change {
+        let save = state.app_mode == AppMode::Persistent;
         let (operation, body) = match change {
             Change::Transport(request) => {
                 let transport = match request {
@@ -110,7 +200,7 @@ pub fn execute<R: run::Runtime>(
                     "Changing transport for Safe {}. Its active network requests will be interrupted.",
                     &id[..8]
                 )?;
-                let change = if state.app_mode == AppMode::Persistent {
+                let change = if save {
                     oblivion_transport::egress::Command::Save { transport }
                 } else {
                     oblivion_transport::egress::Command::Select { transport }
@@ -137,9 +227,36 @@ pub fn execute<R: run::Runtime>(
                 Operation::SafeAccess,
                 Zeroizing::new(serde_json::to_vec(&oblivion_transport::policy::Command {
                     mode,
-                    save: state.app_mode == AppMode::Persistent,
+                    save,
                 })?),
             ),
+            Change::Rule(rule) => {
+                interrupted(opened, &id, diagnostics)?;
+                (
+                    Operation::NetworkPolicy,
+                    Zeroizing::new(serde_json::to_vec(&rules::Command::Put { rule, save })?),
+                )
+            }
+            Change::Forget(target) => {
+                let current: RuleStatus = decode(&read_status(runtime, opened.slot, &id)?)?;
+                let rule = current
+                    .network_policy
+                    .policy
+                    .rules()
+                    .iter()
+                    .find(|rule| {
+                        rule.destination() == target.destination()
+                            && rule.port() == target.port()
+                            && rule.session().is_none()
+                    })
+                    .ok_or("network_rule_missing")?
+                    .clone();
+                interrupted(opened, &id, diagnostics)?;
+                (
+                    Operation::NetworkPolicy,
+                    Zeroizing::new(serde_json::to_vec(&rules::Command::Remove { rule, save })?),
+                )
+            }
         };
         runtime.request(Call {
             operation,
@@ -149,19 +266,48 @@ pub fn execute<R: run::Runtime>(
             secret: &body,
         })?;
     }
-    let status = runtime.request(Call {
-        operation: Operation::Status,
-        slot: Some(opened.slot),
-        session: None,
-        expected_session: Some(&id),
-        secret: &[],
-    })?;
+    let status = read_status(runtime, opened.slot, &id)?;
+    if command.rules {
+        let current: RuleStatus = decode(&status)?;
+        if command.json {
+            writeln!(
+                output,
+                "{}",
+                serde_json::to_string(&current.network_policy)?
+            )?;
+            return Ok(0);
+        }
+        let rules = current.network_policy.policy.rules();
+        for rule in rules {
+            let action = match rule.action() {
+                Action::Allow => "Allow",
+                Action::Ask => "Ask",
+                Action::Deny => "Block",
+            };
+            if rule.destination().parse::<Ipv6Addr>().is_ok() {
+                writeln!(output, "{action}\t[{}]:{}", rule.destination(), rule.port())?;
+            } else {
+                writeln!(output, "{action}\t{}:{}", rule.destination(), rule.port())?;
+            }
+        }
+        if rules.is_empty() {
+            writeln!(diagnostics, "This Safe has no network rules.")?;
+        }
+        if current.safe_access.current == Access::Strict
+            && !rules.iter().any(|rule| rule.action() == Action::Allow)
+        {
+            writeln!(
+                diagnostics,
+                "Strict blocks every destination until you allow one with oblivion network rule allow --safe SAFE DESTINATION."
+            )?;
+        }
+        return Ok(0);
+    }
     if command.json {
         writeln!(output, "{status}")?;
         return Ok(0);
     }
-    let status: NetworkStatus =
-        serde_json::from_str(&status).map_err(|_| "invalid_network_status")?;
+    let status: NetworkStatus = decode(&status)?;
     writeln!(
         output,
         "{} · {}",
@@ -185,16 +331,51 @@ pub fn execute<R: run::Runtime>(
     Ok(0)
 }
 
+fn read_status<R: run::Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Result<String> {
+    runtime.request(Call {
+        operation: Operation::Status,
+        slot: Some(slot),
+        session: None,
+        expected_session: Some(id),
+        secret: &[],
+    })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(status: &str) -> Result<T> {
+    Ok(serde_json::from_str(status).map_err(|_| "invalid_network_status")?)
+}
+
+// A rule change replaces the gateway's grant, which closes open connections.
+fn interrupted<S>(
+    opened: &controller::Opened<S>,
+    id: &str,
+    diagnostics: &mut impl Write,
+) -> Result<()> {
+    if opened.mode.as_deref() == Some("agent") {
+        writeln!(
+            diagnostics,
+            "Changing the rules of Safe {}. Its active network requests will be interrupted.",
+            &id[..8]
+        )?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct NetworkStatus {
     network_status: Observation,
-    safe_access: Policy,
+    safe_access: SafeAccess,
+}
+#[derive(Deserialize)]
+struct RuleStatus {
+    network_policy: rules::Status,
+    safe_access: SafeAccess,
 }
 #[derive(Deserialize)]
 struct Observation {
     label: String,
 }
 #[derive(Deserialize)]
-struct Policy {
+struct SafeAccess {
     current: Access,
 }

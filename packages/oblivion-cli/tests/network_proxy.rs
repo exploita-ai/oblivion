@@ -357,3 +357,301 @@ fn proxy_listing_only_formats_positive_metadata_and_never_peer_parse_errors() {
     );
     assert!(runtime.prompts.is_empty());
 }
+
+fn agent_state(mode: &str) -> String {
+    let mut state: Value = serde_json::from_str(&state(mode, true)).unwrap();
+    state["open_sessions"][0]["mode"] = json!("agent");
+    state.to_string()
+}
+fn rules(access: &str, rules: Value) -> String {
+    json!({"network_status":{"label":"TOR READY"},"safe_access":{"current":access},
+        "network_policy":{"policy":{"version":1,"rules":rules},"enabled":true,"temporary":false}})
+    .to_string()
+}
+
+#[test]
+fn rule_destinations_are_validated_and_canonical_before_any_request() {
+    for (values, destination, port, action) in [
+        (
+            vec!["allow", "--safe", "GB", "API.Example.COM."],
+            "api.example.com",
+            443,
+            "allow",
+        ),
+        (
+            vec!["block", "*.Example.com:8443", "--safe", "GB"],
+            "*.example.com",
+            8443,
+            "deny",
+        ),
+        (
+            vec!["allow", "--safe", "GB", "93.184.216.34:80"],
+            "93.184.216.34",
+            80,
+            "allow",
+        ),
+        (
+            vec!["allow", "--safe", "GB", "2606:4700:4700::1111"],
+            "2606:4700:4700::1111",
+            443,
+            "allow",
+        ),
+        (
+            vec!["block", "--safe", "GB", "[2606:4700:4700::1111]:853"],
+            "2606:4700:4700::1111",
+            853,
+            "deny",
+        ),
+    ] {
+        let mut command = vec!["rule"];
+        command.extend(values);
+        let mut runtime = Runtime::new(vec![
+            state("persistent", true),
+            String::new(),
+            rules("strict", json!([])),
+        ]);
+        network::execute(
+            &mut runtime,
+            network::parse(&args(&command)).unwrap(),
+            &mut vec![],
+            &mut vec![],
+        )
+        .unwrap();
+        assert_eq!(runtime.sent[1].operation, Operation::NetworkPolicy);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap(),
+            json!({"action":"put","rule":{"destination":destination,"port":port,"action":action},"save":true})
+        );
+    }
+    for values in [
+        vec!["rule"],
+        vec!["rule", "list"],
+        vec!["rule", "list", "--safe", "GB", "example.com"],
+        vec!["rule", "allow", "--safe", "GB"],
+        vec![
+            "rule",
+            "allow",
+            "--safe",
+            "GB",
+            "example.com",
+            "example.org",
+        ],
+        vec!["rule", "ask", "--safe", "GB", "example.com"],
+        vec![
+            "rule",
+            "allow",
+            "--safe",
+            "GB",
+            "--safe",
+            "GB",
+            "example.com",
+        ],
+        vec![
+            "rule",
+            "allow",
+            "--safe",
+            "GB",
+            "example.com",
+            "--port",
+            "80",
+        ],
+        vec!["rule", "list", "--safe", "GB", "--json", "--json"],
+        vec!["rule", "allow", "--safe", "GB", "example.com:0"],
+        vec!["rule", "allow", "--safe", "GB", "example.com:65536"],
+        vec!["rule", "allow", "--safe", "GB", "example.com:"],
+        vec!["rule", "allow", "--safe", "GB", "example.com:+80"],
+        vec!["rule", "allow", "--safe", "GB", "https://example.com"],
+        vec!["rule", "allow", "--safe", "GB", "user@example.com"],
+        vec!["rule", "allow", "--safe", "GB", "*"],
+        vec!["rule", "allow", "--safe", "GB", "*.com"],
+        vec!["rule", "allow", "--safe", "GB", "*.93.184.216.34"],
+        vec!["rule", "allow", "--safe", "GB", "[example.com]:443"],
+        vec!["rule", "allow", "--safe", "GB", "[2606:4700:4700::1111]443"],
+        vec!["rule", "allow", "--safe", "GB", "localhost"],
+    ] {
+        assert!(network::parse(&args(&values)).is_err(), "{values:?}");
+    }
+    for reserved in [
+        "127.0.0.1",
+        "192.168.1.20:1080",
+        "printer.local",
+        "[::1]:443",
+        "10.0.2.2",
+    ] {
+        assert_eq!(
+            network::parse(&args(&["rule", "allow", "--safe", "GB", reserved])).err(),
+            Some(
+                "A rule needs a public destination. Local, private and reserved names and addresses are always blocked."
+            )
+        );
+    }
+    assert!(network::parse(&args(&["rule", "list", "--safe", "GB", "--json"])).is_ok());
+    assert!(network::parse(&args(&["rule", "remove", "--safe", "GB", "example.com"])).is_ok());
+}
+
+#[test]
+fn rules_follow_the_archive_mode_and_warn_only_a_running_agent() {
+    for (mode, agent) in [
+        ("persistent", false),
+        ("read-only", true),
+        ("ram-only", true),
+    ] {
+        let host = if agent {
+            agent_state(mode)
+        } else {
+            state(mode, true)
+        };
+        let after = rules(
+            "strict",
+            json!([{"destination":"api.example.com","port":443,"action":"allow"}]),
+        );
+        let mut runtime = Runtime::new(vec![host, String::new(), after]);
+        let mut output = vec![];
+        let mut diagnostics = vec![];
+        let command =
+            network::parse(&args(&["rule", "allow", "--safe", "GB", "api.example.com"])).unwrap();
+        assert_eq!(
+            network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap(),
+            0
+        );
+        assert_eq!(runtime.sent.len(), 3);
+        for call in &runtime.sent[1..] {
+            assert_eq!(call.slot, Some(2));
+            assert_eq!(call.expected.as_deref(), Some(ID));
+        }
+        assert_eq!(runtime.sent[2].operation, Operation::Status);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap()["save"],
+            mode == "persistent"
+        );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "Allow\tapi.example.com:443\n"
+        );
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert_eq!(diagnostics.contains("requests will be interrupted"), agent);
+        assert!(!diagnostics.contains("Strict blocks every destination"));
+        assert!(runtime.prompts.is_empty());
+    }
+}
+
+#[test]
+fn removing_a_rule_sends_the_exact_saved_rule_or_changes_nothing() {
+    let saved = json!([
+        {"destination":"api.example.com","port":443,"action":"allow"},
+        {"destination":"*.example.org","port":443,"action":"deny"},
+        {"destination":"*.example.org","port":443,"action":"allow","session":ID},
+    ]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("open", saved.clone()),
+        String::new(),
+        rules(
+            "open",
+            json!([{"destination":"api.example.com","port":443,"action":"allow"}]),
+        ),
+    ]);
+    let mut output = vec![];
+    let command =
+        network::parse(&args(&["rule", "remove", "--safe", "GB", "*.EXAMPLE.org"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap();
+    assert_eq!(runtime.sent[1].operation, Operation::Status);
+    assert_eq!(runtime.sent[2].operation, Operation::NetworkPolicy);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[2].body).unwrap(),
+        json!({"action":"remove","rule":{"destination":"*.example.org","port":443,"action":"deny"},"save":true})
+    );
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Allow\tapi.example.com:443\n"
+    );
+    for target in ["api.example.com:8443", "example.com", "www.example.org"] {
+        let mut runtime = Runtime::new(vec![
+            state("persistent", true),
+            rules("open", saved.clone()),
+        ]);
+        let command = network::parse(&args(&["rule", "remove", "--safe", "GB", target])).unwrap();
+        let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.to_string(), "network_rule_missing");
+        assert_eq!(runtime.sent.len(), 2);
+    }
+}
+
+#[test]
+fn rule_listing_prints_plain_rules_or_the_controller_policy_as_json() {
+    let saved = json!([
+        {"destination":"api.example.com","port":443,"action":"allow"},
+        {"destination":"2606:4700:4700::1111","port":853,"action":"deny"},
+    ]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("strict", saved.clone()),
+    ]);
+    let mut output = vec![];
+    let mut diagnostics = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap();
+    assert_eq!(runtime.sent.len(), 2);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Allow\tapi.example.com:443\nBlock\t[2606:4700:4700::1111]:853\n"
+    );
+    assert!(diagnostics.is_empty());
+
+    let mut runtime = Runtime::new(vec![state("persistent", true), rules("strict", json!([]))]);
+    let mut output = vec![];
+    let mut diagnostics = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut diagnostics).unwrap();
+    assert!(output.is_empty());
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(diagnostics.contains("no network rules"));
+    assert!(diagnostics.contains("Strict blocks every destination"));
+
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        rules("open", saved.clone()),
+    ]);
+    let mut output = vec![];
+    let command = network::parse(&args(&["rule", "list", "--safe", "GB", "--json"])).unwrap();
+    network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap(),
+        json!({"policy":{"version":1,"rules":saved},"enabled":true,"temporary":false})
+    );
+
+    for invalid in [
+        observation(),
+        rules(
+            "open",
+            json!([{"destination":"127.0.0.1","port":443,"action":"allow"}]),
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![state("persistent", true), invalid]);
+        let command = network::parse(&args(&["rule", "list", "--safe", "GB"])).unwrap();
+        let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.to_string(), "invalid_network_status");
+    }
+}
+
+#[test]
+fn rules_of_a_locked_or_closed_safe_are_never_read_or_changed() {
+    for (mode, open) in [("locked", true), ("persistent", false)] {
+        for command in [
+            vec!["rule", "list", "--safe", "GB"],
+            vec!["rule", "allow", "--safe", "GB", "api.example.com"],
+        ] {
+            let mut runtime = Runtime::new(vec![state(mode, open)]);
+            assert!(
+                network::execute(
+                    &mut runtime,
+                    network::parse(&args(&command)).unwrap(),
+                    &mut vec![],
+                    &mut vec![]
+                )
+                .is_err()
+            );
+            assert_eq!(runtime.sent.len(), 1);
+        }
+    }
+}

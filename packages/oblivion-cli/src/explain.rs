@@ -32,8 +32,15 @@ pub fn explain(error: &str) -> String {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
         }
         "invalid_proxy_endpoint" => {
-            "A Safe cannot use this address as a proxy. Choose a SOCKS5 server that other computers can reach; 127.0.0.1 would be the Safe's own gateway, not this computer."
+            "A Safe cannot use this address as a proxy: 127.0.0.1 would be the Safe's own gateway, not this computer. For a proxy on this computer, give its address on your local network and let the proxy listen there."
         }
+        "network_rule_missing" => {
+            "This Safe has no rule for that destination and port. Run oblivion network rule list --safe SAFE to see its rules."
+        }
+        "too_many_network_rules" => {
+            "A Safe can have at most 128 network rules. Remove one with oblivion network rule remove, then retry."
+        }
+        "agent_starting" => "The agent in this Safe is still starting. Retry in a moment.",
         "gateway_not_ready" => "The protected connection timed out. The Safe stayed offline.",
         "safe_closed_before_agent_exit" => {
             "This Safe was closed or locked, so the agent in it stopped. The automatic lock is set with oblivion settings idle --safe-minutes MINUTES."
@@ -136,6 +143,8 @@ mod tests {
         assert!(explain("backing_repair_unavailable").starts_with("This installation has no disk to repair"));
         assert!(explain("backing_repair_not_required").contains("Nothing was changed"));
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
+        assert!(explain("network_rule_missing").contains("oblivion network rule list"));
+        assert!(explain("invalid_proxy_endpoint").contains("local network"));
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
         assert_eq!(

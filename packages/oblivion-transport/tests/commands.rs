@@ -1,4 +1,4 @@
-use oblivion_transport::{egress, policy, proxy_profiles};
+use oblivion_transport::{egress, policy, proxy_profiles, rules};
 
 #[test]
 fn tool_policy_requires_an_explicit_current_access_mode() {
@@ -102,4 +102,66 @@ fn profile_status_accepts_only_bounded_unique_public_socks_metadata() {
         proxy_profiles::Status::decode(&vec![b' '; 65537]).err(),
         Some("invalid_proxy_profile_status")
     );
+}
+
+#[test]
+fn rule_commands_keep_one_strict_wire_shape_for_frontend_and_controller() {
+    for json in [
+        r#"{"action":"put","rule":{"destination":"api.example.com","port":443,"action":"allow"},"save":true}"#,
+        r#"{"action":"remove","rule":{"destination":"*.example.com","port":8443,"action":"deny"},"save":false}"#,
+        r#"{"action":"saved"}"#,
+    ] {
+        let command: rules::Command = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(command).unwrap(),
+            serde_json::from_str::<serde_json::Value>(json).unwrap()
+        );
+    }
+    for json in [
+        r#"{"action":"put","rule":{"destination":"api.example.com","port":443,"action":"block"},"save":true}"#,
+        r#"{"action":"put","rule":{"destination":"api.example.com","port":443,"action":"allow"}}"#,
+        r#"{"action":"put","rule":{"destination":"localhost","port":443,"action":"allow"},"save":true}"#,
+        r#"{"action":"put","rule":{"destination":"api.example.com","port":0,"action":"allow"},"save":true}"#,
+        r#"{"action":"add","rule":{"destination":"api.example.com","port":443,"action":"allow"},"save":true}"#,
+        r#"{"action":"saved","save":true}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<rules::Command>(json).is_err(),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn rule_status_reports_the_selected_rules_over_the_saved_ones() {
+    let policy = |host: &str| -> policy::Policy {
+        serde_json::from_value(serde_json::json!({"version":1,"rules":[
+            {"destination":host,"port":443,"action":"allow"}
+        ]}))
+        .unwrap()
+    };
+    let status = rules::Status::new(None, None);
+    assert!(!status.enabled && !status.temporary && status.policy.rules().is_empty());
+    let status = rules::Status::new(Some(policy("saved.example.com")), None);
+    assert!(status.enabled && !status.temporary);
+    assert_eq!(status.policy.rules()[0].destination(), "saved.example.com");
+    let status = rules::Status::new(
+        Some(policy("saved.example.com")),
+        Some(policy("selected.example.com")),
+    );
+    assert!(status.enabled && status.temporary);
+    assert_eq!(
+        status.policy.rules()[0].destination(),
+        "selected.example.com"
+    );
+    let encoded = serde_json::to_value(&status).unwrap();
+    assert_eq!(
+        encoded,
+        serde_json::json!({"policy":{"version":1,"rules":[
+            {"destination":"selected.example.com","port":443,"action":"allow"}
+        ]},"enabled":true,"temporary":true})
+    );
+    let mut extra = encoded;
+    extra["rules"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<rules::Status>(extra).is_err());
 }
