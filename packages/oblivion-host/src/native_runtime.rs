@@ -720,8 +720,7 @@ fn install_runtime(path: &Path, updating: bool, deploy: bool) -> Result<()> {
     reserve_desktop(&root, &desktop)?;
     change_bundle(&root, &socket_directory()?, &bundle, updating, deploy)?;
     bind_desktop(&root, &desktop)?;
-    #[cfg(target_os = "macos")]
-    clients::ensure(&root);
+    clients::ensure(&root, clients::RETRY);
     if collect_locked(&root, &desktop, false).is_err() {
         eprintln!(
             "Installation completed; old software cleanup remains pending. Stop the runtime and run oblivion runtime gc."
@@ -1558,20 +1557,32 @@ pub fn atomic() -> Result<()> {
 /// bundle binding remains in runtime.json and is verified before this private,
 /// fixed VM projection is generated.
 fn write_projection(root: &Path, settings: &Settings) -> Result<()> {
+    write_record(
+        root,
+        "vm.json",
+        &projection(settings, clients::ready(root).as_deref())?,
+    )
+}
+
+fn projection(settings: &Settings, clients: Option<&Path>) -> Result<serde_json::Value> {
     let mut wire = serde_json::to_value(settings)?;
-    let object = wire.as_object_mut().ok_or("invalid_runtime_configuration")?;
+    let object = wire
+        .as_object_mut()
+        .ok_or("invalid_runtime_configuration")?;
     object.remove("bundle");
-    // The Mac helper names this read-only disk for the guest. It is added after
-    // the runtime's own disks, so their order in the guest does not change.
-    #[cfg(target_os = "macos")]
-    if let Some(path) = clients::ready(root) {
+    // The helper gives this read-only disk the serial the guest looks for. It
+    // comes after the runtime's own disks, so their order in the guest does not
+    // change: the controller still finds its data disk as vdb.
+    if let Some(path) = clients {
         object
             .get_mut("disks")
             .and_then(serde_json::Value::as_array_mut)
             .ok_or("invalid_runtime_configuration")?
-            .push(serde_json::json!({"path": path, "readOnly": true, "identifier": clients::SERIAL}));
+            .push(
+                serde_json::json!({"path": path, "readOnly": true, "identifier": clients::SERIAL}),
+            );
     }
-    write_record(root, "vm.json", &wire)
+    Ok(wire)
 }
 
 fn atomic_locked(
@@ -1811,8 +1822,7 @@ pub fn install_bundle(path: &Path) -> Result<()> {
     let desktop = DesktopPaths::current()?;
     let _installation = desktop.lock_installation()?;
     publish_bundle(&directory()?, &socket_directory()?, &desktop, &bundle)?;
-    #[cfg(target_os = "macos")]
-    clients::ensure(&directory()?);
+    clients::ensure(&directory()?, clients::RETRY);
     if desktop.manage_entry {
         eprintln!(
             "Development bundle installed. Run ~/.local/bin/oblivion; add ~/.local/bin to PATH if needed."
@@ -2039,6 +2049,12 @@ pub fn packaged_launcher(enroll: bool) -> Result<PathBuf> {
         Err(error) if error.is::<RuntimeBusy>() => {
             eprintln!("The desktop update will apply after the protected runtime stops.");
             packaged_current(&root, &desktop, bundle.id(), false)?.ok_or_else(|| RuntimeBusy.into())
+        }
+        // The first start after the package is installed or updated is this
+        // account's installation; APT cannot download for each account.
+        Ok(launcher) => {
+            clients::ensure(&root, "Oblivion tries again after the next package update.");
+            Ok(launcher)
         }
         result => result,
     }
@@ -2662,6 +2678,27 @@ mod tests {
         ] {
             assert!(warning(quiet).is_none());
         }
+    }
+
+    #[test]
+    fn the_client_disk_follows_the_runtime_disks_only_when_its_image_is_ready() {
+        let fixture = Fixture::new();
+        let settings = settings(&fixture.0);
+        let disks =
+            |clients: Option<&Path>| projection(&settings, clients).unwrap()["disks"].clone();
+        assert_eq!(disks(None), serde_json::to_value(&settings.disks).unwrap());
+        let image = fixture.0.join("clients/claude.img");
+        let mut expected = serde_json::to_value(&settings.disks).unwrap();
+        expected.as_array_mut().unwrap().push(
+            serde_json::json!({"path": image, "readOnly": true, "identifier": "oblivion-clients"}),
+        );
+        assert_eq!(disks(Some(&image)), expected);
+        assert!(projection(&settings, None).unwrap().get("bundle").is_none());
+        // No image downloaded in this fixture: vm.json keeps the two runtime disks.
+        write_projection(&fixture.0, &settings).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.0.join("vm.json")).unwrap()).unwrap();
+        assert_eq!(written["disks"].as_array().unwrap().len(), 2);
     }
 
     #[test]

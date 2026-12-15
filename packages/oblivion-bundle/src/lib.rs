@@ -1,6 +1,8 @@
 //! The single current desktop-bundle manifest for native installers. This pure
 //! model validates metadata and canonical identity; adapters own filesystem
 //! identity, ACLs, checksums and publication. Unsigned hashes are not provenance.
+pub mod clients;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

@@ -97,7 +97,7 @@ class DesktopPackage(unittest.TestCase):
         self.assertIn(f"Architecture: {self.arch}\n", info)
         self.assertIn("Conflicts: oblivion-stack\n", info)
         expected_qemu = "qemu-system-x86" if self.arch == "amd64" else "qemu-system-arm (>= 1:10.1.0)"
-        for dependency in (expected_qemu, "libc6 (>=", "kmod", "udev", "adduser", "passwd", "pkexec"):
+        for dependency in (expected_qemu, "libc6 (>=", "kmod", "udev", "adduser", "passwd", "pkexec", "curl"):
             self.assertIn(dependency, info)
         payload = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", package])
         with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:

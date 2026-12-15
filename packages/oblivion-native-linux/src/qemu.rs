@@ -77,11 +77,16 @@ pub fn arguments(config: &RuntimeConfig) -> Result<Vec<OsString>> {
                 "cache":{"direct":!disk.read_only,"no-flush":false},
             },
         });
+        // Validation allows only the fixed clients identifier as a serial.
+        let serial = disk
+            .identifier
+            .as_ref()
+            .map_or(String::new(), |identifier| format!(",serial={identifier}"));
         args.extend([
             OsString::from("-blockdev"),
             OsString::from(options.to_string()),
             OsString::from("-device"),
-            OsString::from(format!("virtio-blk-pci,drive=disk{index},write-cache=off,config-wce=off,discard=off,write-zeroes=off,werror=stop,rerror=stop")),
+            OsString::from(format!("virtio-blk-pci,drive=disk{index},write-cache=off,config-wce=off,discard=off,write-zeroes=off,werror=stop,rerror=stop{serial}")),
         ]);
     }
     args.extend([

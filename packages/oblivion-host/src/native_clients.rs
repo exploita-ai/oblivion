@@ -5,12 +5,10 @@
 //! keeps one read-only disk image beside the runtime. The runtime gives that
 //! disk to every Safe that runs agents, and the Safe installs the client from
 //! it the first time it is used. A Safe checks the SHA-512 again against its
-//! own image lock. See script/oblivion/install-agents.py for the guest side.
-//! Only the Mac runtime attaches the disk today; elsewhere a Safe downloads it.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+//! own image lock. See script/oblivion/install-agents.py for the guest side and
+//! oblivion_bundle::clients for the image layout shared with Windows.
 use crate::control::Result;
-use base64::Engine;
-use serde_json::{Value, json};
+use oblivion_bundle::clients::{HEADER, LIMIT, LOCK, Pinned, failure, integrity};
 use sha2::{Digest, Sha512};
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Read, Write};
@@ -18,67 +16,12 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const LOCK: &str = include_str!("../../../script/oblivion/install-agents.json");
-const MAGIC: &[u8] = b"OBLIVION-CLIENT-CACHE-1\n";
-const HEADER: u64 = 4096;
-const LIMIT: u64 = 512 * 1024 * 1024;
-/// The guest reads this as the disk's virtio serial.
-pub(super) const SERIAL: &str = "oblivion-clients";
+pub(super) use oblivion_bundle::clients::{RETRY, SERIAL};
 
-struct Pinned {
-    name: String,
-    version: String,
-    architecture: &'static str,
-    package: String,
-    url: String,
-    integrity: String,
-    terms: String,
-}
-
-impl Pinned {
-    fn read(lock: &str) -> Result<Self> {
-        let lock: Value = serde_json::from_str(lock)?;
-        let architecture = match std::env::consts::ARCH {
-            "aarch64" => "arm64",
-            "x86_64" => "amd64",
-            _ => return Err("unsupported_client_architecture".into()),
-        };
-        let metadata = &lock["agents"]["claude"];
-        let source = &metadata["architectures"][architecture];
-        let text = |value: &Value| value.as_str().map(str::to_owned).ok_or("invalid_client_lock");
-        let pinned = Self {
-            name: text(&metadata["name"])?,
-            version: text(&metadata["version"])?,
-            architecture,
-            package: text(&source["package"])?,
-            url: text(&source["url"])?,
-            integrity: text(&source["integrity"])?,
-            terms: text(&metadata["distribution"]["integration_url"])?,
-        };
-        if lock["version"] != 1
-            || metadata["distribution"]["delivery"] != "first-use"
-            || !pinned.url.starts_with("https://registry.npmjs.org/")
-            || !pinned.integrity.starts_with("sha512-")
-            || !pinned.version.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
-        {
-            return Err("invalid_client_lock".into());
-        }
-        Ok(pinned)
-    }
-
-    fn identity(&self) -> Value {
-        json!({
-            "agent": "claude",
-            "architecture": self.architecture,
-            "integrity": self.integrity,
-            "package": self.package,
-            "version": self.version,
-        })
-    }
-
-    fn file_name(&self) -> String {
-        format!("claude-{}-linux-{}.img", self.version, self.architecture)
-    }
+fn pinned(lock: &str) -> Result<Pinned> {
+    let architecture =
+        oblivion_bundle::clients::architecture().ok_or("unsupported_client_architecture")?;
+    Ok(Pinned::read(lock, architecture)?)
 }
 
 fn directory(root: &Path) -> PathBuf {
@@ -91,7 +34,7 @@ pub(super) fn ready(root: &Path) -> Option<PathBuf> {
 }
 
 fn ready_with(root: &Path, lock: &str) -> Option<PathBuf> {
-    let pinned = Pinned::read(lock).ok()?;
+    let pinned = pinned(lock).ok()?;
     let path = directory(root).join(pinned.file_name());
     let info = fs::symlink_metadata(&path).ok()?;
     if !info.is_file()
@@ -103,38 +46,27 @@ fn ready_with(root: &Path, lock: &str) -> Option<PathBuf> {
     }
     let mut header = vec![0; HEADER as usize];
     fs::File::open(&path).ok()?.read_exact(&mut header).ok()?;
-    let line = header.strip_prefix(MAGIC)?;
-    let end = line.iter().position(|byte| *byte == b'\n')?;
-    if line[end + 1..].iter().any(|byte| *byte != 0) {
-        return None;
-    }
-    let mut value: Value = serde_json::from_slice(&line[..end]).ok()?;
-    let size = value.as_object_mut()?.remove("size")?.as_u64()?;
-    (value == pinned.identity() && 0 < size && size <= LIMIT && HEADER + size <= info.len()).then_some(path)
+    let size = pinned.archive_size(&header)?;
+    (HEADER + size <= info.len()).then_some(path)
 }
 
 /// Download the pinned client unless the runtime already has it. This is never
 /// fatal: without the image, a Safe downloads the client through its own network.
-pub(super) fn ensure(root: &Path) {
-    match ensure_with(root, LOCK, &download) {
-        Ok(_) => {}
-        Err(error) => eprintln!(
-            "Claude Code was not downloaded ({error}).\nEach Safe will download it through its own network the first time you start Claude there.\nTo download it now, install Oblivion again while online."
-        ),
+/// `retry` tells how to download it again on this kind of installation.
+pub(super) fn ensure(root: &Path, retry: &str) {
+    if let Err(error) = ensure_with(root, LOCK, &download) {
+        eprintln!("{}", failure(&error.to_string(), retry));
     }
 }
 
 fn ensure_with(root: &Path, lock: &str, fetch: &dyn Fn(&str, &Path) -> Result<()>) -> Result<bool> {
-    let pinned = Pinned::read(lock)?;
+    let pinned = pinned(lock)?;
     let directory = directory(root);
     super::private_directory(&directory)?;
     let downloaded = if ready_with(root, lock).is_some() {
         false
     } else {
-        eprintln!(
-            "Downloading {} {} from the official npm registry (about 130 MB).\nOblivion does not include it. Each Safe installs this copy the first time you start Claude there.\nIts own terms apply: {}",
-            pinned.name, pinned.version, pinned.terms
-        );
+        eprintln!("{}", pinned.notice());
         let partial = directory.join(format!(".download-{}", super::random_id()?));
         let image = directory.join(format!(".image-{}", super::random_id()?));
         let result = fetch(&pinned.url, &partial).and_then(|()| write_image(&pinned, &partial, &image));
@@ -179,19 +111,10 @@ fn write_image(pinned: &Pinned, archive: &Path, image: &Path) -> Result<()> {
         }
         digest.update(&buffer[..read]);
     }
-    let integrity = format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode(digest.finalize()));
-    if integrity != pinned.integrity {
+    if integrity(&digest.finalize()) != pinned.integrity {
         return Err("Claude Code download differs from the pinned package".into());
     }
-    let mut identity = pinned.identity();
-    identity["size"] = json!(size);
-    let mut header = MAGIC.to_vec();
-    serde_json::to_writer(&mut header, &identity)?;
-    header.push(b'\n');
-    if header.len() as u64 > HEADER {
-        return Err("invalid_client_header".into());
-    }
-    header.resize(HEADER as usize, 0);
+    let header = pinned.header(size)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -210,7 +133,8 @@ fn write_image(pinned: &Pinned, archive: &Path, image: &Path) -> Result<()> {
     Ok(())
 }
 
-/// macOS includes curl; the bootstrap that installs Oblivion uses it too.
+/// macOS includes curl, and the Linux package depends on it; the scripts that
+/// install Oblivion use it too.
 fn download(url: &str, output: &Path) -> Result<()> {
     let mut command = Command::new("/usr/bin/curl");
     // -q ignores ~/.curlrc. No redirect is followed; the SHA-512 decides.
@@ -245,6 +169,9 @@ pub(super) fn files(root: &Path) -> Result<Option<(PathBuf, Vec<PathBuf>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
+    use oblivion_bundle::clients::MAGIC;
+    use serde_json::{Value, json};
 
     struct Fixture(PathBuf);
     impl Drop for Fixture {
@@ -259,7 +186,8 @@ mod tests {
         Fixture(path.canonicalize().unwrap())
     }
 
-    /// A lock that pins a small synthetic archive instead of Claude Code.
+    /// A lock that pins a small synthetic archive instead of Claude Code. Its
+    /// integrity comes from the base64 crate, which also checks the encoder.
     fn lock(archive: &[u8]) -> String {
         let mut lock: Value = serde_json::from_str(LOCK).unwrap();
         let integrity = format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode(Sha512::digest(archive)));
@@ -323,7 +251,7 @@ mod tests {
         ensure_with(&root.0, &lock, &serve(archive.clone())).unwrap();
         let names: Vec<_> = fs::read_dir(&clients).unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
-        assert_eq!(names, [Pinned::read(&lock).unwrap().file_name()]);
+        assert_eq!(names, [pinned(&lock).unwrap().file_name()]);
         let path = ready_with(&root.0, &lock).unwrap();
         let mut bytes = fs::read(&path).unwrap();
         bytes[MAGIC.len() + 2] = b'X';
@@ -336,7 +264,7 @@ mod tests {
 
     #[test]
     fn the_built_in_lock_pins_claude_code_from_npm() {
-        let pinned = Pinned::read(LOCK).unwrap();
+        let pinned = pinned(LOCK).unwrap();
         assert_eq!(pinned.name, "Claude Code");
         assert!(pinned.url.starts_with("https://registry.npmjs.org/@anthropic-ai/claude-code-linux-"));
         assert!(pinned.file_name().starts_with("claude-"));

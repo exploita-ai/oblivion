@@ -156,7 +156,7 @@ def build(source, architecture, channel, version, revision, dirty, output):
         library_dependencies = shared_dependencies(
             work, [staged / name for name in (*BINARIES, native)], architecture, machine,
         )
-        dependencies = ", ".join(filter(None, (qemu, "kmod", "udev", "adduser", "passwd", "pkexec", library_dependencies)))
+        dependencies = ", ".join(filter(None, (qemu, "kmod", "udev", "adduser", "passwd", "pkexec", "curl", library_dependencies)))
         entry = root / "usr/bin/oblivion"
         entry.parent.mkdir(parents=True)
         entry.symlink_to("../lib/oblivion-desktop/bin/oblivion")

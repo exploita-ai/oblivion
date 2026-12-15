@@ -13,7 +13,13 @@ use std::path::{Path, PathBuf};
 pub struct Disk {
     pub path: PathBuf,
     pub read_only: bool,
+    /// Only the optional third disk has one: the read-only copy of the
+    /// first-use clients, which the guest finds by this virtio serial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
 }
+
+pub const CLIENTS: &str = "oblivion-clients";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,9 +71,14 @@ impl RuntimeConfig {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             || self.command_line.len() > 4096
             || self.command_line.contains('\0')
-            || self.disks.len() != 2
+            || !(2..=3).contains(&self.disks.len())
             || !self.disks[0].read_only
             || self.disks[1].read_only
+            || self.disks[..2].iter().any(|disk| disk.identifier.is_some())
+            || self
+                .disks
+                .get(2)
+                .is_some_and(|disk| !disk.read_only || disk.identifier.as_deref() != Some(CLIENTS))
             || !self.kernel.is_absolute()
             || self.initrd.as_ref().is_some_and(|path| !path.is_absolute())
             || self.disks.iter().any(|disk| !disk.path.is_absolute())
@@ -112,6 +123,9 @@ impl RuntimeConfig {
             .map_err(|_| Error("runtime_iso_required"))?;
         if signature[1..] != *b"CD001" {
             return Err(Error("runtime_iso_required"));
+        }
+        if let Some(clients) = self.disks.get(2) {
+            private_file(&clients.path, false)?;
         }
         let mut disk = data_file(&self.disks[1].path, &self.runtime_id)?;
         let size = data_size(&disk)?;

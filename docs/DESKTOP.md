@@ -268,6 +268,13 @@ Safe lifecycle remain under the native launcher's control. Installation does
 not use sudo, install QEMU, change system permissions, change swap or sysctl
 settings, or contact a provider.
 
+The installer then downloads Claude Code, which Oblivion may not include, from
+`registry.npmjs.org` over HTTPS with `/usr/bin/curl`, and keeps it only if it
+matches the SHA-512 pinned in the build. This is a direct connection from your
+computer, like the download of Oblivion itself. Safes install that copy from a
+read-only disk the first time Claude is started there. A failed download does
+not stop the installation; see [Providers](PROVIDERS.md#official-client-distribution).
+
 ## Debian desktop package
 
 On a compatible Debian host, install the desktop package with APT,
@@ -292,6 +299,12 @@ nested KVM, missing device nodes and device permissions are reported separately.
 If the host has KVM but lacks `/dev/vhost-vsock`, an administrator can load
 the kernel module with `sudo modprobe vhost_vsock`. Missing nested
 virtualization cannot be fixed by reinstalling the package.
+
+APT cannot download for each account, so the first launch after the package is
+installed or updated also downloads Claude Code for the current user, as the
+[standalone installer](#install-and-update-on-macos-and-linux) does. If that
+download fails, Oblivion still starts, Safes download Claude Code through their
+own network, and Oblivion tries again after the next package update.
 
 ### Swap and memory on Linux
 
@@ -451,7 +464,8 @@ oblivion runtime uninstall
 ```
 
 Uninstall removes the verified managed `~/.local/bin/oblivion` symlink,
-installed launcher/helper/manager/assets releases and verified boot files.
+installed launcher/helper/manager/assets releases, verified boot files and the
+downloaded Claude Code image. `gc` keeps that image.
 It refuses a running runtime, an unfinished update, an unrelated command
 at that path, or a changed release referenced by the installed command.
 An original downloaded or source-built bundle outside the managed release

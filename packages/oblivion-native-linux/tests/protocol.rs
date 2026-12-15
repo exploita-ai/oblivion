@@ -86,6 +86,74 @@ fn runtime_config_keeps_qemu_options_and_paths_separate() {
 }
 
 #[test]
+fn only_a_third_read_only_disk_carries_the_clients_serial() {
+    let root = Directory::new();
+    let mut settings = config(&root);
+    let devices = |settings: &RuntimeConfig| -> Vec<String> {
+        arguments(settings)
+            .unwrap()
+            .windows(2)
+            .filter(|args| {
+                args[0] == "-device" && args[1].to_str().unwrap().starts_with("virtio-blk-pci,")
+            })
+            .map(|args| args[1].to_str().unwrap().to_owned())
+            .collect()
+    };
+    let without = devices(&settings);
+    assert_eq!(without.len(), 2);
+    assert!(without.iter().all(|device| !device.contains("serial=")));
+    let clients = root.0.join("clients,format=qcow2.img");
+    settings.disks.push(
+        serde_json::from_value(
+            serde_json::json!({"path":clients,"readOnly":true,"identifier":"oblivion-clients"}),
+        )
+        .unwrap(),
+    );
+    let with = devices(&settings);
+    assert_eq!(with[..2], without[..]);
+    assert!(with[2].starts_with("virtio-blk-pci,drive=disk2,"));
+    assert!(with[2].ends_with(",serial=oblivion-clients"));
+    let block = arguments(&settings)
+        .unwrap()
+        .windows(2)
+        .filter(|args| args[0] == "-blockdev")
+        .nth(2)
+        .map(|args| serde_json::from_str::<serde_json::Value>(args[1].to_str().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(block["read-only"], true);
+    assert_eq!(block["file"]["filename"], clients.to_str().unwrap());
+
+    settings.disks[2].read_only = false;
+    assert!(settings.validate().is_err());
+    settings.disks[2].read_only = true;
+    settings.disks[2].identifier = Some("oblivion-root".into());
+    assert!(settings.validate().is_err());
+    settings.disks[2].identifier = None;
+    assert!(settings.validate().is_err());
+    settings.disks[2].identifier = Some("oblivion-clients".into());
+    settings.disks[0].identifier = Some("oblivion-clients".into());
+    assert!(settings.validate().is_err());
+    settings.disks[0].identifier = None;
+    settings
+        .disks
+        .push(serde_json::from_value(serde_json::json!({"path":clients,"readOnly":true})).unwrap());
+    assert!(settings.validate().is_err());
+    settings.disks.truncate(3);
+    settings.validate().unwrap();
+    // The image must be a private file like the runtime's other backing files.
+    fs::write(&settings.kernel, b"synthetic kernel asset").unwrap();
+    let mut iso = vec![0; 32774];
+    iso[32769..32774].copy_from_slice(b"CD001");
+    fs::write(&settings.disks[0].path, iso).unwrap();
+    fs::write(&settings.disks[2].path, vec![0; 4096]).unwrap();
+    fs::set_permissions(&settings.disks[2].path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        settings.disk_lease().err().unwrap().0,
+        "private_runtime_file_required"
+    );
+}
+
+#[test]
 fn fresh_dedicated_raw_identity_and_exclusive_disk_lease_are_required() {
     let root = Directory::new();
     let settings = config(&root);

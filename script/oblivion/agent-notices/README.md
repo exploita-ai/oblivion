@@ -6,8 +6,8 @@ The installer checks them before downloading any client, preserves the complete
 official npm package, and installs the notices under
 `/usr/share/doc/oblivion-agents/<client>/`. Codex and OpenCode 2 are installed
 when the Safe image is built. Claude Code is installed inside a Safe on first use
-and is never part of an image: from the copy the Mac installer downloaded, or
-through the Safe's own network.
+and is never part of an image: from the copy the desktop installer downloaded,
+or through the Safe's own network.
 
 Codex is Apache-2.0; OpenCode2 is MIT. Claude Code has its own terms and is not
 covered by Oblivion's MIT license. Anthropic's documented product integration

@@ -115,19 +115,23 @@ Claude Code is not part of any image or download of Oblivion. Its terms do not
 state that a third party may redistribute it, so your own computer fetches the
 pinned package from the official npm registry:
 
-- **On a Mac**, the installer downloads it (about 130 MB) directly, not through
-  Tor, and checks it against the SHA-512 built into Oblivion. It keeps one copy
-  under `~/Library/Application Support/Oblivion.noindex/clients/` and gives it
-  to each Safe that runs agents as a read-only disk. The first time you start
-  Claude in a Safe, the Safe checks the SHA-512 again and installs that copy,
-  also when the Safe is offline or uses the Strict policy. Installing an update replaces the
-  copy when the pinned version changes; uninstalling removes it. If the download
-  fails during installation, installation still completes and a Safe downloads
-  Claude Code as described next.
+- **On a Mac and on Linux**, the installer downloads it (about 130 MB) with the
+  system curl, directly and not through Tor, and checks it against the SHA-512
+  built into Oblivion. With the Debian package, the first launch after APT
+  installs or updates Oblivion does this for your account. Oblivion keeps one
+  copy under `~/Library/Application Support/Oblivion.noindex/clients/` on a Mac
+  or `~/.local/share/oblivion/clients/` on Linux and gives it to each Safe that
+  runs agents as a read-only disk. The first time you start Claude in a Safe,
+  the Safe checks the SHA-512 again and installs that copy, also when the Safe
+  is offline or uses the Strict policy. Installing an update replaces the copy
+  when the pinned version changes; uninstalling or Atomic removal removes it,
+  and `runtime gc` keeps it. If the download fails, installation still completes
+  and a Safe downloads Claude Code as described next.
 - **Otherwise**, each Safe downloads the pinned package the first time you start
   Claude there. The download passes through the Safe's Tor or SOCKS5 gateway and
   must match the same SHA-512. An offline Safe reports that it needs a network
-  connection, and so does a Safe with the Strict policy.
+  connection, and so does a Safe with the Strict policy. This is also the case on
+  Debian Live, which has no installation step.
 
 Claude Code occupies about 290 MB in the Safe's encrypted system layer until the
 Safe is deleted. A RAM-only Safe installs it again each time it opens.
