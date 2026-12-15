@@ -154,6 +154,8 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
   const pendingCopies = new Set<RunningFileCopy>()
   let access: NativeStatus["safe_access"]["current"] = "open"
   const rules: NonNullable<NativeStatus["network_policy"]>["policy"]["rules"] = []
+  // What a Strict gateway refused for want of a rule; a rule for it settles it.
+  const blocked = [{ destination: "api.example.net", port: 443, count: 3, age_seconds: 125 }, { destination: "cdn.example.org", port: 8443, count: 1, age_seconds: 4 }]
   const profiles = [{ name: "Office", transport: { mode: "socks5" as const, endpoint: "192.0.2.10:1080", authenticated: true }, temporary: false }]
   const files: NativeFileClient = {
     start(request, event) {
@@ -246,6 +248,8 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       }
       if (args[0] === "share" && args[1] === "imports") return []
       if (args[0] === "backup" && args[1] === "status") return { transactions: [] }
+      if (args[0] === "network" && args[1] === "rule") return { policy: { version: 1, rules }, enabled: true, temporary: false,
+        refused: access === "strict" ? blocked.filter((entry) => !rules.some((rule) => rule.destination === entry.destination && rule.port === entry.port)) : [] }
       if (args[0] === "network") return { ...current, network_status: { label: "NOT STARTED", direct_blocked: false, host_link: "STATUS UNKNOWN", age_ms: 0 },
         safe_access: { current: access, saved: access, temporary: false }, network_policy: { policy: { version: 1, rules }, enabled: true, temporary: false } }
       if (args[0] === "proxy" && args[1] === "list") return { entries: profiles }

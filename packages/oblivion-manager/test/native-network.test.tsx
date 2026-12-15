@@ -157,6 +157,16 @@ async function shows(app: Awaited<ReturnType<typeof testRender>>, value: string)
   throw new Error(`Missing ${value}\n${app.captureCharFrame()}`)
 }
 
+async function hides(app: Awaited<ReturnType<typeof testRender>>, value: string) {
+  const deadline = performance.now() + 2000
+  while (performance.now() < deadline) {
+    await app.renderOnce()
+    if (!app.captureCharFrame().replace(/\s+/g, " ").includes(value)) return
+    await Bun.sleep(5)
+  }
+  throw new Error(`Still showing ${value}\n${app.captureCharFrame()}`)
+}
+
 test.each([[80, 24], [48, 24], [160, 50]])("Strict rules are added and removed through the launcher at %ix%i", async (width, height) => {
   const { fixture, safe, commands, run } = await openedFixture("strict")
   const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width, height, kittyKeyboard: true })
@@ -165,7 +175,8 @@ test.each([[80, 24], [48, 24], [160, 50]])("Strict rules are added and removed t
     await app.mockInput.pressArrow("down")
     await shows(app, "with no allow rule every destination is blocked, provider requests included")
     await app.mockInput.pressKey("e")
-    await shows(app, "No rules yet. Strict blocks every destination until you allow one.")
+    await shows(app, "api.example.net:443")
+    await shows(app, "Blocked 3×")
     await app.mockInput.pressKey("a")
     await shows(app, "Allow a destination")
     await app.mockInput.typeText("printer.local")
@@ -186,8 +197,33 @@ test.each([[80, 24], [48, 24], [160, 50]])("Strict rules are added and removed t
     await shows(app, "Remove this rule?")
     await shows(app, "In Strict, this Safe can no longer reach it.")
     await app.mockInput.pressEnter()
-    await shows(app, "No rules yet.")
+    await hides(app, "api.example.com:443")
     expect(commands.at(-1)).toEqual(["network", "rule", "remove", "--safe", safe, "api.example.com:443"])
+  } finally { await app.dispose() }
+})
+
+test.each([[80, 24], [48, 24], [160, 50]])("a recently blocked destination is allowed only after confirmation at %ix%i", async (width, height) => {
+  const { fixture, safe, commands, run } = await openedFixture("strict")
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width, height, kittyKeyboard: true })
+  try {
+    await shows(app, "Network access")
+    await app.mockInput.pressKey("e")
+    await shows(app, "No rule allows api.example.net:443, so this Safe blocked it 3 times, last 2 minutes ago.")
+    await shows(app, "only in memory until the Safe closes")
+    await shows(app, "cdn.example.org:8443")
+    await app.mockInput.pressKey("d")
+    await app.mockInput.pressEnter()
+    await shows(app, "Allow this destination?")
+    await app.mockInput.pressEscape()
+    await shows(app, "Network rules")
+    expect(commands).toEqual([])
+    await app.mockInput.pressEnter()
+    await shows(app, "Allow this destination?")
+    await app.mockInput.pressEnter()
+    await shows(app, "In Strict, agents and tools in this Safe can reach api.example.net:443.")
+    expect(commands).toEqual([["network", "rule", "allow", "--safe", safe, "api.example.net:443"]])
+    await hides(app, "Blocked 3×")
+    await shows(app, "cdn.example.org:8443")
   } finally { await app.dispose() }
 })
 

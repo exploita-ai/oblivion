@@ -28,17 +28,22 @@ export function scopedNetworkObservation(observation: NetworkObservation | undef
 }
 const policies = [
   { id: "open-internet", value: "open", name: "Open Internet", description: "Allow TCP to public destinations through this Safe's Tor or SOCKS5 route. Private and local addresses stay blocked, and so do destinations with a block rule." },
-  { id: "strict", value: "strict", name: "Strict", description: "Only destinations with an allow rule. Oblivion does not add your provider for you: with no allow rule every destination is blocked, provider requests included. Press E to edit the rules." },
+  { id: "strict", value: "strict", name: "Strict", description: "Only destinations with an allow rule. Oblivion does not add your provider for you: with no allow rule every destination is blocked, provider requests included. Press E to edit the rules and see what this Safe recently blocked." },
   { id: "offline", value: "offline", name: "Offline", description: "Block this Safe's network access, including provider requests. Local file operations remain available." },
 ] as const
 
 const proxyProfiles = z.object({ entries: z.array(z.object({
   name: z.string(), transport: z.object({ mode: z.literal("socks5"), endpoint: z.string(), authenticated: z.boolean() }), temporary: z.boolean(),
 })).max(64) })
+// Kept by the gateway only in memory while the Safe is open.
+const refusedList = z.object({ refused: z.array(z.object({
+  destination: z.string(), port: z.number().int().min(1).max(65535), count: z.number().int().min(1), age_seconds: z.number().int().min(0),
+})).max(32) })
 type ProxyProfile = z.infer<typeof proxyProfiles>["entries"][number]
+type Refused = z.infer<typeof refusedList>["refused"][number]
 type Rule = NonNullable<NativeStatus["network_policy"]>["policy"]["rules"][number]
-type View = "policy" | "transport" | "proxy" | "rules" | "rule" | "forget" | "profiles" | "profile" | "unsave"
-const forms: View[] = ["proxy", "rule", "forget", "profile", "unsave"]
+type View = "policy" | "transport" | "proxy" | "rules" | "rule" | "forget" | "admit" | "profiles" | "profile" | "unsave"
+const forms: View[] = ["proxy", "rule", "forget", "admit", "profile", "unsave"]
 
 function validateProxyEndpoint(value: string) {
   const message = "Enter a hostname or IPv4 address and port, for example proxy.example.com:1080."
@@ -87,6 +92,12 @@ function ruleLabel(rule: Rule) {
   return rule.action === "allow" ? "Allow" : rule.action === "deny" ? "Block" : "Ask"
 }
 
+function refusedDescription(entry: Refused) {
+  const minutes = Math.floor(entry.age_seconds / 60)
+  const ago = minutes < 1 ? "less than a minute ago" : minutes < 60 ? `${minutes} minute${minutes === 1 ? "" : "s"} ago` : `${Math.floor(minutes / 60)} hour${minutes < 120 ? "" : "s"} ago`
+  return `No rule allows ${ruleTarget(entry)}, so this Safe blocked it ${entry.count === 1 ? "once" : `${entry.count} times`}, last ${ago}. Oblivion keeps blocked names only in memory until the Safe closes.`
+}
+
 function ruleDescription(rule: Rule) {
   const subdomains = rule.destination.startsWith("*.") ? ` The rule covers every subdomain of ${rule.destination.slice(2)}, not ${rule.destination.slice(2)} itself.` : ""
   if (rule.action === "allow") return `In Strict, agents and tools in this Safe can reach ${ruleTarget(rule)}. Open Internet reaches it anyway.${subdomains}`
@@ -104,6 +115,8 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
   const [ruleSelected, setRuleSelected] = createSignal(0)
   const [ruleAction, setRuleAction] = createSignal<"allow" | "block">("allow")
   const [forgetting, setForgetting] = createSignal<Rule>()
+  const [refused, setRefused] = createSignal<Refused[]>([])
+  const [admitting, setAdmitting] = createSignal<Refused>()
   const [profiles, setProfiles] = createSignal<ProxyProfile[]>()
   const [profileSelected, setProfileSelected] = createSignal(0)
   const [profileError, setProfileError] = createSignal("")
@@ -116,7 +129,7 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     if (working()) return
     setWorking(true)
     try {
-      if (await props.run(args)) { setView(next); await refresh() }
+      if (await props.run(args)) { setView(next); await refresh(); if (next === "rules") await loadRefused() }
     } finally { setWorking(false) }
   }
   const change = (args: string[]) => command(["network", "set", "--safe", props.safe, ...args], "policy")
@@ -144,11 +157,20 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
   }
   function addRule(action: "allow" | "block") { setRuleAction(action); setView("rule") }
   function forget(rule: Rule | undefined) { if (!rule) return; setForgetting(rule); setView("forget") }
+  function openRules() { setView("rules"); void loadRefused() }
+  // Rules come first, then what the gateway blocked for want of one.
+  function choose(index: number) {
+    if (index < rules().length) { forget(rules()[index]); return }
+    const entry = refused()[index - rules().length]
+    if (!entry) return
+    setAdmitting(entry)
+    setView("admit")
+  }
   function unsave(profile: ProxyProfile | undefined) { if (!profile) return; setUnsaving(profile); setView("unsave") }
   function chooseProfile(profile: ProxyProfile | undefined) { if (profile) void change(["--proxy-profile", profile.name]) }
   const snapshot = () => observation()?.state
   const rules = () => snapshot()?.network_policy?.policy.rules ?? []
-  const ruleIndex = () => Math.min(ruleSelected(), Math.max(0, rules().length - 1))
+  const ruleIndex = () => Math.min(ruleSelected(), Math.max(0, rules().length + refused().length - 1))
   const allowed = () => rules().filter((rule) => rule.action === "allow").length
   const policyName = () => policies.find((policy) => policy.value === snapshot()?.safe_access.current)?.name ?? "Unknown"
   const transportLabel = () => now() - (observation()?.received ?? 0) + (snapshot()?.network_status?.age_ms ?? 10_001) > 10_000 ? "STATUS UNKNOWN" : snapshot()?.network_status?.label ?? "STATUS UNKNOWN"
@@ -168,6 +190,12 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     } catch {
       if (!stopped) { setObservation(undefined); setError("Network status is unavailable. No protected route has been verified.") }
     } finally { pending = false }
+  }
+
+  async function loadRefused() {
+    // Best effort: without a running gateway there is nothing to show.
+    const value = await props.runtime.query(["network", "rule", "list", "--safe", props.safe, "--json"]).then((result) => refusedList.safeParse(result).data?.refused ?? [], () => [])
+    if (!stopped) setRefused(value)
   }
 
   async function loadProfiles() {
@@ -195,7 +223,7 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
 
   onMount(() => {
     void refresh()
-    const timer = setInterval(() => { void refresh() }, 5000)
+    const timer = setInterval(() => { void refresh(); if (view() === "rules") void loadRefused() }, 5000)
     const clock = setInterval(() => setNow(performance.now()), 1000)
     onCleanup(() => { clearInterval(timer); clearInterval(clock) })
   })
@@ -212,8 +240,8 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
       return
     }
     if (key.name === "t") { key.preventDefault(); setView("transport"); void loadProfiles(); return }
-    if (key.name === "r") { key.preventDefault(); void refresh(); if (view() === "profiles") void loadProfiles(); return }
-    if (view() === "policy" && key.name === "e") { key.preventDefault(); setView("rules"); return }
+    if (key.name === "r") { key.preventDefault(); void refresh(); if (view() === "profiles") void loadProfiles(); if (view() === "rules") void loadRefused(); return }
+    if (view() === "policy" && key.name === "e") { key.preventDefault(); openRules(); return }
     if (view() === "rules" && (key.name === "a" || key.name === "b")) { key.preventDefault(); addRule(key.name === "a" ? "allow" : "block"); return }
     if (view() === "rules" && key.name === "d") { key.preventDefault(); forget(rules()[ruleIndex()]); return }
     if (view() === "profiles" && key.name === "a") { key.preventDefault(); setView("profile"); return }
@@ -249,12 +277,17 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     ], submit: "Save proxy", run: async () => {} }} cancel={() => setView("profiles")} submit={(values) => { void saveProfile(values) }} /></Show>
     <Show when={view() === "unsave" && unsaving()}>{(profile) => <FormView form={{ title: "Remove saved proxy?", description: `${profile().name} · ${profile().transport.endpoint}\nSafes that use it keep their current connection. Its saved details are deleted.`, fields: [], submit: "Remove proxy", run: async () => {} }}
       cancel={() => setView("profiles")} submit={() => { void removeProfile(profile().name) }} />}</Show>
-    <Show when={view() === "rules"}><Menu title="Network rules" description={`${props.name} · ${policyName()} policy · Allow rules open destinations in Strict. Block rules apply in every policy.`}
+    <Show when={view() === "rules"}><Menu title="Network rules" description={`${props.name} · ${policyName()} policy · Allow rules open destinations in Strict. Block rules apply in every policy.${refused().length ? " Blocked entries had no rule; Enter allows one." : ""}`}
       toolbar={[{ title: "Allow", key: "A", run: () => addRule("allow") }, { title: "Block", key: "B", run: () => addRule("block") },
-        { title: "Remove", key: "D", disabled: !rules().length, run: () => forget(rules()[ruleIndex()]) }]}
-      items={rules().map((rule) => ({ name: ruleTarget(rule), badge: ruleLabel(rule), description: ruleDescription(rule), action: "Remove rule", run: () => forget(rule) }))}
+        { title: "Remove", key: "D", disabled: !rules()[ruleIndex()], run: () => forget(rules()[ruleIndex()]) }]}
+      items={[
+        ...rules().map((rule) => ({ name: ruleTarget(rule), badge: ruleLabel(rule), description: ruleDescription(rule), action: "Remove rule", run: () => forget(rule) })),
+        ...refused().map((entry, index) => ({ name: ruleTarget(entry), badge: entry.count === 1 ? "Blocked" : `Blocked ${entry.count}×`, description: refusedDescription(entry), action: "Allow destination", run: () => choose(rules().length + index) })),
+      ]}
       empty={error() || `No rules yet.${snapshot()?.safe_access.current === "strict" ? " Strict blocks every destination until you allow one." : ""} Press A to allow a destination or B to block one.`}
-      selected={ruleIndex()} change={setRuleSelected} focused disabled={working()} choose={(index) => forget(rules()[index])} back={() => setView("policy")} /></Show>
+      selected={ruleIndex()} change={setRuleSelected} focused disabled={working()} choose={choose} back={() => setView("policy")} /></Show>
+    <Show when={view() === "admit" && admitting()}>{(entry) => <FormView form={{ title: "Allow this destination?", description: `${ruleTarget(entry())}\nIn Strict, agents and tools in this Safe can reach it.\nAgents running in this Safe lose their open connections while the rules change.`, fields: [], submit: "Allow destination", run: async () => {} }}
+      cancel={() => setView("rules")} submit={() => { void command(["network", "rule", "allow", "--safe", props.safe, ruleTarget(entry())], "rules") }} />}</Show>
     <Show when={view() === "rule"}><FormView form={{ title: ruleAction() === "allow" ? "Allow a destination" : "Block a destination",
       description: `${ruleAction() === "allow" ? "In Strict, agents and tools in this Safe can reach it." : "Agents and tools in this Safe cannot reach it in any policy."} Use *.example.com for every subdomain of example.com. Agents running in this Safe lose their open connections while the rules change.`, fields: [
       { id: "destination", label: "Hostname, *.domain or public IP address", validate: validateRuleDestination },
@@ -264,7 +297,7 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     <Show when={view() === "forget" && forgetting()}>{(rule) => <FormView form={{ title: "Remove this rule?", description: `${ruleLabel(rule())} · ${ruleTarget(rule())}\n${rule().action === "allow" ? "In Strict, this Safe can no longer reach it." : "Open Internet can reach it again."}\nAgents running in this Safe lose their open connections while the rules change.`, fields: [], submit: "Remove rule", run: async () => {} }}
       cancel={() => setView("rules")} submit={() => { void command(["network", "rule", "remove", "--safe", props.safe, ruleTarget(rule())], "rules") }} />}</Show>
     <Show when={view() === "policy"}><Menu title="Network access" description={`${props.name} · ${transportLabel()} · Applies to every agent in this Safe.`}
-      toolbar={[{ title: "Change route", key: "T", run: () => { setView("transport"); void loadProfiles() } }, { title: "Edit rules", key: "E", run: () => setView("rules") }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
+      toolbar={[{ title: "Change route", key: "T", run: () => { setView("transport"); void loadProfiles() } }, { title: "Edit rules", key: "E", run: openRules }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
       items={policies.map((policy, index) => ({ name: policy.name, description: policy.value === "strict" && allowed() ? `Only destinations with an allow rule. This Safe allows ${allowed()} destination${allowed() === 1 ? "" : "s"}; everything else is blocked. Press E to edit the rules.` : policy.description,
         disabled: unavailable(policy), badge: snapshot()?.safe_access.current === policy.value ? "Current" : undefined, action: "Apply policy", run: () => apply(index) }))}
       selected={selected()} change={setSelected} focused disabled={working()}
