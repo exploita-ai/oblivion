@@ -8,7 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const CONFIG_LIMIT: usize = 65536;
 pub const CONTROL_PORT: u32 = 4050;
 pub const CONTROL_SERVICE: &str = "00000fd2-facb-11e6-bd58-64006a7986d3";
-const DENY: &str = "D:P(D;;GA;;;WD)";
+/// Hyper-V socket access checks use specific rights: measured on Windows 11
+/// 25H2, an ACE with GA (generic all) grants nothing and every connect gets
+/// WSAEACCES, while FA (file all access, as WSL uses) grants. A default that
+/// grants nobody denies every service that is not in the table.
+const DENY: &str = "D:P(D;;FA;;;WD)";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -130,6 +134,9 @@ impl RuntimeConfig {
         if let Some(network) = network {
             network.validate(&self.runtime_id)?;
         }
+        // The owner descriptor is validated above as GA ACEs for SYSTEM and at
+        // most one user SID; HvSocket needs the same ACEs with FA.
+        let socket_owner = owner_sddl.replace(";;GA;;;", ";;FA;;;");
         let document = ComputeSystem {
             owner: expected_owner,
             schema_version: Version { major: 2, minor: 2 },
@@ -207,8 +214,8 @@ impl RuntimeConfig {
                             service_table: BTreeMap::from([(
                                 CONTROL_SERVICE,
                                 HvSocketService {
-                                    bind_security_descriptor: owner_sddl,
-                                    connect_security_descriptor: owner_sddl,
+                                    bind_security_descriptor: &socket_owner,
+                                    connect_security_descriptor: &socket_owner,
                                     allow_wildcard_binds: false,
                                 },
                             )]),

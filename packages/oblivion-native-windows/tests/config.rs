@@ -55,10 +55,11 @@ fn hcs_json_has_only_owned_offline_devices_and_exact_security_fields() {
                         "1":{"Type":"VirtualDisk","Path":config.disks[1].path,"ReadOnly":false}}}},
                     "VirtioSerial":{"Ports":{"0":{"NamedPipe":auth(),"Name":"oblivion.runtime-auth","ConsoleSupport":false}}},
                     "HvSocket":{"HvSocketConfig":{
-                        "DefaultBindSecurityDescriptor":"D:P(D;;GA;;;WD)",
-                        "DefaultConnectSecurityDescriptor":"D:P(D;;GA;;;WD)",
-                        "ServiceTable":{CONTROL_SERVICE:{"BindSecurityDescriptor":OWNER,
-                            "ConnectSecurityDescriptor":OWNER,"AllowWildcardBinds":false}}}}
+                        "DefaultBindSecurityDescriptor":"D:P(D;;FA;;;WD)",
+                        "DefaultConnectSecurityDescriptor":"D:P(D;;FA;;;WD)",
+                        // Measured on Windows 11 25H2: HvSocket grants FA, never GA.
+                        "ServiceTable":{CONTROL_SERVICE:{"BindSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+                            "ConnectSecurityDescriptor":"D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1-2-3-1001)","AllowWildcardBinds":false}}}}
                 }
             }
         })
