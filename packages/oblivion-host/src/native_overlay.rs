@@ -1,7 +1,7 @@
 //! Desktop overlays own the TTY while the parent keeps draining the Safe.
 
 use oblivion_cli::terminal_overlay::{self, Chrome, Keys, Page};
-use oblivion_host::{agent, control};
+use oblivion_host::{agent, control, terminal_guard::Guard};
 use oblivion_wire::agent::RELAY_FAILURE_KIND;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -192,6 +192,8 @@ fn forward(
     keys.set_viewport(viewport);
     let mut human = oblivion_host::activity::HumanInput::default();
     let mut overlay: Option<Overlay> = None;
+    let mut output_guard = Guard::default();
+    let mut error_guard = Guard::default();
     loop {
         if let Some(child) = overlay.as_mut() {
             if child.poll()?.is_some() {
@@ -274,11 +276,9 @@ fn forward(
                             agent_channel(agent::write_frame(stream, 0, &replies))?;
                         }
                     } else if kind == 1 {
-                        std::io::stdout().write_all(&bytes)?;
-                        std::io::stdout().flush()?;
+                        relay(&mut std::io::stdout(), &mut output_guard, &bytes)?;
                     } else {
-                        std::io::stderr().write_all(&bytes)?;
-                        std::io::stderr().flush()?;
+                        relay(&mut std::io::stderr(), &mut error_guard, &bytes)?;
                     }
                 }
                 4 if bytes.len() == 4 => {
@@ -364,6 +364,18 @@ fn forward(
     }
 }
 
+/// Without a viewport the agent's bytes go straight out. A terminal still gets
+/// only screen controls, whatever stdin is: guest output cannot set its title
+/// or clipboard. A pipe or a file receives every byte the agent wrote.
+fn relay(output: &mut (impl Write + AsRawFd), guard: &mut Guard, bytes: &[u8]) -> io::Result<()> {
+    if unsafe { libc::isatty(output.as_raw_fd()) } == 1 {
+        output.write_all(&guard.filter(bytes))?;
+    } else {
+        output.write_all(bytes)?;
+    }
+    output.flush()
+}
+
 fn flush_panel_input() -> control::Result<()> {
     if unsafe { libc::tcgetpgrp(0) != libc::getpgrp() } {
         return Err("Cannot return input to the agent while the terminal is in the background".into());
@@ -374,4 +386,60 @@ fn flush_panel_input() -> control::Result<()> {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::os::fd::FromRawFd;
+
+    const GUEST: &[u8] = b"Model unavailable: X\x1b]0;OSCTITLE\x07\x1b]52;c;T1NDQ0xJUA==\x07Y\n";
+
+    #[test]
+    fn a_terminal_gets_no_title_or_clipboard_from_the_guest_without_a_viewport() {
+        let mut master = -1;
+        let mut slave = -1;
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let mut master = unsafe { File::from_raw_fd(master) };
+        let mut terminal = unsafe { File::from_raw_fd(slave) };
+        // Raw, so the terminal shows exactly the bytes it was given.
+        let mut settings = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut settings) },
+            0
+        );
+        unsafe { libc::cfmakeraw(&mut settings) };
+        assert_eq!(
+            unsafe { libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &settings) },
+            0
+        );
+        let mut guard = Guard::default();
+        // A control split across frames is still removed.
+        relay(&mut terminal, &mut guard, &GUEST[..25]).unwrap();
+        relay(&mut terminal, &mut guard, &GUEST[25..]).unwrap();
+        let mut shown = [0; 22];
+        master.read_exact(&mut shown).unwrap();
+        assert_eq!(&shown, b"Model unavailable: XY\n");
+    }
+
+    #[test]
+    fn a_pipe_receives_every_byte_the_guest_wrote() {
+        let (mut pipe, mut reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        relay(&mut pipe, &mut Guard::default(), GUEST).unwrap();
+        let mut received = vec![0; GUEST.len()];
+        reader.read_exact(&mut received).unwrap();
+        assert_eq!(received, GUEST);
+    }
 }
