@@ -108,10 +108,17 @@ pub(crate) struct Properties {
 struct SystemProperties {
     id: String,
     system_type: String,
-    owner: String,
+    // Windows 11 25H2 drops Owner from the record of an exited system.
+    #[serde(default)]
+    owner: Option<String>,
     #[serde(default, deserialize_with = "present_runtime_id")]
     runtime_id: Option<String>,
-    state: State,
+    // Windows 11 25H2 reports no State for a created system that has not
+    // started yet, nor for one that has exited.
+    #[serde(default)]
+    state: Option<State>,
+    #[serde(default)]
+    stopped: Option<bool>,
 }
 
 #[cfg(any(windows, test))]
@@ -139,13 +146,36 @@ impl Properties {
     fn validate(reply: SystemProperties, expected_id: &str, expected_owner: &str) -> Result<Self> {
         validate_owner(expected_id, expected_owner)?;
         if reply.id != expected_id
-            || reply.system_type != "VirtualMachine"
-            || reply.owner != expected_owner
+            || reply
+                .owner
+                .as_deref()
+                .is_some_and(|owner| owner != expected_owner)
         {
             return Err(Error("invalid_hcs_properties"));
         }
+        if reply.state.is_none() && reply.stopped == Some(true) {
+            // Measured on Windows 11 25H2 (26200): once a system exits, the
+            // record that its handle returns is {"Id","SystemType":"Container",
+            // "Stopped":true,"ExitType"} without Owner, State or RuntimeId. An
+            // exited system holds no memory, disk or socket, so this proves
+            // only that the system with this exact ID has stopped. A record
+            // with a State keeps the strict rules below.
+            if !matches!(reply.system_type.as_str(), "VirtualMachine" | "Container") {
+                return Err(Error("invalid_hcs_properties"));
+            }
+            return Ok(Self {
+                state: State::Stopped,
+                runtime_id: None,
+            });
+        }
+        // A live system must name this exact owner; only an exited one may not.
+        if reply.system_type != "VirtualMachine" || reply.owner.is_none() {
+            return Err(Error("invalid_hcs_properties"));
+        }
         Ok(Self {
-            state: reply.state,
+            // Measured on Windows 11 25H2: a created system that has not
+            // started yet reports no State.
+            state: reply.state.unwrap_or(State::Created),
             runtime_id: reply
                 .runtime_id
                 .as_deref()
@@ -448,6 +478,38 @@ mod tests {
             ),
         ] {
             assert!(Properties::parse(&invalid, ID, OWNER).is_err());
+        }
+    }
+
+    #[test]
+    fn windows_25h2_created_and_exited_records_are_read_without_state_or_owner() {
+        // Exact shapes from Windows 11 25H2 (26200.9974), 15/12/2026.
+        let created = format!(
+            r#"{{"Id":"{ID}","SystemType":"VirtualMachine","Owner":"{OWNER}","RuntimeId":"{ID}"}}"#
+        );
+        let properties = Properties::parse(&created, ID, OWNER).unwrap();
+        assert_eq!(properties.state, State::Created);
+        assert_eq!(properties.runtime_id, Some(0x00112233445566778899aabbccddeeff));
+        let listed = Properties::inventory(&format!("[{created}]"), ID, OWNER).unwrap().unwrap();
+        assert_eq!(listed.state, State::Created);
+        let running = created.replace(r#""RuntimeId""#, r#""State":"Running","RuntimeId""#);
+        assert_eq!(Properties::parse(&running, ID, OWNER).unwrap().state, State::Running);
+        let exited = format!(r#"{{"Id":"{ID}","SystemType":"Container","Stopped":true,"ExitType":"GracefulExit"}}"#);
+        let properties = Properties::parse(&exited, ID, OWNER).unwrap();
+        assert_eq!(properties.state, State::Stopped);
+        assert!(properties.runtime_id.is_none());
+        for invalid in [
+            // A live record must name this owner and be a virtual machine.
+            created.replace(&format!(r#","Owner":"{OWNER}""#), ""),
+            created.replace("VirtualMachine", "Container"),
+            running.replace("VirtualMachine", "Container"),
+            // Another system, another owner, or an exit record that says running.
+            exited.replace(ID, "11223344-5566-7788-99aa-bbccddeeff00"),
+            exited.replace(r#""Stopped":true"#, r#""Stopped":true,"Owner":"Oblivion.00112233445566778899aabbccddeeff.ffffffffffffffffffffffffffffffff""#),
+            exited.replace(r#""Stopped":true"#, r#""Stopped":true,"State":"Running""#),
+            exited.replace("Container", "Silo"),
+        ] {
+            assert!(Properties::parse(&invalid, ID, OWNER).is_err(), "{invalid}");
         }
     }
 
