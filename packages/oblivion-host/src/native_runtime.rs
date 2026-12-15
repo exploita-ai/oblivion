@@ -27,10 +27,14 @@ fn directory() -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
     #[cfg(target_os = "macos")]
-    return Ok(
-        PathBuf::from(std::env::var_os("HOME").ok_or("home_unavailable")?)
-            .join("Library/Application Support/Oblivion"),
-    );
+    {
+        let (current, earlier) = mac_directories()?;
+        // An installation stays where it was made until its next start moves it.
+        if fs::symlink_metadata(&current).is_err() && fs::symlink_metadata(&earlier).is_ok() {
+            return Ok(earlier);
+        }
+        return Ok(current);
+    }
     #[cfg(target_os = "linux")]
     {
         let root = match std::env::var_os("XDG_DATA_HOME") {
@@ -41,10 +45,27 @@ fn directory() -> Result<PathBuf> {
         Ok(root.join("oblivion"))
     }
 }
+/// Spotlight indexed the runtime folder, storage.raw included. It skips a
+/// folder whose name ends in .noindex, with everything inside it.
+#[cfg(target_os = "macos")]
+fn mac_directories() -> Result<(PathBuf, PathBuf)> {
+    let support = PathBuf::from(std::env::var_os("HOME").ok_or("home_unavailable")?)
+        .join("Library/Application Support");
+    Ok((support.join("Oblivion.noindex"), support.join("Oblivion")))
+}
+
 fn socket_directory() -> Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
-    directory()?.hash(&mut hash);
+    // Sockets stay where they were when a Mac runtime folder is renamed.
+    #[cfg(target_os = "macos")]
+    let named = match std::env::var_os("OBLIVION_RUNTIME_DIRECTORY") {
+        Some(_) => directory()?,
+        None => mac_directories()?.1,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let named = directory()?;
+    named.hash(&mut hash);
     let name = format!(
         "oblivion-{}-{:016x}",
         unsafe { libc::getuid() },
@@ -2080,6 +2101,11 @@ fn write_record(root: &Path, name: &str, value: &impl Serialize) -> Result<()> {
 }
 
 fn prepare_connection() -> Result<Settings> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("OBLIVION_RUNTIME_DIRECTORY").is_none() {
+        let (current, earlier) = mac_directories()?;
+        move_runtime(&earlier, &current)?;
+    }
     let root = directory()?;
     if mode()? == Mode::Desktop && atomic_intent(&root)?.is_some() {
         return Err("Complete the pending Atomic removal before starting Oblivion".into());
@@ -2101,6 +2127,62 @@ fn prepare_connection() -> Result<Settings> {
     )?;
     control_environment(&settings);
     Ok(settings)
+}
+
+/// An installation made before its folder ended in .noindex moves there, so
+/// that Spotlight drops what it indexed. Renaming the folder is enough: the
+/// files, their Time Machine exclusion and storage.raw itself stay as they are.
+/// It moves only while the runtime is stopped and nothing installs; otherwise
+/// a later start moves it.
+#[cfg(any(target_os = "macos", test))]
+fn move_runtime(earlier: &Path, current: &Path) -> Result<()> {
+    let _moving = if fs::symlink_metadata(current).is_err() {
+        if fs::symlink_metadata(earlier).is_err() {
+            return Ok(());
+        }
+        let installation = private_lock(&earlier.join("installation.lock"))?;
+        if !try_lock(&installation)?
+            || atomic_intent(earlier)?.is_some()
+            || pending(earlier)?.is_some()
+        {
+            return Ok(());
+        }
+        let Some(settings) = installed_settings(earlier)? else {
+            return Ok(());
+        };
+        let socket = &settings.control_socket;
+        if socket.starts_with(earlier) {
+            return Ok(());
+        }
+        private_directory(socket.parent().ok_or("invalid_runtime_socket")?)?;
+        let Some(stopped) = stopped_locks(socket)? else {
+            return Ok(());
+        };
+        fs::rename(earlier, current)?;
+        fs::File::open(current.parent().ok_or("invalid_runtime_directory")?)?.sync_all()?;
+        Some((installation, stopped))
+    } else {
+        None
+    };
+    // Also completes a move that stopped before runtime.json was rewritten.
+    let Some(mut settings) = installed_settings(current)? else {
+        return Ok(());
+    };
+    let [image, storage] = &mut settings.disks;
+    let mut paths = [
+        &mut settings.kernel,
+        &mut settings.initrd,
+        &mut image.path,
+        &mut storage.path,
+    ];
+    if !paths.iter().all(|path| path.starts_with(earlier)) {
+        return Ok(());
+    }
+    for path in &mut paths {
+        let moved = current.join(path.strip_prefix(earlier)?);
+        **path = moved;
+    }
+    write_settings(current, &settings)
 }
 
 fn control_environment(settings: &Settings) {
@@ -2585,6 +2667,64 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let _ = exclude_from_backup(&link);
         assert!(!excluded_from_backup(&target));
+    }
+
+    #[test]
+    fn a_stopped_installation_moves_into_the_folder_spotlight_skips() {
+        let fixture = Fixture::new();
+        let earlier = fixture.0.join("Oblivion");
+        let current = fixture.0.join("Oblivion.noindex");
+        move_runtime(&earlier, &current).unwrap();
+        assert!(!earlier.exists() && !current.exists());
+
+        let boot = format!("boot-{}", "11".repeat(16));
+        private_directory(&earlier.join(&boot)).unwrap();
+        let mut installed = settings(&earlier.join(&boot));
+        installed.control_socket = fixture.0.join("sockets/runtime.sock");
+        write_settings(&earlier, &installed).unwrap();
+        fs::write(
+            &installed.disks[1].path,
+            b"synthetic encrypted data sentinel",
+        )
+        .unwrap();
+        exclude_from_backup(&installed.disks[1].path).unwrap();
+
+        // A running runtime keeps its folder until a later start.
+        private_directory(&fixture.0.join("sockets")).unwrap();
+        let running = private_lock(&sidecar(&installed.control_socket, ".lock")).unwrap();
+        assert!(try_lock(&running).unwrap());
+        move_runtime(&earlier, &current).unwrap();
+        assert!(earlier.join("runtime.json").exists() && !current.exists());
+        drop(running);
+
+        move_runtime(&earlier, &current).unwrap();
+        assert!(!earlier.exists());
+        let moved = Settings::read(&current.join("runtime.json")).unwrap();
+        for path in [
+            &moved.kernel,
+            &moved.initrd,
+            &moved.disks[0].path,
+            &moved.disks[1].path,
+        ] {
+            assert!(path.starts_with(current.join(&boot)), "{path:?}");
+        }
+        assert_eq!(moved.control_socket, installed.control_socket);
+        assert_eq!(
+            fs::read(&moved.disks[1].path).unwrap(),
+            b"synthetic encrypted data sentinel"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(excluded_from_backup(&moved.disks[1].path));
+
+        // A move interrupted after the rename is completed at the next start.
+        write_settings(&current, &installed).unwrap();
+        move_runtime(&earlier, &current).unwrap();
+        assert_eq!(
+            serde_json::to_value(Settings::read(&current.join("runtime.json")).unwrap()).unwrap(),
+            serde_json::to_value(&moved).unwrap()
+        );
+        move_runtime(&earlier, &current).unwrap();
+        assert!(!earlier.exists());
     }
 
     fn installed_fixture() -> (Fixture, DesktopPaths, Settings, String) {

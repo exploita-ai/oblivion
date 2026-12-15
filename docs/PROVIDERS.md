@@ -117,10 +117,10 @@ pinned package from the official npm registry:
 
 - **On a Mac**, the installer downloads it (about 130 MB) directly, not through
   Tor, and checks it against the SHA-512 built into Oblivion. It keeps one copy
-  under `~/Library/Application Support/Oblivion/clients/` and gives it to each
-  Safe that runs agents as a read-only disk. The first time you start Claude in a
-  Safe, the Safe checks the SHA-512 again and installs that copy, also when the
-  Safe is offline or uses the Strict policy. Installing an update replaces the
+  under `~/Library/Application Support/Oblivion.noindex/clients/` and gives it
+  to each Safe that runs agents as a read-only disk. The first time you start
+  Claude in a Safe, the Safe checks the SHA-512 again and installs that copy,
+  also when the Safe is offline or uses the Strict policy. Installing an update replaces the
   copy when the pinned version changes; uninstalling removes it. If the download
   fails during installation, installation still completes and a Safe downloads
   Claude Code as described next.
