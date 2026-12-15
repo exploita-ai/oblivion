@@ -619,15 +619,28 @@ fn acquire_as(
             _ => return Err(Error("supervisor_lease_lost")),
         }
         std::thread::sleep(Duration::from_millis(100));
-        reply = exchange(
+        reply = match exchange(
             settings,
             Action::Status,
             &generation,
             Arc::clone(&stop),
             deadline.min(Instant::now() + Duration::from_secs(5)),
             spawned.as_ref(),
-        )?
-        .1;
+        ) {
+            Ok((_, reply)) => reply,
+            // A supervisor ending its helper does not answer meanwhile; it
+            // saved Recovery and the cause before it began.
+            Err(error) => {
+                return Err(match Journal::read(settings, &identity) {
+                    Ok(Some(record))
+                        if record.generation == generation && !record.phase.admitting() =>
+                    {
+                        record.recovery_error()
+                    }
+                    _ => error,
+                });
+            }
+        };
     }
     Ok(Lease {
         settings: settings.clone(),
@@ -880,8 +893,12 @@ pub fn recover(settings: &Settings, stop: Arc<AtomicBool>, deadline: Instant) ->
                     Err(Error("supervisor_unavailable")) => {
                         Error("windows_owned_reconciliation_required")
                     }
+                    // A stop that failed because the helper is gone arrives as
+                    // this error reply; that supervisor exits once we leave.
+                    Err(Error("runtime_recovery_required")) | Ok(_) => {
+                        Error("runtime_recovery_required")
+                    }
                     Err(error) => return Err(error),
-                    Ok(_) => Error("runtime_recovery_required"),
                 };
                 if Instant::now() >= handoff {
                     return Err(error);
@@ -1126,13 +1143,14 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                 if record.phase == Phase::Starting && Instant::now() >= next_probe {
                     next_probe = Instant::now() + Duration::from_millis(250);
                     if Instant::now() >= startup_deadline {
-                        // Closing the lifetime makes the helper stop the VM and
-                        // return its network and file access before it exits.
-                        let _ = backend.close_lifetime();
                         record.phase = Phase::Recovery;
                         record.resident = false;
                         record.failure = Some(failure::READY_TIMEOUT.into());
                         journal.save(&record)?;
+                        // Closing the lifetime makes the helper stop the VM and
+                        // return its network and file access before it exits.
+                        // This waits for it, so the cause is saved first.
+                        let _ = backend.close_lifetime();
                     } else if backend.probe().is_ok() {
                         record.phase = Phase::Ready;
                         journal.save(&record)?;

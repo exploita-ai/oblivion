@@ -150,8 +150,11 @@ pub fn controller_start(code: &str) -> Option<&'static str> {
             "Windows could not set up its private network. Restarting Windows can help."
         }
         "runtime_vm_access_grant_failed" => "Windows did not let it use its disk and boot files.",
-        "runtime_auth_timeout" | "runtime_ready_timeout" => {
+        "runtime_auth_timeout" => {
             "It started but did not answer Oblivion in time. A busy PC can cause this: close programs that use a lot of memory or processor time."
+        }
+        "runtime_ready_timeout" => {
+            "It ran but did not become ready within six and a half minutes, so Oblivion stopped it."
         }
         "runtime_auth_provision_failed" => {
             "Oblivion could not prepare the private key it uses to talk to it."
