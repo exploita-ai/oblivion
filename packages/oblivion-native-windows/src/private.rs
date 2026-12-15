@@ -807,6 +807,13 @@ fn check_connect(stop: &AtomicBool, deadline: Instant) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a pipe of this name exists, without connecting to it: a waiting
+/// instance or a busy one both count. The server never sees this check.
+pub(crate) fn pipe_exists(name: &[u16]) -> bool {
+    let available = unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0;
+    available || unsafe { GetLastError() } != ERROR_FILE_NOT_FOUND
+}
+
 fn connect_error(code: u32) -> io::Error {
     io::Error::new(
         match code {

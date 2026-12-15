@@ -40,6 +40,16 @@ impl Client {
         })
     }
 
+    /// Whether the runtime answers control requests (it runs).
+    pub fn running(&self) -> bool {
+        self.transport.running()
+    }
+
+    /// Whether a supervisor owns the runtime, which includes its start.
+    pub fn supervised(&self) -> bool {
+        self.transport.supervised()
+    }
+
     /// Cancellation revokes this client instance. A new opening must construct
     /// a new client rather than clearing an old cancellation capability.
     pub fn cancel(&self) {

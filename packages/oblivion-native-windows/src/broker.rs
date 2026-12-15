@@ -350,6 +350,8 @@ mod native {
             .flush()
             .map_err(|_| Error("broker_exchange_failed"))?;
         let Some(mut lease) = lease else {
+            // The caller closes its end once it has read the reply.
+            channel.linger(Duration::from_secs(2));
             return Ok(());
         };
         channel

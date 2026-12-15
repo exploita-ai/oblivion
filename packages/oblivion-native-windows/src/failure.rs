@@ -64,6 +64,7 @@ pub const CODES: &[&str] = &[
     "supervisor_reply_failed",
     "invalid_supervision_request",
     "runtime_control_unavailable",
+    "runtime_control_rejected",
     "runtime_busy",
     "supervision_journal_write_failed",
     "supervision_journal_unavailable",

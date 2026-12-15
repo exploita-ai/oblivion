@@ -12,7 +12,7 @@ use std::process::Child;
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::DuplicateHandle;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -55,6 +55,19 @@ impl Client {
             identity: Identity::current()?,
             process: None,
         })
+    }
+
+    /// Whether the runtime answers control requests. Its control pipe exists
+    /// only while a runtime runs; this does not connect or start anything.
+    pub fn running(&self) -> bool {
+        private::pipe_exists(&self.name)
+    }
+
+    /// Whether a supervisor owns this runtime, which is true while it starts.
+    pub fn supervised(&self) -> bool {
+        let name = String::from_utf16_lossy(&self.name[..self.name.len() - 1]);
+        let name = format!("{}.supervision", name.trim_end_matches(".control"));
+        private::pipe_exists(&name.encode_utf16().chain(Some(0)).collect::<Vec<_>>())
     }
 
     pub(crate) fn for_child(
@@ -322,6 +335,25 @@ impl Channel {
         self.wait(false)
     }
 
+    /// A server's last reply. DisconnectNamedPipe, which closing a server end
+    /// performs, discards every byte the client has not read yet: a client
+    /// that reads a frame in parts would lose its end. Keep the connection
+    /// until the client closes it after reading, bounded, then close.
+    pub(crate) fn linger(&mut self, within: Duration) {
+        if !self.closed {
+            let deadline = Instant::now() + within;
+            if self.deadline.is_none_or(|current| current > deadline) {
+                self.deadline = Some(deadline);
+            }
+            while matches!(
+                self.try_read(&mut [0]),
+                Err(ref error) if error.kind() == io::ErrorKind::WouldBlock
+            ) && self.wait(true).is_ok()
+            {}
+        }
+        let _ = self.close();
+    }
+
     fn failed<T>(&mut self, error: io::Error) -> io::Result<T> {
         self.close()?;
         Err(error)
@@ -379,6 +411,45 @@ mod tests {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
     use zeroize::Zeroizing;
+
+    #[test]
+    fn a_last_reply_survives_a_client_that_reads_it_late_and_in_parts() {
+        for _ in 0..5 {
+            let (_endpoint, server, client) =
+                crate::private::tests::connected_pair(Purpose::Control);
+            let reply = vec![7; 900];
+            let sent = reply.clone();
+            let worker = std::thread::spawn(move || {
+                let mut channel = Channel::new(
+                    server,
+                    Arc::new(AtomicBool::new(false)),
+                    Instant::now() + Duration::from_secs(5),
+                );
+                // Several writes, as write_frame performs for kind, length
+                // and payload; then the server ends this connection.
+                agent::write_frame(&mut channel, 1, &sent).unwrap();
+                channel.flush().unwrap();
+                channel.linger(Duration::from_secs(2));
+            });
+            let mut channel = Channel::new(
+                client,
+                Arc::new(AtomicBool::new(false)),
+                Instant::now() + Duration::from_secs(5),
+            );
+            let mut kind = [0];
+            channel.read_exact(&mut kind).unwrap();
+            // The server has written and flushed everything by now.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut length = [0; 4];
+            channel.read_exact(&mut length).unwrap();
+            let mut payload = vec![0; u32::from_be_bytes(length) as usize];
+            channel.read_exact(&mut payload).unwrap();
+            assert_eq!(kind[0], 1);
+            assert_eq!(payload, reply);
+            drop(channel);
+            worker.join().unwrap();
+        }
+    }
 
     const SAFE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const CLIENT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

@@ -317,6 +317,30 @@ impl Record {
 
 /// The code a failed step records: its own static code, which stays in the
 /// journal for diagnosis even when it has no plain text of its own.
+/// A controller refusal as a static code: a known one, a well-formed code
+/// interned once (a supervisor meets only a few), or a generic refusal.
+fn guest_code(code: &str) -> &'static str {
+    static CODES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    if let Some(known) = failure::known(code) {
+        return known;
+    }
+    if !failure::code(code) {
+        return "runtime_control_rejected";
+    }
+    let Ok(mut codes) = CODES.lock() else {
+        return "runtime_control_rejected";
+    };
+    if let Some(found) = codes.iter().copied().find(|found| *found == code) {
+        return found;
+    }
+    if codes.len() >= 32 {
+        return "runtime_control_rejected";
+    }
+    let interned: &'static str = Box::leak(code.to_owned().into_boxed_str());
+    codes.push(interned);
+    interned
+}
+
 fn recorded(error: Error) -> String {
     if failure::code(error.0) {
         error.0.into()
@@ -1385,8 +1409,15 @@ impl Backend {
                 Instant::now() + budget,
             )
             .map_err(|error| {
+                let rejected = matches!(
+                    error.downcast_ref::<oblivion_wire::control_client::Error>(),
+                    Some(oblivion_wire::control_client::Error::Rejected(_))
+                );
                 Error(match error.to_string().as_str() {
                     "runtime_busy" | "controller_busy" => "runtime_busy",
+                    // The controller's own refusal is kept, so the journal
+                    // names it, rather than reported as an unreachable VM.
+                    code if rejected => guest_code(code),
                     _ => "runtime_control_unavailable",
                 })
             })

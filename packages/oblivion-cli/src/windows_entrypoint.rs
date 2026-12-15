@@ -85,11 +85,19 @@ pub fn run() -> Result<i32> {
         // must not hash a whole controller image or start a VM at every poll.
         Command::Controller(
             command @ (controller::Command::Status | controller::Command::StatusJson),
-        ) => controller::execute(
-            &mut Client::new(&control_id()?)?,
-            command,
-            &mut std::io::stdout().lock(),
-        ),
+        ) => {
+            let mut client = Client::new(&control_id()?)?;
+            // Status only looks: a stopped runtime is reported, not started.
+            // One that is starting answers within its supervisor's start.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !client.running() && client.supervised() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !client.running() && !client.supervised() {
+                return controller::stopped(&command, &mut std::io::stdout().lock());
+            }
+            controller::execute(&mut client, command, &mut std::io::stdout().lock())
+        }
         command => {
             let stop = Arc::new(AtomicBool::new(false));
             let lease = broker::acquire(source_id()?, Arc::clone(&stop), Instant::now() + STARTUP)?;

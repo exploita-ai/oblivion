@@ -892,20 +892,19 @@ mod native {
             }
             result
         });
-        match result {
-            Ok(event) => response(&mut channel, &manifest, operation, event),
-            Err(error) => {
-                response(
-                    &mut channel,
-                    &manifest,
-                    operation,
-                    Event::Failed {
-                        code: error.0.into(),
-                    },
-                )?;
-                Err(error)
-            }
-        }
+        let (event, failure) = match result {
+            Ok(event) => (event, None),
+            Err(error) => (
+                Event::Failed {
+                    code: error.0.into(),
+                },
+                Some(error),
+            ),
+        };
+        response(&mut channel, &manifest, operation, event)?;
+        // The caller closes its end once it has read this last event.
+        channel.linger(Duration::from_secs(2));
+        failure.map_or(Ok(()), Err)
     }
 
     fn response(

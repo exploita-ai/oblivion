@@ -186,6 +186,7 @@ pub fn controller_start(code: &str) -> Option<&'static str> {
             "Its VM supervisor refused a request it did not expect."
         }
         "runtime_control_unavailable" => "Oblivion could not reach it to stop it cleanly.",
+        "runtime_control_rejected" => "It refused a request Oblivion sent while starting or stopping it.",
         "runtime_busy" => "It was still busy when Oblivion asked it to stop.",
         "supervision_journal_write_failed" | "supervision_journal_unavailable" => {
             "Its VM supervisor could not save its state on this PC."
@@ -400,6 +401,7 @@ mod tests {
         "supervisor_reply_failed",
         "invalid_supervision_request",
         "runtime_control_unavailable",
+        "runtime_control_rejected",
         "runtime_busy",
         "supervision_journal_write_failed",
         "supervision_journal_unavailable",
