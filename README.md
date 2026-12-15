@@ -137,7 +137,10 @@ Each client keeps its own conversations and its own resume command. Oblivion doe
 not convert or synchronize conversations between agents.
 
 An agent can ask for a child Safe to work in. Child Safes are marked in the
-manager, have their own disk and network, and stop when you lock the parent. See
+manager, have their own disk and network, and stop when you lock the parent. A
+child starts with its parent's network: the same Tor or proxy route and the same
+policy. An agent never starts a child with more network than its parent has, so
+an Offline parent gets an Offline child. See
 [provider limits](docs/PROVIDERS.md) for how a child signs in.
 
 ## Networking

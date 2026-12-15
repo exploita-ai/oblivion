@@ -626,7 +626,7 @@ fn discard_ephemeral_child(record: &AgentSafeRecord) -> Result<()> {
             fs::remove_file(path).map_err(|_| Error("ephemeral_cleanup_failed"))?;
         }
     }
-    Ok(())
+    remove_child_network(&inherited_network_directory(&record.id)?)
 }
 
 #[derive(Deserialize)]
@@ -1532,6 +1532,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             require(!clients.exists() || fs::read_dir(clients).map_err(|_| Error("client_check_failed"))?.next().is_none(), "transfer_active")?;
             require(!crate::ipc::live_media_active()?, "transfer_active")?;
             require(!crate::onion_host::prepared()? && !crate::transfer_host::prepared()?, "transfer_active")?;
+            if let Some(authority) = &authority { limit_child_network(&authority.parent, &id)?; }
             let access = crate::safe_access_store::status(true)?.current;
             if access == Access::Offline {
                 config.admit_agent(false, prepared)?;
@@ -2705,17 +2706,30 @@ impl Config {
             Some(token.descriptor)
         };
         let id = random_id()?;
+        // The child starts with the network its parent has now, never with the
+        // host defaults: an Offline or Strict parent cannot create an open child.
+        let mut network = current_network()?;
+        network.policy = child_policy(&network.policy, &parent, &id)?;
         let sealed_task = family::SealedTask::seal(&capability, &family::TaskContext {
             safe_id: &id, parent_id: &parent, request_id: &request.request_id, agent: &request.agent,
         }, &request.task).map_err(Error)?;
         drop(request.task);
+        let network_directory = child_network_directory(&id, ephemeral)?;
+        if let Err(error) = write_child_network(&network_directory, &network, !ephemeral) {
+            remove_child_network(&network_directory)?;
+            return Err(error);
+        }
+        drop(network);
         let mut record = AgentSafeRecord {
             version: 1, id, parent, created_by_agent: true,
             agent: request.agent, creator_chat_id: request.creator_chat_id,
             request_id: request.request_id, sealed_task, attempts: Vec::new(),
             ephemeral, mib, state: AgentSafeState::Creating,
         };
-        write_agent_safe(&record)?;
+        if let Err(error) = write_agent_safe(&record) {
+            remove_child_network(&network_directory)?;
+            return Err(error);
+        }
         let credential = family::credential_for_safe(&capability, &record.id).map_err(Error)?;
         let mapping = format!("oblivion-safe-create-{}", record.id);
         let result = (|| {
@@ -2738,6 +2752,9 @@ impl Config {
             if closed.is_ok() && record.image(true).exists() {
                 trusted_file(&record.image(true))?;
                 fs::remove_file(record.image(true)).map_err(|_| Error("child_cleanup_required"))?;
+            }
+            if closed.is_ok() && !record.image(false).exists() {
+                remove_child_network(&network_directory)?;
             }
             write_agent_safe(&record)?;
             closed.map_err(|_| Error("child_cleanup_required"))?;
@@ -4299,6 +4316,86 @@ mod agent_safe_tests {
         assert!(owners_observed_stopped("Id=oblivion-session.service\nLoadState=not-found\n", &units).unwrap_or(false));
         assert!(owners_observed_stopped(stopped, &["another.service".into()]).is_err());
     }
+
+    #[test]
+    fn a_child_keeps_the_parents_rules_and_never_another_safes() {
+        use oblivion_transport::policy::{Action, Destination, Rule};
+        let (parent, child, other) = (format!("{:032x}", 1), format!("{:032x}", 2), format!("{:032x}", 3));
+        let mut policy = Policy::default();
+        policy.put(Rule::new("example.com".into(), 443, Action::Allow, None).unwrap()).unwrap();
+        policy.put(Rule::new("*.tracker.example".into(), 443, Action::Deny, Some(parent.clone())).unwrap()).unwrap();
+        policy.put(Rule::new("other.example".into(), 443, Action::Allow, Some(other)).unwrap()).unwrap();
+        let inherited = child_policy(&policy, &parent, &child).unwrap_or_else(|error| panic!("{}", error.0));
+        let expected = [
+            Rule::new("example.com".into(), 443, Action::Allow, None).unwrap(),
+            Rule::new("*.tracker.example".into(), 443, Action::Deny, Some(child.clone())).unwrap(),
+        ];
+        assert!(inherited.rules() == expected.as_slice());
+        // What held the parent back holds the child back too, and another
+        // Safe's exception never opens anything for the child.
+        let tools = Tools { session: Session::new(&child).unwrap(), policy: inherited, access: Access::Open };
+        assert_eq!(tools.decision(&Destination::new("a.tracker.example", 443).unwrap()), Action::Deny);
+        let tools = Tools { access: Access::Strict, ..tools };
+        assert_eq!(tools.decision(&Destination::new("example.com", 443).unwrap()), Action::Allow);
+        assert_eq!(tools.decision(&Destination::new("other.example", 443).unwrap()), Action::Ask);
+    }
+
+    #[test]
+    fn a_child_is_never_more_open_than_its_parent() {
+        assert!(openness(Access::Offline) < openness(Access::Strict));
+        assert!(openness(Access::Strict) < openness(Access::Open));
+    }
+
+    #[test]
+    #[ignore = "requires isolated root-owned tmpfs /run; no production state"]
+    fn an_agent_created_child_starts_with_its_parents_network_and_a_person_with_host_defaults() {
+        use oblivion_transport::policy::{Action, Rule};
+        assert_eq!(std::env::var("OBLIVION_RAM_CHILD_TEST").as_deref(), Ok("1"));
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(RUN).unwrap();
+        let child = format!("{:032x}", 2);
+        let mut policy = Policy::default();
+        policy.put(Rule::new("example.com".into(), 443, Action::Allow, None).unwrap()).unwrap();
+        let network = SafeNetwork {
+            access: Access::Offline,
+            policy,
+            transport: egress::Profile::new(oblivion_transport::Transport::Socks5 {
+                endpoint: "192.0.2.20:1080".parse().unwrap(), authentication: None,
+            }).unwrap(),
+        };
+        let inherited = inherited_network_directory(&child).unwrap_or_else(|error| panic!("{}", error.0));
+        write_child_network(&inherited, &network, false).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(matches!(write_child_network(&inherited, &network, false), Err(Error("safe_profile_exists"))));
+
+        let profile = Path::new(RUN).join("child-profile");
+        private_directory(&profile, true).unwrap_or_else(|error| panic!("{}", error.0));
+        initialize_network_profile(&profile, Some(&inherited), false).unwrap_or_else(|error| panic!("{}", error.0));
+        assert_eq!(crate::safe_access_store::read_profile(&profile.join("access.json")).ok().flatten(), Some(Access::Offline));
+        let saved = read_network_policy(&profile.join("network-policy.json")).ok().flatten().unwrap();
+        assert!(saved.rules() == network.policy.rules());
+        let transport = read_transport_profile(&profile.join("transport.json")).ok().flatten().unwrap();
+        assert!(matches!(transport.metadata(), oblivion_transport::Metadata::Socks5 { authenticated: false, .. }));
+
+        // A Safe a person creates keeps the current host defaults.
+        let person = Path::new(RUN).join("person-profile");
+        private_directory(&person, true).unwrap_or_else(|error| panic!("{}", error.0));
+        initialize_network_profile(&person, None, false).unwrap_or_else(|error| panic!("{}", error.0));
+        assert_eq!(crate::safe_access_store::read_profile(&person.join("access.json")).ok().flatten(), Some(Access::Open));
+        assert!(read_network_policy(&person.join("network-policy.json")).ok().flatten().unwrap().rules().is_empty());
+        let transport = read_transport_profile(&person.join("transport.json")).ok().flatten().unwrap();
+        assert!(matches!(transport.metadata(), oblivion_transport::Metadata::Tor {}));
+
+        // A damaged inheritance never falls back to the open host defaults.
+        fs::remove_file(inherited.join("access.json")).unwrap();
+        let damaged = Path::new(RUN).join("damaged-profile");
+        private_directory(&damaged, true).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(matches!(initialize_network_profile(&damaged, Some(&inherited), false), Err(Error("inherited_network_missing"))));
+        assert!(!damaged.join("access.json").exists());
+
+        remove_child_network(&inherited).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(!inherited.exists());
+        remove_child_network(&inherited).unwrap_or_else(|error| panic!("{}", error.0));
+    }
 }
 
 fn crypt_open(path: &Path, name: &str, secret: &[u8], readonly: bool) -> Result<()> {
@@ -4924,24 +5021,132 @@ fn write_session_info(id: &str, mode: &str) -> Result<()> {
         &serde_json::to_vec(&(id, mode)).map_err(|_| Error("encode_failed"))?,
     )?;
     if fresh {
-        let profile = network_profile()?;
-        // Snapshot the host defaults once. Later host changes must not alter an
-        // existing session; ephemeral defaults may themselves be RAM-only.
-        if !profile.join("transport.json").exists() {
-            let transport = read_transport_profile(&Path::new(RUN).join("transport-selection.json"))?
-                .or(read_transport_profile(&Path::new(PROFILE).join("transport.json"))?).unwrap_or_default();
-            write_transport_profile(&profile.join("transport.json"), &transport, mount_mode()? == MountMode::ReadWrite)?;
-        }
-        if !profile.join("network-policy.json").exists() {
-            let policy = read_network_policy(&Path::new(RUN).join("network-policy-selection.json"))?
-                .or(read_network_policy(&Path::new(PROFILE).join("network-policy.json"))?).unwrap_or_default();
-            write_network_policy(&profile.join("network-policy.json"), &policy, mount_mode()? == MountMode::ReadWrite)?;
-        }
-        if !profile.join("access.json").exists() {
-            crate::safe_access_store::write(&profile.join("access.json"), Access::Open)?;
-        }
+        // A RAM-only Safe that an agent created keeps its parent's network
+        // there; a persistent one already has it in its own profile.
+        let inherited = inherited_network_directory(id)?;
+        let inherited = private_directory(&inherited, false)?.then_some(inherited);
+        initialize_network_profile(&network_profile()?, inherited.as_deref(), mount_mode()? == MountMode::ReadWrite)?;
     }
     Ok(())
+}
+
+/// Fill in what a Safe's profile does not have yet: its parent's network for
+/// a Safe that an agent created, otherwise the host defaults.
+fn initialize_network_profile(profile: &Path, inherited: Option<&Path>, durable: bool) -> Result<()> {
+    // Snapshot the host defaults once. Later host changes must not alter an
+    // existing session; ephemeral defaults may themselves be RAM-only.
+    if !profile.join("transport.json").exists() {
+        let transport = match inherited {
+            Some(directory) => read_transport_profile(&directory.join("transport.json"))?
+                .ok_or(Error("inherited_network_missing"))?,
+            None => read_transport_profile(&Path::new(RUN).join("transport-selection.json"))?
+                .or(read_transport_profile(&Path::new(PROFILE).join("transport.json"))?).unwrap_or_default(),
+        };
+        write_transport_profile(&profile.join("transport.json"), &transport, durable)?;
+    }
+    if !profile.join("network-policy.json").exists() {
+        let policy = match inherited {
+            Some(directory) => read_network_policy(&directory.join("network-policy.json"))?
+                .ok_or(Error("inherited_network_missing"))?,
+            None => read_network_policy(&Path::new(RUN).join("network-policy-selection.json"))?
+                .or(read_network_policy(&Path::new(PROFILE).join("network-policy.json"))?).unwrap_or_default(),
+        };
+        write_network_policy(&profile.join("network-policy.json"), &policy, durable)?;
+    }
+    if !profile.join("access.json").exists() {
+        let access = match inherited {
+            Some(directory) => crate::safe_access_store::read_profile(&directory.join("access.json"))?
+                .ok_or(Error("inherited_network_missing"))?,
+            None => Access::Open,
+        };
+        crate::safe_access_store::write(&profile.join("access.json"), access)?;
+    }
+    Ok(())
+}
+
+/// The network a Safe has now. A temporary choice wins over the saved one.
+struct SafeNetwork {
+    access: Access,
+    policy: Policy,
+    transport: egress::Profile,
+}
+
+fn current_network() -> Result<SafeNetwork> {
+    let (saved_policy, selected_policy) = policy_profiles()?;
+    let (saved_transport, selected_transport) = transport_profiles()?;
+    Ok(SafeNetwork {
+        access: crate::safe_access_store::status(true)?.current,
+        policy: selected_policy.or(saved_policy).unwrap_or_default(),
+        transport: selected_transport.unwrap_or(saved_transport),
+    })
+}
+
+/// Higher is more open. Offline < Strict < Open.
+fn openness(access: Access) -> u8 {
+    match access {
+        Access::Offline => 0,
+        Access::Strict => 1,
+        Access::Open => 2,
+    }
+}
+
+/// The parent's rules, for the child. A rule for the parent's own session
+/// becomes a rule for the child; a rule for any other Safe is dropped, since
+/// it never applies to the child and only names that Safe.
+fn child_policy(policy: &Policy, parent: &str, child: &str) -> Result<Policy> {
+    let mut inherited = Policy::default();
+    for rule in policy.rules() {
+        let session = match rule.session() {
+            None => None,
+            Some(id) if id == parent => Some(child.to_owned()),
+            Some(_) => continue,
+        };
+        let rule = oblivion_transport::policy::Rule::new(rule.destination().to_owned(), rule.port(), rule.action(), session)
+            .map_err(Error)?;
+        inherited.put(rule).map_err(Error)?;
+    }
+    Ok(inherited)
+}
+
+fn inherited_network_directory(id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    Ok(Path::new(RUN).join("agent-safes/network").join(id))
+}
+
+/// Where a Safe that an agent creates keeps the network it inherits. A
+/// persistent child keeps it in its own profile, as any Safe does.
+fn child_network_directory(id: &str, ephemeral: bool) -> Result<PathBuf> {
+    if ephemeral { inherited_network_directory(id) } else { persistent_safe_profile(id) }
+}
+
+fn write_child_network(directory: &Path, network: &SafeNetwork, durable: bool) -> Result<()> {
+    require(!directory.try_exists().map_err(|_| Error("safe_profile_unavailable"))?, "safe_profile_exists")?;
+    private_directory(directory, true)?;
+    write_transport_profile(&directory.join("transport.json"), &network.transport, durable)?;
+    write_network_policy(&directory.join("network-policy.json"), &network.policy, durable)?;
+    crate::safe_access_store::write(&directory.join("access.json"), network.access)
+}
+
+fn remove_child_network(directory: &Path) -> Result<()> {
+    if !private_directory(directory, false)? { return Ok(()) }
+    fs::remove_dir_all(directory).map_err(|_| Error("child_cleanup_required"))?;
+    sync_directory(directory.parent().ok_or(Error("invalid_path"))?)
+}
+
+/// An agent never starts a child Safe with more network than its parent has
+/// now, even when the parent was narrowed after the child was created. The
+/// limit holds for this opening only; the child's saved choice is kept.
+fn limit_child_network(parent: &oblivion_host::autolock::Opening, child: &str) -> Result<()> {
+    let limit = scope::within(parent.slot, || {
+        require(idle_opening()?.as_ref() == Some(parent), "parent_safe_changed")?;
+        current_network()
+    })?;
+    if openness(crate::safe_access_store::status(true)?.current) <= openness(limit.access) {
+        return Ok(());
+    }
+    write_network_policy(&runtime_record("network-policy-selection.json"),
+        &child_policy(&limit.policy, &parent.safe_id, child)?, false)?;
+    crate::safe_access_store::set(limit.access, false)
 }
 
 fn visible_session_mode(mode: String) -> String {
