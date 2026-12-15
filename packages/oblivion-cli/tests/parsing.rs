@@ -207,6 +207,8 @@ fn errors_are_static_and_invalid_proxy_urls_never_create_a_resolver_or_prompt() 
         "socks5h://user@127.0.0.1:1080",
         "socks5h://0.0.0.0:1080",
         "socks5h://10.88.0.1:1080",
+        "socks5h://10.0.2.2:1080",
+        "socks5h://user@10.89.0.1:1080",
         "socks5h://192.0.2.1:0",
         "socks5h://[2001:db8::1]:1080",
         "socks5h://user:%@192.0.2.1:1080",
@@ -222,4 +224,13 @@ fn errors_are_static_and_invalid_proxy_urls_never_create_a_resolver_or_prompt() 
             !error.contains("secret") && !error.contains("credential") && !error.contains("user")
         );
     }
+    // Addresses inside Oblivion's own networks get their own explanation.
+    for url in [
+        "socks5h://127.0.0.1:1080",
+        "socks5h://10.0.2.2:1080",
+        "10.89.0.2:1080:user:pass",
+    ] {
+        assert_eq!(proxy::parse(url).err(), Some("internal_proxy_endpoint"));
+    }
+    assert!(proxy::parse("socks5h://192.168.1.20:1080").is_ok());
 }

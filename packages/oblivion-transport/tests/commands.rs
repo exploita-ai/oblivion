@@ -1,4 +1,4 @@
-use oblivion_transport::{egress, policy, proxy_profiles, rules};
+use oblivion_transport::{Transport, egress, policy, proxy_profiles, rules};
 
 #[test]
 fn tool_policy_requires_an_explicit_current_access_mode() {
@@ -164,4 +164,52 @@ fn rule_status_reports_the_selected_rules_over_the_saved_ones() {
     let mut extra = encoded;
     extra["rules"] = serde_json::json!([]);
     assert!(serde_json::from_value::<rules::Status>(extra).is_err());
+}
+
+#[test]
+fn proxies_inside_oblivion_networks_are_refused_with_their_own_reason() {
+    let check = |endpoint: &str| {
+        Transport::Socks5 {
+            endpoint: endpoint.parse().unwrap(),
+            authentication: None,
+        }
+        .validate()
+    };
+    for endpoint in [
+        "127.0.0.1:1080",
+        "127.1.2.3:9050",
+        "10.0.2.2:1080",
+        "10.0.2.15:1080",
+        "10.0.2.255:1080",
+        "10.88.0.1:1080",
+        "10.88.0.3:1080",
+        "10.89.0.1:1080",
+        "10.89.0.2:1080",
+    ] {
+        assert_eq!(
+            check(endpoint),
+            Err("internal_proxy_endpoint"),
+            "{endpoint}"
+        );
+    }
+    for endpoint in [
+        "0.0.0.0:1080",
+        "224.0.0.1:1080",
+        "255.255.255.255:1080",
+        "192.0.2.1:0",
+    ] {
+        assert_eq!(check(endpoint), Err("invalid_proxy_endpoint"), "{endpoint}");
+    }
+    for endpoint in [
+        "192.168.1.20:1080",
+        "192.168.64.1:1080",
+        "10.0.1.2:1080",
+        "10.0.3.2:1080",
+        "10.88.0.4:1080",
+        "10.89.1.1:1080",
+        "172.16.0.1:1080",
+        "203.0.113.7:1080",
+    ] {
+        assert_eq!(check(endpoint), Ok(()), "{endpoint}");
+    }
 }

@@ -191,6 +191,29 @@ test.each([[80, 24], [48, 24], [160, 50]])("Strict rules are added and removed t
   } finally { await app.dispose() }
 })
 
+test("internal proxy addresses never reach the launcher", async () => {
+  const { fixture, safe, commands, run } = await openedFixture("open-internet")
+  const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await shows(app, "Network access")
+    await app.mockInput.pressKey("t")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shows(app, "SOCKS5 proxy")
+    for (const internal of ["10.0.2.2:1080", "127.0.0.1:1080", "10.89.0.1:1080"]) {
+      await app.mockInput.typeText(internal)
+      await app.mockInput.pressEnter()
+      await shows(app, "This address leads inside Oblivion, not to this computer.")
+      for (const _ of internal) await app.mockInput.pressBackspace()
+    }
+    expect(commands).toEqual([])
+    await app.mockInput.typeText("192.168.1.20:1080")
+    for (const _ of [1, 2, 3]) await app.mockInput.pressEnter()
+    await shows(app, "Network access")
+    expect(commands).toEqual([["network", "set", "--safe", safe, "-x", "socks5h://192.168.1.20:1080"]])
+  } finally { await app.dispose() }
+})
+
 test("block rules take a port and bracket IPv6 addresses for the launcher", async () => {
   const { fixture, safe, commands, run } = await openedFixture("open-internet")
   const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })

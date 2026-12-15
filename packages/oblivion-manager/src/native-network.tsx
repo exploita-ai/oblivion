@@ -49,6 +49,9 @@ function validateProxyEndpoint(value: string) {
   const labels = host.split(".")
   if (/^[0-9.]+$/.test(host)) {
     if (host !== endpoint[1] || labels.length !== 4 || !labels.every((label) => /^(0|[1-9][0-9]{0,2})$/.test(label) && Number(label) <= 255)) return message
+    // The same ranges the launcher refuses: the gateway itself, Oblivion's
+    // controller behind QEMU user networking, and the Safe and OnionShare links.
+    if (/^(127\.|10\.0\.2\.|10\.8[89]\.0\.[0-3]$)/.test(host)) return "This address leads inside Oblivion, not to this computer. For a proxy on this computer, give its address on your local network, such as 192.168.1.20:1080."
     return
   }
   const suffix = labels.at(-1)!

@@ -61,15 +61,21 @@ impl Transport {
         } = self
         {
             // The gateway receives a pinned IPv4 endpoint. It cannot target
-            // local Tor, the inside link, multicast or an unspecified address.
+            // multicast or an unspecified address, nor Oblivion's own networks.
             let octets = endpoint.ip().octets();
-            if endpoint.port() == 0
-                || octets[0] == 0
-                || octets[0] == 127
-                || octets[0] >= 224
-                || (octets[..3] == [10, 88, 0] && octets[3] < 4)
-            {
+            if endpoint.port() == 0 || octets[0] == 0 || octets[0] >= 224 {
                 return Err("invalid_proxy_endpoint");
+            }
+            // From the gateway, 127.0.0.0/8 is the gateway itself with its own
+            // Tor. 10.0.2.0/24 is QEMU user networking inside the controller,
+            // where 10.0.2.2 is the controller, not the person's computer; the
+            // Linux controller's own uplink uses the same range. 10.88.0.0/30
+            // and 10.89.0.0/30 link a Safe and OnionShare to their gateways.
+            if octets[0] == 127
+                || octets[..3] == [10, 0, 2]
+                || (matches!(octets[..3], [10, 88, 0] | [10, 89, 0]) && octets[3] < 4)
+            {
+                return Err("internal_proxy_endpoint");
             }
             if let Some(authentication) = authentication {
                 authentication.validate()?;

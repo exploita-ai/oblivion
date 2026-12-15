@@ -145,12 +145,18 @@ saved profile leaves active Safe connections unchanged.
 
 #### A proxy on your own computer
 
-A proxy address in `127.0.0.0/8`, such as `127.0.0.1:1080`, is refused. The
-connection to the proxy does not start on your computer: it starts in the Safe's
-gateway, a small virtual machine inside Oblivion's controller virtual machine.
-There, `127.0.0.1` is the gateway itself, which also runs the Safe's Tor. The
-link between the Safe and its gateway (`10.88.0.0` to `10.88.0.3`) is refused
-for the same reason.
+The connection to the proxy does not start on your computer: it starts in the
+Safe's gateway, a small virtual machine inside Oblivion's controller virtual
+machine. Addresses that lead inside Oblivion are therefore refused:
+
+- `127.0.0.0/8`, such as `127.0.0.1:1080`: the gateway itself, which also runs
+  the Safe's Tor.
+- `10.0.2.0/24`, such as `10.0.2.2`: the QEMU network inside the controller.
+  In QEMU, `10.0.2.2` usually means the computer that runs QEMU, but for the
+  gateway that is Oblivion's controller, not your computer. On Linux the
+  controller's own connection uses the same range.
+- `10.88.0.0` to `10.88.0.3` and `10.89.0.0` to `10.89.0.3`: the links between a
+  Safe, or an OnionShare transfer, and its gateway.
 
 To use a proxy that runs on the computer where Oblivion runs, give that
 computer's address on your local network, as a number, for example
@@ -170,9 +176,6 @@ as follows:
 - **Windows:** through a Hyper-V network that Oblivion creates with a private
   `/28` subnet. Your computer is that network's gateway, at the subnet's first
   usable address.
-
-Do not use `10.0.2.2`. In QEMU it usually means the computer that runs QEMU, but
-for the gateway that is Oblivion's controller, not your computer.
 
 ### Automatic lock
 

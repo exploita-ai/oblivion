@@ -32,7 +32,10 @@ pub fn explain(error: &str) -> String {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
         }
         "invalid_proxy_endpoint" => {
-            "A Safe cannot use this address as a proxy: 127.0.0.1 would be the Safe's own gateway, not this computer. For a proxy on this computer, give its address on your local network and let the proxy listen there."
+            "A Safe cannot use this address as a proxy. Give a SOCKS5 server's IPv4 address or hostname and a port from 1 to 65535."
+        }
+        "internal_proxy_endpoint" => {
+            "This address leads inside Oblivion, to the Safe's gateway or to Oblivion's controller, not to this computer. For a proxy on this computer, give the computer's address on your local network, such as 192.168.1.20:1080, and let the proxy listen on it. See \"A proxy on your own computer\" in docs/CLI.md for Mac, Linux and Windows."
         }
         "network_rule_missing" => {
             "This Safe has no rule for that destination and port. Run oblivion network rule list --safe SAFE to see its rules."
@@ -144,7 +147,7 @@ mod tests {
         assert!(explain("backing_repair_not_required").contains("Nothing was changed"));
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
-        assert!(explain("invalid_proxy_endpoint").contains("local network"));
+        assert!(explain("internal_proxy_endpoint").contains("local network"));
         assert_eq!(explain("Password entry cancelled"), "Password entry cancelled");
         assert_eq!(explain("mount_check_failed"), "mount_check_failed");
         assert_eq!(
