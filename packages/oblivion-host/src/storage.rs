@@ -4437,21 +4437,21 @@ mod agent_safe_tests {
         let (parent, child, other) = (format!("{:032x}", 1), format!("{:032x}", 2), format!("{:032x}", 3));
         let mut policy = Policy::default();
         policy.put(Rule::new("example.com".into(), 443, Action::Allow, None).unwrap()).unwrap();
-        policy.put(Rule::new("*.tracker.example".into(), 443, Action::Deny, Some(parent.clone())).unwrap()).unwrap();
-        policy.put(Rule::new("other.example".into(), 443, Action::Allow, Some(other)).unwrap()).unwrap();
+        policy.put(Rule::new("*.tracker.example.org".into(), 443, Action::Deny, Some(parent.clone())).unwrap()).unwrap();
+        policy.put(Rule::new("other.example.net".into(), 443, Action::Allow, Some(other)).unwrap()).unwrap();
         let inherited = child_policy(&policy, &parent, &child).unwrap_or_else(|error| panic!("{}", error.0));
         let expected = [
             Rule::new("example.com".into(), 443, Action::Allow, None).unwrap(),
-            Rule::new("*.tracker.example".into(), 443, Action::Deny, Some(child.clone())).unwrap(),
+            Rule::new("*.tracker.example.org".into(), 443, Action::Deny, Some(child.clone())).unwrap(),
         ];
         assert!(inherited.rules() == expected.as_slice());
         // What held the parent back holds the child back too, and another
         // Safe's exception never opens anything for the child.
         let tools = Tools { session: Session::new(&child).unwrap(), policy: inherited, access: Access::Open };
-        assert_eq!(tools.decision(&Destination::new("a.tracker.example", 443).unwrap()), Action::Deny);
+        assert_eq!(tools.decision(&Destination::new("a.tracker.example.org", 443).unwrap()), Action::Deny);
         let tools = Tools { access: Access::Strict, ..tools };
         assert_eq!(tools.decision(&Destination::new("example.com", 443).unwrap()), Action::Allow);
-        assert_eq!(tools.decision(&Destination::new("other.example", 443).unwrap()), Action::Ask);
+        assert_eq!(tools.decision(&Destination::new("other.example.net", 443).unwrap()), Action::Ask);
     }
 
     #[test]
