@@ -173,6 +173,11 @@ install_linux() {
   fi
   [[ -x /usr/bin/sudo ]] || fail 'Install sudo or ask an administrator to install the verified package with APT.'
   printf 'Checksum verified. APT requires administrator approval to install the package and its dependencies.\n' >&2
+  # APT reads the package as its unprivileged _apt user. Only this account can
+  # still change the folder, so letting others read the verified package keeps
+  # it as verified, and APT installs it without a sandbox warning.
+  /bin/chmod 0711 "${package%/*}" && /bin/chmod 0644 "$package" \
+    || fail 'Cannot let APT read the verified package.'
   /usr/bin/sudo /usr/bin/apt-get install -- "$package"
   printf 'Oblivion installed. Run oblivion as your normal user.\n'
   if [[ ! -c /dev/vhost-vsock ]]; then
