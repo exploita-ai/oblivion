@@ -36,11 +36,11 @@ function runsWithoutTerminal(args: string[]) {
       && (args[4] === "--policy" || args[4] === "--tor"))
 }
 
-// Leaving the manager's screen returns to the terminal as it was, sometimes in
-// the middle of older lines. Clear what is below, or a question is written over
-// them.
+// Leaving the manager's screen returns to the terminal as it was, with the
+// questions and errors of earlier commands. Start each command on a clear
+// screen, so that only its own text is in front of the person.
 const terminal = {
-  suspend: async () => { await renderer.suspend(); process.stdout.write("\x1b[0m\x1b[J") },
+  suspend: async () => { await renderer.suspend(); process.stdout.write("\x1b[0m\x1b[H\x1b[2J") },
   resume: () => renderer.resume(),
 }
 

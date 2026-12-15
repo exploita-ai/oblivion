@@ -157,6 +157,10 @@ where
                 if bytes > prepared.maximum {
                     return Err("insufficient_restore_space".into());
                 }
+                writeln!(
+                    diagnostics,
+                    "Copying and checking the backup. This can take a minute."
+                )?;
                 let receipt = runtime.send_import(&mut source, &prepared, slot)?;
                 verify_receipt(&receipt, &prepared.transaction, bytes)?;
                 copied(runtime, &prepared.transaction, slot)?;
