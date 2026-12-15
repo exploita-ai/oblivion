@@ -54,6 +54,8 @@ struct Attachment {
     opening: Option<Page>,
     overlay: Option<Overlay>,
     chrome: Option<Chrome>,
+    /// The guest relay failed: the status is not the agent's own exit.
+    relay_failed: bool,
 }
 
 impl Attachment {
@@ -217,6 +219,7 @@ impl Terminal {
             opening: None,
             overlay: None,
             chrome,
+            relay_failed: false,
         };
         let result = self.bridge(
             channel,
@@ -239,7 +242,12 @@ impl Terminal {
         let chrome_finished = attachment
             .chrome
             .as_mut()
-            .map(|chrome| chrome.finish(&mut &self.output, result.as_ref().ok().copied()))
+            .map(|chrome| {
+                // As on macOS and Linux, a failed relay, such as the Safe
+                // closing under the agent, is not an exit code to explain.
+                let code = result.as_ref().ok().copied();
+                chrome.finish(&mut &self.output, code.filter(|_| !attachment.relay_failed))
+            })
             .transpose();
         let restored = modes.restore();
         stopped?;
@@ -334,6 +342,7 @@ impl Terminal {
                 };
                 match kind {
                     agent::RELAY_FAILURE_KIND if bytes.is_empty() => {
+                        attachment.relay_failed = true;
                         return Ok(agent::RELAY_FAILURE_STATUS);
                     }
                     1 | 2 if !bytes.is_empty() => {
