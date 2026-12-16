@@ -366,6 +366,10 @@ impl Directory {
             )
         } == 0
         {
+            // ERROR_LOCK_VIOLATION: another copy holds this lock.
+            if io::Error::last_os_error().raw_os_error() == Some(33) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             return Err(os_error("LockFileEx"));
         }
         *held = Some(file);

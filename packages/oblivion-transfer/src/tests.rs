@@ -244,3 +244,20 @@ fn skipped_links_travel_with_the_offer_and_only_as_its_last_element() {
         assert!(Manifest::read(&mut Cursor::new(wire), LIMITS).is_err(), "{json}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_second_copy_into_a_locked_place_is_told_that_it_is_busy() {
+    let path = std::env::temp_dir().join(format!("oblivion-lock-copy-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let first = crate::directory::Directory::open(&path).unwrap();
+    let second = crate::directory::Directory::open(&path).unwrap();
+    crate::lock_copy(&first, "copy_in_progress").unwrap();
+    let busy = crate::lock_copy(&second, "copy_in_progress").unwrap_err();
+    assert_eq!(busy.to_string(), "copy_in_progress");
+    assert_eq!(crate::endpoint::failure::exit_status(&busy), 70);
+    drop(first);
+    crate::lock_copy(&second, "copy_in_progress").unwrap();
+    drop(second);
+    std::fs::remove_dir(&path).unwrap();
+}

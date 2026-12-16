@@ -368,7 +368,7 @@ impl<T: Transport> PreparedDownload<T> {
             Err(error) => return Err(error),
         };
         inbox.require_private()?;
-        inbox.lock()?;
+        crate::lock_copy(&inbox, "destination_busy")?;
         let removed = operations::remove_all(&inbox)?;
         remove_empty_inbox(&self.target, &inbox);
         Ok(removed)
@@ -410,7 +410,7 @@ impl<T: Transport> PreparedDownload<T> {
             Err(error) => return Err(error),
         };
         inbox.require_private()?;
-        inbox.lock()?;
+        crate::lock_copy(&inbox, "destination_busy")?;
         // Under this lock no other export uses the inbox: all of it is left over.
         operations::remove_all(&inbox)?;
         match self.transfer(&inbox, summary, observer) {
@@ -669,7 +669,7 @@ pub fn receive_directory<T: Transport>(
     validate_name(name)?;
     let guard = Directory::open(inbox)?;
     guard.require_private()?;
-    guard.lock()?;
+    crate::lock_copy(&guard, "copy_in_progress")?;
     let target = Directory::open(target)?;
     target.require_destination()?;
     operations::require_active(&guard, &target, context)?;

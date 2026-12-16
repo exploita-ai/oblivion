@@ -54,12 +54,13 @@ pub struct ReceiveRequest {
 /// The peer can report why it stopped with one of these fixed frames. The exit
 /// status is the one its process returns to `guest/file-channel.py`.
 pub mod failure {
-    const REASONS: [(u8, &[u8; 4], &str); 5] = [
+    const REASONS: [(u8, &[u8; 4], &str); 6] = [
         (65, b"src\n", "unsupported_source"),
         (66, b"max\n", "entry_limit"),
         (67, b"dup\n", "destination_exists"),
         (68, b"non\n", "source_not_found"),
         (69, b"nsp\n", "safe_full"),
+        (70, b"bsy\n", "copy_in_progress"),
     ];
 
     pub(crate) fn reason(frame: &[u8; 4]) -> &'static str {

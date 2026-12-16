@@ -247,7 +247,7 @@ pub fn accept(channel: &mut Channel, root: &Path) -> io::Result<()> {
 pub fn import(channel: &mut Channel, root: &Path, published: &Path) -> io::Result<()> {
     let guard = crate::directory::Directory::open(root)?;
     guard.require_private()?;
-    guard.lock()?;
+    crate::lock_copy(&guard, "copy_in_progress")?;
     accept_into(channel, root, Some(published))
 }
 

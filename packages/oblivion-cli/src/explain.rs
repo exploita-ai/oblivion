@@ -388,6 +388,12 @@ pub fn file_copy(error: &str) -> Option<String> {
         "safe_full" => {
             return Some("This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)".into());
         }
+        "copy_in_progress" => {
+            return Some("Another file copy into this Safe is still running. Nothing was copied. Wait until it finishes, then run the command again. (copy_in_progress)".into());
+        }
+        "destination_busy" => {
+            return Some("Another export into this folder is still running. Nothing was exported. Wait until it finishes, or choose another folder. (destination_busy)".into());
+        }
         _ => return None,
     };
     Some(format!(
@@ -583,6 +589,8 @@ mod tests {
         assert!(file_copy("unsupported_source").unwrap().contains("Nothing was copied"));
         assert!(file_copy("destination_exists").unwrap().contains("--name"));
         assert!(file_copy("safe_full").unwrap().contains("oblivion safe grow"));
+        assert!(file_copy("copy_in_progress").unwrap().contains("Wait until it finishes"));
+        assert!(file_copy("destination_busy").unwrap().contains("Nothing was exported"));
         assert!(file_copy("transfer_peer_failed").is_none());
         assert!(file_copy("interrupted").is_none());
     }

@@ -298,5 +298,18 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// A second copy into the same place finds the first one's lock. It fails
+/// with `busy`, which the frontends explain, instead of an OS error.
+#[cfg(any(unix, windows))]
+fn lock_copy(directory: &directory::Directory, busy: &'static str) -> io::Result<()> {
+    directory.lock().map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            invalid(busy)
+        } else {
+            error
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests;
