@@ -16,6 +16,8 @@ pub fn guest_size(size: Size) -> Size {
 
 pub struct Chrome {
     agent: Option<&'static str>,
+    /// The full Safe ID, to name it in a command after the agent closed.
+    safe_id: Option<String>,
     screen: Screen,
     guard: Guard,
     physical: Size,
@@ -38,6 +40,8 @@ impl Chrome {
             _ => None,
         };
         let label = agent.unwrap_or("Workspace");
+        let safe_id = (safe.len() == 32 && safe.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| safe.to_ascii_lowercase());
         let safe: String = safe
             .chars()
             .take(8)
@@ -48,6 +52,7 @@ impl Chrome {
         screen.enable_synchronized_output();
         Self {
             agent,
+            safe_id,
             screen,
             guard: Guard::virtual_viewport(),
             physical,
@@ -222,9 +227,10 @@ impl Chrome {
                     "{agent} was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start {agent} again."
                 )?;
             } else {
+                let safe = self.safe_id.as_deref().unwrap_or("SAFE");
                 writeln!(
                     output,
-                    "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE."
+                    "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe {safe}."
                 )?;
             }
             output.flush()?;
@@ -485,6 +491,12 @@ mod tests {
         };
         let said = failed("claude", Some(1));
         assert!(said.ends_with("Claude closed with exit code 1, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE.\n"));
+        let mut chrome = Chrome::new(size, "17D803C9DEADBEEF17D803C9DEADBEEF", "claude");
+        let mut output = Vec::new();
+        chrome.finish(&mut output, Some(1)).unwrap();
+        assert!(String::from_utf8(output).unwrap().ends_with(
+            "check the Safe's network with oblivion network status --safe 17d803c9deadbeef17d803c9deadbeef.\n"
+        ));
         assert!(failed("codex", Some(137)).ends_with(
             "Codex was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start Codex again.\n"
         ));

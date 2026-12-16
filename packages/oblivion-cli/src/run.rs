@@ -93,7 +93,9 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
         }
     }
     if result.agent.is_empty() {
-        return Err("Choose codex, claude or opencode2");
+        return Err(
+            "Use oblivion run [OPTIONS] AGENT, with AGENT codex, claude or opencode2 (OpenCode)",
+        );
     }
     if stdin {
         result.transport = Some(proxy::from_stdin(result.transport.take())?);
