@@ -89,6 +89,15 @@ fn shared_run_fences_transport_configuration_and_cleanup_to_the_opened_safe() {
             let mut stream = accept(&listener);
             let (request, secret) = receive(&mut stream);
             match request.operation {
+                // Before a transport is saved, run reads whether the opened
+                // Safe is saved as offline, which would leave it unused.
+                Operation::Status if request.expected_session.is_some() => {
+                    assert!(opened);
+                    assert_eq!(request.slot.index(), 0);
+                    assert_eq!(request.expected_session.as_deref(), Some(SAFE));
+                    let access = serde_json::json!({"safe_access":{"current":"strict"}});
+                    reply(&mut stream, &access.to_string(), None);
+                }
                 Operation::Status => {
                     let mut source = state();
                     source["open_sessions"] = serde_json::json!([]);
