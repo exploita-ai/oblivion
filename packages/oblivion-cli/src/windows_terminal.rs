@@ -665,7 +665,8 @@ impl Input {
         // also ends the server wait. A duplicate would retain that context via
         // Terminal.input and consume input intended for the next panel/reader.
         // https://github.com/microsoft/terminal/issues/12143#issuecomment-1012318882
-        let mut file = if mode(&file).is_some() {
+        let console = mode(&file).is_some();
+        let mut file = if console {
             OpenOptions::new().read(true).open("CONIN$")?
         } else {
             file
@@ -677,11 +678,25 @@ impl Input {
             .name("oblivion-stdin".into())
             .spawn(move || {
                 let mut bytes = Zeroizing::new([0; 8192]);
+                let mut units = Zeroizing::new([0u16; 4096]);
+                let mut pending = None;
                 while !stop.load(Ordering::Acquire) {
-                    let mut event = match file.read(&mut *bytes) {
-                        Ok(0) => InputEvent::Eof,
-                        Ok(count) => InputEvent::Bytes(Zeroizing::new(bytes[..count].to_vec())),
-                        Err(error) => InputEvent::Failed(error),
+                    let mut event = if console {
+                        match read_console(&file, &mut *units, &mut pending) {
+                            // Half of a surrogate pair: its other half follows.
+                            Ok(Some(text)) if text.is_empty() => continue,
+                            Ok(Some(text)) => InputEvent::Bytes(text),
+                            Ok(None) => InputEvent::Eof,
+                            Err(error) => InputEvent::Failed(error),
+                        }
+                    } else {
+                        match file.read(&mut *bytes) {
+                            Ok(0) => InputEvent::Eof,
+                            Ok(count) => {
+                                InputEvent::Bytes(Zeroizing::new(bytes[..count].to_vec()))
+                            }
+                            Err(error) => InputEvent::Failed(error),
+                        }
                     };
                     let terminal = !matches!(event, InputEvent::Bytes(_));
                     loop {
@@ -728,6 +743,55 @@ impl Drop for Input {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+/// Console input as the console holds it, UTF-16, as UTF-8. Read as bytes
+/// under code page 65001, each half of a surrogate pair became U+FFFD, so an
+/// emoji typed or pasted reached the Safe as two replacement characters
+/// (W-228). None is the end of input.
+fn read_console(
+    file: &File,
+    units: &mut [u16],
+    pending: &mut Option<u16>,
+) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut count = 0;
+    if unsafe {
+        ReadConsoleW(
+            file.as_raw_handle(),
+            units.as_mut_ptr().cast(),
+            u32::try_from(units.len()).unwrap_or(u32::MAX),
+            &mut count,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    Ok(Some(console_text(pending, &units[..count as usize])))
+}
+
+/// UTF-8 for console units, keeping a high surrogate that ends a read for
+/// the next one. An unpaired surrogate is U+FFFD.
+fn console_text(pending: &mut Option<u16>, units: &[u16]) -> Zeroizing<Vec<u8>> {
+    let mut joined = Zeroizing::new(Vec::with_capacity(units.len() + 1));
+    joined.extend(pending.take());
+    joined.extend_from_slice(units);
+    if joined
+        .last()
+        .is_some_and(|unit| (0xd800..0xdc00).contains(unit))
+    {
+        *pending = joined.pop();
+    }
+    let mut text = Zeroizing::new(Vec::with_capacity(joined.len() * 3));
+    let mut buffer = [0; 4];
+    for decoded in char::decode_utf16(joined.iter().copied()) {
+        let character = decoded.unwrap_or(char::REPLACEMENT_CHARACTER);
+        text.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+    }
+    text
 }
 
 pub fn password(
@@ -944,7 +1008,7 @@ pub(crate) fn review_share(mut on_activity: impl FnMut(Instant)) -> Result<Optio
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, InputEvent, Modes, Terminal, mode, password};
+    use super::{Input, InputEvent, Modes, Terminal, console_text, mode, password};
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -1001,6 +1065,28 @@ mod tests {
         input.stop().unwrap();
         assert!(input.worker.is_none());
         drop(write);
+    }
+
+    #[test]
+    fn console_input_keeps_emoji_whole_also_across_reads() {
+        // W-228: "X🔒Y漢" reached the guest as 58 ef bf bd ef bf bd 59 ...
+        let units: Vec<u16> = "X🔒Y漢".encode_utf16().collect();
+        let mut pending = None;
+        assert_eq!(&*console_text(&mut pending, &units), "X🔒Y漢".as_bytes());
+        assert_eq!(pending, None);
+        // A read that ends between the two halves of a pair.
+        let (first, second) = units.split_at(2);
+        let mut joined = console_text(&mut pending, first).to_vec();
+        assert_eq!(pending, Some(first[1]));
+        joined.extend_from_slice(&console_text(&mut pending, second));
+        assert_eq!(joined, "X🔒Y漢".as_bytes());
+        assert_eq!(pending, None);
+        // A low half alone, or a high half before another character, is
+        // U+FFFD; the text around it is kept.
+        assert_eq!(
+            &*console_text(&mut pending, &[0x41, 0xdd12, 0xd83d, 0x42]),
+            "A\u{fffd}\u{fffd}B".as_bytes()
+        );
     }
 
     #[test]
