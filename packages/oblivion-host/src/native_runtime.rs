@@ -694,6 +694,10 @@ fn commit_pending(root: &Path, bundle: &Bundle) -> Result<bool> {
 pub fn install(path: &Path) -> Result<()> {
     install_runtime(path, false, false)
 }
+/// Set on the new folder's command when an installed command hands it an
+/// update, so that a folder whose command is not of its own build stops.
+const UPDATE_HANDOFF: &str = "OBLIVION_UPDATE_HANDOFF";
+
 pub fn update(path: &Path) -> Result<()> {
     // The command and the runtime image it starts change together. Updating
     // only the image left the old command unable to start it ("Desktop binary
@@ -702,6 +706,23 @@ pub fn update(path: &Path) -> Result<()> {
     let root = directory()?;
     if installed_settings(&root)?.is_none() && pending(&root)?.is_none() {
         return Err("Oblivion is not installed yet. Run install.sh from the new folder.".into());
+    }
+    // The installed command is older than the folder and reads only bundles
+    // of its own build. It checks the new folder in full against that
+    // folder's manifest, then the folder's own command installs it, as
+    // install.sh does.
+    let candidate = Bundle::candidate(path)?;
+    if candidate.source() != desktop_bundle::source_id()? {
+        use std::os::unix::process::CommandExt;
+        if std::env::var_os(UPDATE_HANDOFF).is_some() {
+            return Err("desktop_bundle_does_not_match_this_build".into());
+        }
+        return Err(Command::new(candidate.root.join("bin/oblivion"))
+            .args(["runtime", "update"])
+            .arg(&candidate.root)
+            .env(UPDATE_HANDOFF, "1")
+            .exec()
+            .into());
     }
     install_desktop(path)?;
     println!("Oblivion updated. Encrypted data and runtime identity were preserved.");

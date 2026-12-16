@@ -56,6 +56,16 @@ impl Bundle {
         Self::verified(root, Some(source_id()?), platform(), true)
     }
 
+    /// A folder of another build that an installed command updates from. It
+    /// is checked in full against its own manifest: the source identity is
+    /// its own, every file is hashed and owned like a bundle this build reads.
+    pub(crate) fn candidate(root: &Path) -> Result<Self> {
+        if !root.is_dir() {
+            return Err("Use a current desktop bundle directory; arbitrary ISO installation is not supported".into());
+        }
+        Self::verified(root, None, platform(), true)
+    }
+
     pub fn current() -> Result<Self> {
         let executable = launcher_path()?;
         let root = executable
@@ -431,6 +441,21 @@ pub(crate) mod tests {
             .unwrap();
         assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
             "{}", String::from_utf8_lossy(&result.stdout));
+    }
+
+    #[test]
+    fn an_update_candidate_keeps_its_own_source_and_full_inventory() {
+        if platform() == "unsupported" {
+            return;
+        }
+        let mut fixture = Fixture::new();
+        fixture.change_source(&"cd".repeat(32));
+        let candidate = Bundle::candidate(&fixture.root).unwrap();
+        assert_eq!(candidate.source(), "cd".repeat(32));
+        let bytes = fs::read(fixture.root.join("runtime/kernel")).unwrap();
+        fs::write(fixture.root.join("runtime/kernel"), vec![b'X'; bytes.len()]).unwrap();
+        assert!(Bundle::candidate(&fixture.root).is_err());
+        assert!(Bundle::candidate(&fixture.root.join("missing")).is_err());
     }
 
     #[test]
