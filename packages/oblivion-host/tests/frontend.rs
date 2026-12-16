@@ -753,7 +753,20 @@ fn common_read_model_rejects_peer_values_with_a_static_error() {
 
 #[test]
 fn the_compiled_launcher_uses_shared_metadata_grammar_before_runtime_start() {
-    for args in [vec!["status", "extra"], vec!["safes", "extra"], vec!["close"]] {
+    for (args, usage) in [
+        (
+            vec!["status", "extra"],
+            "Use oblivion status, or oblivion status --json",
+        ),
+        (
+            vec!["safes", "extra"],
+            "Use oblivion safes, without options",
+        ),
+        (
+            vec!["close"],
+            "Use oblivion close NAME, with one Safe's name from oblivion safes",
+        ),
+    ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_oblivion"))
             .args(args)
             .env_clear()
@@ -764,7 +777,7 @@ fn the_compiled_launcher_uses_shared_metadata_grammar_before_runtime_start() {
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            "Oblivion: Use oblivion status, status --json, safes, or close NAME\n"
+            format!("Oblivion: {usage}\n")
         );
     }
 }
@@ -821,7 +834,7 @@ fn the_compiled_launcher_checks_storage_network_and_proxy_commands_before_runtim
         ),
         (
             vec!["proxy", "remove", "../PRIVATE_CANARY"],
-            "invalid_proxy_profile_name",
+            "Choose a proxy name of 1 to 64 characters, without / or \\ and without spaces at the start or the end. (invalid_proxy_profile_name)",
         ),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_oblivion"))

@@ -160,7 +160,8 @@ fn safe_syntax_and_capacity_are_checked_by_the_compiled_launcher_before_startup(
         assert!(
             error.contains("Use safe open NAME")
                 || error.contains("invalid_session_title")
-                || error.contains("invalid_session_size")
+                || error.contains("Choose the new size in MiB, from 128 to 1048576"),
+            "{error}"
         );
     }
 }
