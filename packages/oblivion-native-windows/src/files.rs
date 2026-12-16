@@ -39,8 +39,8 @@ use windows_sys::Win32::Storage::Vhd::{
     GET_VIRTUAL_DISK_INFO, GET_VIRTUAL_DISK_INFO_IS_LOADED, GET_VIRTUAL_DISK_INFO_PROVIDER_SUBTYPE,
     GET_VIRTUAL_DISK_INFO_SIZE, GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID, GetVirtualDiskInformation,
     OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, OPEN_VIRTUAL_DISK_PARAMETERS,
-    OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_0, OPEN_VIRTUAL_DISK_VERSION_1,
-    OpenVirtualDisk, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_STORAGE_TYPE,
+    OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_1, OPEN_VIRTUAL_DISK_VERSION_2,
+    OpenVirtualDisk, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
     VIRTUAL_STORAGE_TYPE_DEVICE_VHD, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
     VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
@@ -311,32 +311,8 @@ fn validate_clients(pinned: &Pinned) -> Result<()> {
     {
         return Err(invalid);
     }
-    let storage = VIRTUAL_STORAGE_TYPE {
-        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHD,
-        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
-    };
-    let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
-        Version: OPEN_VIRTUAL_DISK_VERSION_1,
-        Anonymous: OPEN_VIRTUAL_DISK_PARAMETERS_0 {
-            Version1: OPEN_VIRTUAL_DISK_PARAMETERS_0_0 { RWDepth: 0 },
-        },
-    };
-    let mut handle = null_mut();
-    if unsafe {
-        OpenVirtualDisk(
-            &storage,
-            wide(&pinned.path).as_ptr(),
-            VIRTUAL_DISK_ACCESS_GET_INFO,
-            OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,
-            &parameters,
-            &mut handle,
-        )
-    } != 0
-        || handle.is_null()
-    {
-        return Err(invalid);
-    }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let handle =
+        information_handle(&pinned.path, VIRTUAL_STORAGE_TYPE_DEVICE_VHD).ok_or(invalid)?;
     let size = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_SIZE)?;
     let subtype = disk_info(
         handle.as_raw_handle(),
@@ -1448,32 +1424,8 @@ fn virtual_disk(pinned: &Pinned, runtime_id: &str) -> Result<u64> {
     {
         return Err(Error("runtime_vhdx_required"));
     }
-    let storage = VIRTUAL_STORAGE_TYPE {
-        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
-        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
-    };
-    let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
-        Version: OPEN_VIRTUAL_DISK_VERSION_1,
-        Anonymous: OPEN_VIRTUAL_DISK_PARAMETERS_0 {
-            Version1: OPEN_VIRTUAL_DISK_PARAMETERS_0_0 { RWDepth: 0 },
-        },
-    };
-    let mut handle = null_mut();
-    if unsafe {
-        OpenVirtualDisk(
-            &storage,
-            wide(&pinned.path).as_ptr(),
-            VIRTUAL_DISK_ACCESS_GET_INFO,
-            OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,
-            &parameters,
-            &mut handle,
-        )
-    } != 0
-        || handle.is_null()
-    {
-        return Err(Error("runtime_vhdx_information_unavailable"));
-    }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let handle = information_handle(&pinned.path, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX)
+        .ok_or(Error("runtime_vhdx_information_unavailable"))?;
     let size = disk_info(handle.as_raw_handle(), GET_VIRTUAL_DISK_INFO_SIZE)?;
     // The UniqueId given at creation stays the VirtualDiskId. Measured on
     // Windows 11 25H2, Hyper-V gives the disk a new Identifier once a VM has
@@ -1508,6 +1460,44 @@ fn virtual_disk(pinned: &Pinned, runtime_id: &str) -> Result<u64> {
     }
     pinned.verify()?;
     Ok(size.VirtualSize)
+}
+
+/// A handle that can only read a virtual disk's metadata. Measured on
+/// Windows 11 after a host restart that left the VM's grant on data.vhdx, a
+/// version 1 open with VIRTUAL_DISK_ACCESS_GET_INFO was refused with access
+/// denied, even for an administrator, so recovery could never finish. An
+/// info-only open needs no access to the disk's contents.
+fn information_handle(path: &str, device: u32) -> Option<OwnedHandle> {
+    let storage = VIRTUAL_STORAGE_TYPE {
+        DeviceId: device,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
+        Version: OPEN_VIRTUAL_DISK_VERSION_2,
+        Anonymous: OPEN_VIRTUAL_DISK_PARAMETERS_0 {
+            Version2: OPEN_VIRTUAL_DISK_PARAMETERS_0_1 {
+                GetInfoOnly: 1,
+                ReadOnly: 0,
+                ResiliencyGuid: Default::default(),
+            },
+        },
+    };
+    let mut handle = null_mut();
+    if unsafe {
+        OpenVirtualDisk(
+            &storage,
+            wide(path).as_ptr(),
+            VIRTUAL_DISK_ACCESS_NONE,
+            OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,
+            &parameters,
+            &mut handle,
+        )
+    } != 0
+        || handle.is_null()
+    {
+        return None;
+    }
+    Some(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 fn disk_info(handle: HANDLE, version: i32) -> Result<GET_VIRTUAL_DISK_INFO> {
