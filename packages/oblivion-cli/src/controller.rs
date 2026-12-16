@@ -108,11 +108,23 @@ impl<S> State<S> {
         }
     }
 
+    /// What to do while the archive is not open: repair it, unlock it, or
+    /// create it on a new installation.
+    pub fn closed(&self) -> &'static str {
+        if self.backing_recovery_required {
+            "The encrypted archive needs a repair. Run oblivion repair-backing."
+        } else if self.general_present {
+            "Oblivion is locked. Run oblivion unlock."
+        } else {
+            "No encrypted archive yet. Run oblivion to create it."
+        }
+    }
+
     /// The Safe a command names. A locked archive does not list its Safes, so
     /// saying that this one does not exist would be wrong.
     pub fn safe(&self, name: &str) -> Result<String> {
         if !self.app_open {
-            return Err("Oblivion is locked. Run oblivion unlock.".into());
+            return Err(self.closed().into());
         }
         Ok(self.find_safe(name)?.ok_or("Safe not found")?)
     }
@@ -165,17 +177,7 @@ impl Command {
 
 fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
     if !state.app_open {
-        writeln!(
-            output,
-            "{}",
-            if state.backing_recovery_required {
-                "The encrypted archive needs a repair. Run oblivion repair-backing."
-            } else if state.general_present {
-                "Oblivion is locked. Run oblivion unlock."
-            } else {
-                "No encrypted archive yet. Run oblivion to create it."
-            }
-        )?;
+        writeln!(output, "{}", state.closed())?;
         return Ok(());
     }
     let names = state
@@ -238,7 +240,7 @@ pub fn execute<C: Controller>(
         Command::Safes => {
             let state = status(controller)?;
             if !state.app_open {
-                return Err("Oblivion is locked. Run oblivion unlock.".into());
+                return Err(state.closed().into());
             }
             // Standard output stays empty for scripts; the person reads why.
             if state.safe_ids().is_empty() {

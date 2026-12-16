@@ -82,7 +82,7 @@ pub fn execute<R: run::Runtime>(
     let state = controller::status(runtime)?;
     if !state.app_open {
         if already_open {
-            return Err("Oblivion is locked. Run oblivion unlock.".into());
+            return Err(state.closed().into());
         }
         crate::storage::execute(
             runtime,

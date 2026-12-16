@@ -91,6 +91,12 @@ fn a_locked_archive_does_not_claim_that_a_safe_is_missing() {
         state.safe("GB").unwrap_err().to_string(),
         "Oblivion is locked. Run oblivion unlock."
     );
+    // A new installation has nothing to unlock yet.
+    state.general_present = false;
+    assert_eq!(
+        state.safe("GB").unwrap_err().to_string(),
+        "No encrypted archive yet. Run oblivion to create it."
+    );
 }
 
 #[test]

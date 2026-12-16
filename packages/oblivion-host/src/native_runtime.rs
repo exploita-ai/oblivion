@@ -2177,12 +2177,12 @@ fn prepare_connection() -> Result<Settings> {
     }
     let path = root.join("runtime.json");
     if !path.is_file() {
-        return Err(if mode()? == Mode::Live { "The Live runtime has not been prepared. Run oblivion to choose its storage mode." } else { "Install the matching development desktop bundle before starting Oblivion" }.into());
+        return Err(if mode()? == Mode::Live { "The Live runtime has not been prepared. Run oblivion to choose its storage mode." } else { "Oblivion is not installed yet. Run its installer, or sh install.sh in the folder where you extracted Oblivion." }.into());
     }
     private_directory(&root)?;
     let settings = Settings::read(&path)?;
     if uninstalled(&root, &settings)? {
-        return Err("Desktop software was uninstalled; install a matching development bundle to reuse the preserved encrypted data".into());
+        return Err("Oblivion was uninstalled and its encrypted data kept. To use that data, install it again: run its installer, or sh install.sh in the folder where you extracted Oblivion.".into());
     }
     private_directory(
         settings
