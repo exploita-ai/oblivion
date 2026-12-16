@@ -47,6 +47,8 @@ pub struct Terminal {
 pub(crate) struct Panels<'a> {
     pub layout: &'a Layout,
     pub safe: &'a str,
+    /// The Safe as commands show it, for what is said after an agent exits.
+    pub name: Option<&'a str>,
 }
 
 struct Attachment {
@@ -208,7 +210,7 @@ impl Terminal {
                     "workspace"
                 }
             };
-            Some(Chrome::new(physical, panels.safe, name))
+            Some(Chrome::new(physical, panels.safe, name).named(panels.name))
         } else {
             command.write(channel)?;
             None

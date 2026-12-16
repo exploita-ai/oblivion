@@ -262,6 +262,7 @@ fn agent_attachment(frames: Vec<(u8, Vec<u8>)>) -> Result<i32, String> {
             .attach(
                 4.try_into().unwrap(),
                 SAFE,
+                "\"GB\"",
                 "codex",
                 &[
                     "exec".into(),

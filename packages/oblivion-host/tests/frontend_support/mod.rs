@@ -195,6 +195,7 @@ impl run::Runtime for RunTerminal {
         &mut self,
         slot: scope::Slot,
         id: &str,
+        _: &str,
         agent: &str,
         argv: &[String],
     ) -> controller::Result<i32> {
@@ -212,7 +213,7 @@ impl run::Runtime for RunTerminal {
         Ok(19)
     }
     fn attach_workspace(&mut self, slot: scope::Slot, id: &str) -> controller::Result<i32> {
-        self.attach(slot, id, "workspace", &[])
+        self.attach(slot, id, id, "workspace", &[])
     }
 }
 pub(crate) fn run_options(args: &[&str]) -> run::Options<oblivion_transport::Transport> {

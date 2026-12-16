@@ -148,7 +148,7 @@ impl run::Runtime for Runtime {
         }
         Ok(())
     }
-    fn attach(&mut self, slot: u8, id: &str, agent: &str, argv: &[String]) -> Result<i32> {
+    fn attach(&mut self, slot: u8, id: &str, _: &str, agent: &str, argv: &[String]) -> Result<i32> {
         self.attached = Some((slot, id.into(), agent.into(), argv.to_vec()));
         Ok(7)
     }

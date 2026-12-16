@@ -783,7 +783,7 @@ mod tests {
             fn notice(&mut self, _: Notice<'_>) -> Result<()> {
                 panic!("no notice")
             }
-            fn attach(&mut self, _: u8, _: &str, _: &str, _: &[String]) -> Result<i32> {
+            fn attach(&mut self, _: u8, _: &str, _: &str, _: &str, _: &[String]) -> Result<i32> {
                 panic!("no agent")
             }
             fn attach_workspace(&mut self, _: u8, _: &str) -> Result<i32> {

@@ -85,7 +85,7 @@ impl run::Runtime for Runtime {
     fn notice(&mut self, _: run::Notice<'_>) -> Result<()> {
         panic!("diagnostics use supplied writer")
     }
-    fn attach(&mut self, _: u8, _: &str, _: &str, _: &[String]) -> Result<i32> {
+    fn attach(&mut self, _: u8, _: &str, _: &str, _: &str, _: &[String]) -> Result<i32> {
         panic!("no agent")
     }
     fn attach_workspace(&mut self, _: u8, _: &str) -> Result<i32> {

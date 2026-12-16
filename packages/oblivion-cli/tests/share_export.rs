@@ -194,7 +194,7 @@ impl Runtime for Frontend {
     fn notice(&mut self, _: Notice<'_>) -> Result<()> {
         panic!("no agent notices in Share")
     }
-    fn attach(&mut self, _: u8, _: &str, _: &str, _: &[String]) -> Result<i32> {
+    fn attach(&mut self, _: u8, _: &str, _: &str, _: &str, _: &[String]) -> Result<i32> {
         panic!("no agent attachment in Share")
     }
     fn attach_workspace(&mut self, _: u8, _: &str) -> Result<i32> {

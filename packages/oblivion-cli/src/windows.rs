@@ -568,7 +568,13 @@ impl Runtime {
         self.terminal.as_ref().ok_or("terminal_unavailable")?.size()
     }
 
-    fn attach_command(&mut self, slot: Slot, id: &str, command: &Command<'_>) -> Result<i32> {
+    fn attach_command(
+        &mut self,
+        slot: Slot,
+        id: &str,
+        name: Option<&str>,
+        command: &Command<'_>,
+    ) -> Result<i32> {
         let mut activity = if self.terminal_size()?.is_some() {
             Some(Activity::new(
                 &self.runtime_id,
@@ -587,6 +593,7 @@ impl Runtime {
         let panels = self.supervision.as_ref().map(|lease| Panels {
             layout: lease.layout(),
             safe: id,
+            name,
         });
         let result = self
             .terminal
@@ -838,7 +845,14 @@ impl run::Runtime for Runtime {
         notice.write(&mut std::io::stderr().lock())
     }
 
-    fn attach(&mut self, slot: Slot, id: &str, agent: &str, argv: &[String]) -> Result<i32> {
+    fn attach(
+        &mut self,
+        slot: Slot,
+        id: &str,
+        name: &str,
+        agent: &str,
+        argv: &[String],
+    ) -> Result<i32> {
         let launch = Launch {
             agent: agent.to_owned(),
             argv: argv.to_vec(),
@@ -846,14 +860,14 @@ impl run::Runtime for Runtime {
             managed: None,
         };
         launch.validate()?;
-        self.attach_command(slot, id, &Command::Agent(&launch))
+        self.attach_command(slot, id, Some(name), &Command::Agent(&launch))
     }
 
     fn attach_workspace(&mut self, slot: Slot, id: &str) -> Result<i32> {
         let terminal = self
             .terminal_size()?
             .ok_or("Workspace requires an interactive terminal")?;
-        self.attach_command(slot, id, &Command::Workspace { terminal })
+        self.attach_command(slot, id, None, &Command::Workspace { terminal })
     }
 }
 

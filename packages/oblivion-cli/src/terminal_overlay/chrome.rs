@@ -18,6 +18,8 @@ pub struct Chrome {
     agent: Option<&'static str>,
     /// The full Safe ID, to name it in a command after the agent closed.
     safe_id: Option<String>,
+    /// The Safe as commands show it; the hint after an exit names it.
+    safe_name: Option<String>,
     screen: Screen,
     guard: Guard,
     physical: Size,
@@ -32,6 +34,13 @@ pub struct Chrome {
 }
 
 impl Chrome {
+    /// Name the Safe in what is said after the agent exits, as commands
+    /// show it, instead of its ID.
+    pub fn named(mut self, name: Option<&str>) -> Self {
+        self.safe_name = name.map(str::to_owned);
+        self
+    }
+
     pub fn new(physical: Size, safe: &str, agent: &str) -> Self {
         let agent = match agent {
             "codex" => Some("Codex"),
@@ -53,6 +62,7 @@ impl Chrome {
         Self {
             agent,
             safe_id,
+            safe_name: None,
             screen,
             guard: Guard::virtual_viewport(),
             physical,
@@ -228,7 +238,11 @@ impl Chrome {
                     "{agent} was stopped by a kill signal (exit code 137), and its screen closed with it. Its files are kept. If the Safe ran out of memory, close other programs in it. Then start {agent} again.\r\n"
                 )?;
             } else {
-                let safe = self.safe_id.as_deref().unwrap_or("SAFE");
+                let safe = self
+                    .safe_name
+                    .as_deref()
+                    .or(self.safe_id.as_deref())
+                    .unwrap_or("SAFE");
                 write!(
                     output,
                     "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe {safe}.\r\n"
@@ -497,6 +511,14 @@ mod tests {
         chrome.finish(&mut output, Some(1)).unwrap();
         assert!(String::from_utf8(output).unwrap().ends_with(
             "check the Safe's network with oblivion network status --safe 17d803c9deadbeef17d803c9deadbeef.\r\n"
+        ));
+        // L-110: the hint names the Safe as other commands show it.
+        let mut chrome = Chrome::new(size, "17D803C9DEADBEEF17D803C9DEADBEEF", "codex")
+            .named(Some("\"login codex\""));
+        let mut output = Vec::new();
+        chrome.finish(&mut output, Some(1)).unwrap();
+        assert!(String::from_utf8(output).unwrap().ends_with(
+            "check the Safe's network with oblivion network status --safe \"login codex\".\r\n"
         ));
         assert!(failed("codex", Some(137)).ends_with(
             "Codex was stopped by a kill signal (exit code 137), and its screen closed with it. Its files are kept. If the Safe ran out of memory, close other programs in it. Then start Codex again.\r\n"

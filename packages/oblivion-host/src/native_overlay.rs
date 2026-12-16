@@ -166,11 +166,12 @@ pub fn bridge(
     stream: &mut std::os::unix::net::UnixStream,
     viewport: Option<agent::Size>,
     safe: &str,
+    shown: Option<&str>,
     name: &str,
     saved: libc::termios,
     activity: Option<oblivion_host::activity::Reporter>,
 ) -> control::Result<i32> {
-    let mut chrome = viewport.map(|size| Chrome::new(size, safe, name));
+    let mut chrome = viewport.map(|size| Chrome::new(size, safe, name).named(shown));
     let result = forward(stream, viewport, safe, saved, activity, chrome.as_mut());
     if let Some(chrome) = chrome.as_mut() {
         chrome.finish(&mut std::io::stdout(), result.as_ref().ok().copied())?;

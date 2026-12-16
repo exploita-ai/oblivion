@@ -119,7 +119,16 @@ pub trait Runtime: Controller {
     /// this command is opening. Otherwise it would stay open without an owner.
     fn interruptible(&mut self) {}
     fn notice(&mut self, notice: Notice<'_>) -> Result<()>;
-    fn attach(&mut self, slot: Self::Slot, id: &str, agent: &str, argv: &[String]) -> Result<i32>;
+    /// `name` is the Safe as commands show it, for what is said after the
+    /// agent exits.
+    fn attach(
+        &mut self,
+        slot: Self::Slot,
+        id: &str,
+        name: &str,
+        agent: &str,
+        argv: &[String],
+    ) -> Result<i32>;
     fn attach_workspace(&mut self, slot: Self::Slot, id: &str) -> Result<i32>;
 }
 
@@ -355,7 +364,13 @@ pub fn execute<R: Runtime>(
             .into());
         }
         start_agent(runtime, opened.slot, id)?;
-        return runtime.attach(opened.slot, id, &options.agent, &options.argv);
+        return runtime.attach(
+            opened.slot,
+            id,
+            &state.shown_name(id),
+            &options.agent,
+            &options.argv,
+        );
     }
     let slot = free_slot(runtime, &state)?;
     let created = existing.is_none() && !options.ephemeral && state.app_mode == AppMode::Persistent;
@@ -454,7 +469,13 @@ pub fn execute<R: Runtime>(
             )?;
         }
         start_agent(runtime, slot, &id)?;
-        runtime.attach(slot, &id, &options.agent, &options.argv)
+        runtime.attach(
+            slot,
+            &id,
+            &state.shown_name(&id),
+            &options.agent,
+            &options.argv,
+        )
     })();
     // Only an opening performed by this launch is eligible for idle cleanup;
     // already-active Safes retain the other clients/work which own them.
