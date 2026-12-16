@@ -8,6 +8,9 @@ pub fn explain(error: &str) -> String {
         "failed to fill whole buffer" => {
             return "Oblivion closed the connection before it answered, usually because it was stopping. Run the command again.".into();
         }
+        "pending_session_growth" | "session_growth_pending" => {
+            "An earlier attempt to make this Safe larger did not finish, and its unfinished copy is still in the archive. Lock Oblivion and unlock it again: unlocking removes that copy. Then retry."
+        }
         "share_unlock_failed" => {
             "Wrong Share password, or this file is not an Oblivion Share. Nothing was imported."
         }
@@ -650,6 +653,13 @@ mod tests {
             "Too many levels of symbolic links (os error 62)",
         ] {
             assert!(explain(linked).contains("/private/tmp instead of /tmp"));
+        }
+    }
+
+    #[test]
+    fn an_unfinished_growth_says_that_unlocking_removes_its_copy() {
+        for code in ["pending_session_growth", "session_growth_pending"] {
+            assert!(explain(code).contains("unlocking removes that copy"));
         }
     }
 

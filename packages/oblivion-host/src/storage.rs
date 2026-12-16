@@ -2574,6 +2574,9 @@ impl Config {
         let result = (|| {
             if !readonly { self.promote_backing()?; }
             self.mount_general(secret, readonly)?;
+            if !readonly {
+                discard_stale_growth();
+            }
             crate::idle_controller::clear_temporary()?;
             clear_key_file("proxy-profiles.json")?;
             clear_transport_selection()?;
@@ -3829,6 +3832,21 @@ pub(crate) fn erase_volume_keys(path: &Path) -> Result<()> {
     )?;
     oblivion_host::volume::erase_header(&file).map_err(|_| Error("volume_erase_failed"))?;
     Ok(())
+}
+
+/// A `.growing` copy outlives its grow only when Oblivion stopped during it.
+/// Either way the grow leaves a complete Safe at `.luks`, so at unlock, before
+/// any Safe can open or grow, each stale copy is erased. It holds the Safe's
+/// header and keyslots, which a later password change would not reach, and
+/// it takes the room the next grow needs. One that cannot be erased stays
+/// listed as a pending growth and keeps blocking a new grow of its Safe.
+fn discard_stale_growth() {
+    let Ok(ids) = sessions(".growing") else {
+        return;
+    };
+    for id in ids {
+        let _ = discard_growth(&id);
+    }
 }
 
 fn discard_growth(id: &str) -> Result<()> {
