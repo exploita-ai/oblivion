@@ -491,9 +491,10 @@ fn an_import_cut_by_a_lock_says_how_to_check_and_remove_its_unfinished_copy() {
         "general_not_open",
         "general_not_writable",
         "failed to fill whole buffer",
+        "Connection reset by peer (os error 104)",
     ] {
         let text = oblivion_cli::files::import_cut_by_lock(code, &safe, &operation).unwrap();
-        assert!(text.starts_with("Oblivion was locked or the Safe was closed"));
+        assert!(text.starts_with("Oblivion stopped, was locked, or the Safe was closed"));
         assert!(text.contains(&format!(
             "oblivion files discard --safe {safe} --operation {operation}"
         )));

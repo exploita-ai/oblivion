@@ -487,10 +487,12 @@ pub const EXPORT_STOPPED: &str = "Backup export stopped. No backup file was save
 
 /// Answers to the cleanup request when Oblivion was locked or stopped while
 /// the copy ran: the cleanup then cannot run, and needs no review.
-const ENDED_BY_LOCK: [&str; 3] = [
+const ENDED_BY_LOCK: [&str; 5] = [
     "general_not_writable",
     "general_not_open",
     "failed to fill whole buffer",
+    "Connection reset by peer (os error 104)",
+    "Broken pipe (os error 32)",
 ];
 
 fn attempt<C: Controller>(
@@ -556,7 +558,7 @@ fn attempt<C: Controller>(
     if kind == Kind::Export {
         // The unfinished file went with the copy's output.
         if locked {
-            return Err("Oblivion was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again.".into());
+            return Err("Oblivion stopped or was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again.".into());
         }
         if error != EXPORT_STOPPED {
             writeln!(
@@ -567,7 +569,7 @@ fn attempt<C: Controller>(
     } else if locked {
         writeln!(
             diagnostics,
-            "Oblivion was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {transaction}."
+            "Oblivion stopped or was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {transaction}."
         )?;
         return result;
     }

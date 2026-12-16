@@ -761,7 +761,7 @@ fn an_unfinished_export_says_no_file_was_saved_and_a_lock_needs_no_cleanup_revie
         if locked {
             assert_eq!(
                 error,
-                "Oblivion was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again."
+                "Oblivion stopped or was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again."
             );
         } else {
             assert!(
