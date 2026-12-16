@@ -253,6 +253,15 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
             .map_err(setup_error)?,
         ),
         RuntimeCommand::Gc | RuntimeCommand::Uninstall => {
+            // Both remove stopped software. A running runtime then looked like
+            // one that stopped unexpectedly and sent the user to recovery.
+            if control_id()
+                .ok()
+                .and_then(|id| Client::new(&id).ok())
+                .is_some_and(|client| client.supervised() || client.running())
+            {
+                return Err("Oblivion is running. Run oblivion lock, then oblivion runtime stop, and try again.".into());
+            }
             let operation = if command == RuntimeCommand::Gc {
                 oblivion_native_windows::setup::Operation::Gc {}
             } else {
