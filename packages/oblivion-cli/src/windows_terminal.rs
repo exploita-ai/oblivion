@@ -825,7 +825,14 @@ pub fn new_password(
 }
 
 pub fn confirm(word: &str, on_activity: impl FnMut(Instant)) -> Result<bool> {
-    Ok(password(&format!("Type {word} to confirm"), 0, on_activity)?.as_slice() == word.as_bytes())
+    let typed = password(&format!("Type {word} to confirm"), 0, on_activity).map_err(|error| {
+        if error.to_string() == "Password entry requires an interactive terminal" {
+            format!("Run this command in a terminal: it asks you to type {word} to confirm.").into()
+        } else {
+            error
+        }
+    })?;
+    Ok(typed.as_slice() == word.as_bytes())
 }
 
 pub(crate) fn review_share(mut on_activity: impl FnMut(Instant)) -> Result<Option<String>> {
