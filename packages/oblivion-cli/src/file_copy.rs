@@ -248,3 +248,128 @@ pub enum CopyInput {
         destination: String,
     },
 }
+
+/// What a Windows import leaves behind, said in its review.
+pub const WINDOWS_STREAMS: &str = "Only the contents of each file are copied. Windows alternate data streams, such as the mark on downloaded files, are not.";
+
+/// A source a Windows import cannot read, named before the operation starts:
+/// a path with nothing at it, or an entry whose name Windows cannot open (a
+/// device name such as CON, or a name ending in a dot or a space). Links are
+/// not followed, and the walk stops after the copy's own entry limit; the
+/// copy itself still checks every entry it reads.
+pub fn unreadable_windows_source(paths: &[std::path::PathBuf]) -> Option<String> {
+    let mut pending = Vec::new();
+    for path in paths {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Some(format!(
+                    "There is nothing at {}. Nothing was copied. Check the path, then run the command again. (source_not_found)",
+                    crate::file_review::shown(&path.to_string_lossy())
+                ));
+            }
+            Ok(metadata) => pending.push((path.clone(), metadata.is_dir())),
+            Err(_) => {}
+        }
+    }
+    let mut visited = 0;
+    while let Some((path, folder)) = pending.pop() {
+        if let Some(reason) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(windows_name_problem)
+        {
+            return Some(format!(
+                "{} cannot be read on Windows: {reason}. Nothing was copied. Rename it, or leave it out of the copy. (invalid_source_name)",
+                crate::file_review::shown(&path.to_string_lossy())
+            ));
+        }
+        visited += 1;
+        if !folder || visited > oblivion_transfer::MAX_ENTRIES {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            pending.push((entry.path(), folder));
+        }
+    }
+    None
+}
+
+/// Why Windows cannot open a file or folder with this name, if it cannot.
+fn windows_name_problem(name: &str) -> Option<&'static str> {
+    if name.ends_with(['.', ' ']) {
+        return Some("its name ends with a dot or a space");
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let device = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.len() == 4
+            && stem[..3].eq_ignore_ascii_case(prefix)
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')
+    });
+    device.then_some("its name is a Windows device name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{unreadable_windows_source, windows_name_problem};
+
+    #[test]
+    fn windows_device_names_and_trailing_dots_are_named() {
+        for name in ["CON", "con.txt", "Lpt1", "COM9.log", "AUX", "nul.tar.gz"] {
+            assert_eq!(
+                windows_name_problem(name),
+                Some("its name is a Windows device name"),
+                "{name}"
+            );
+        }
+        for name in ["notes.", "notes ", "."] {
+            assert_eq!(
+                windows_name_problem(name),
+                Some("its name ends with a dot or a space"),
+                "{name}"
+            );
+        }
+        for name in [
+            "CONSOLE",
+            "COM10",
+            "LPT0",
+            "context.txt",
+            "report.pdf",
+            "com",
+        ] {
+            assert_eq!(windows_name_problem(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_missing_source_or_a_bad_name_inside_a_folder_is_named() {
+        let root = std::env::temp_dir().join(format!("ob-windows-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project/deep")).unwrap();
+        std::fs::write(root.join("project/readme.md"), b"x").unwrap();
+        assert_eq!(unreadable_windows_source(&[root.join("project")]), None);
+        let missing = root.join("missing");
+        assert_eq!(
+            unreadable_windows_source(&[root.join("project"), missing.clone()]).unwrap(),
+            format!(
+                "There is nothing at \"{}\". Nothing was copied. Check the path, then run the command again. (source_not_found)",
+                missing.display()
+            )
+        );
+        std::fs::write(root.join("project/deep/CON"), b"x").unwrap();
+        assert_eq!(
+            unreadable_windows_source(&[root.join("project")]).unwrap(),
+            format!(
+                "\"{}\" cannot be read on Windows: its name is a Windows device name. Nothing was copied. Rename it, or leave it out of the copy. (invalid_source_name)",
+                root.join("project/deep/CON").display()
+            )
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

@@ -528,3 +528,46 @@ fn a_saved_safe_named_in_read_only_mode_says_it_needs_a_normal_unlock() {
             .starts_with("Safe not found. Saved Safes cannot be used in RAM-only or read-only mode")
     );
 }
+
+#[test]
+fn the_policy_an_open_safe_already_has_starts_the_agent_and_another_is_refused() {
+    let offline = json!({"safe_access": {"current": "offline"}}).to_string();
+    let mut runtime = Runtime::new(vec![
+        status(&active()),
+        status(&active()),
+        response(Operation::Status, offline.clone()),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "--policy", "offline", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    assert!(runtime.attached.is_some());
+    assert!(
+        runtime
+            .sent
+            .iter()
+            .all(|sent| sent.operation != Operation::SafeAccess)
+    );
+
+    let mut runtime = Runtime::new(vec![
+        status(&active()),
+        status(&active()),
+        response(Operation::Status, offline),
+    ]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "--policy", "open-internet", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe GB --policy open-internet."
+    );
+    runtime.finished();
+    assert!(runtime.attached.is_none());
+}

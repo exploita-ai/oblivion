@@ -318,17 +318,26 @@ pub fn execute<R: Runtime>(
         if opened.mode.as_deref() == Some("starting") {
             return Err("Safe is still starting. Wait for it to finish, or close it and retry.".into());
         }
-        if options.transport.is_some()
-            || options.proxy_profile.is_some()
-            || options.policy.is_some()
-        {
+        let id = existing.as_deref().ok_or("Safe failed to open")?;
+        if options.transport.is_some() || options.proxy_profile.is_some() {
             return Err(format!(
                 "This Safe is already open, so its network cannot change here. Use oblivion network set --safe {} with --tor, -x or --proxy-profile.",
                 options.safe.as_deref().unwrap_or("SAFE")
             )
             .into());
         }
-        let id = existing.as_deref().ok_or("Safe failed to open")?;
+        // The policy it already has is no change: the agent starts.
+        if let Some(policy) = options.policy
+            && current_access(runtime, opened.slot, id)?
+                != oblivion_transport::policy::Access::parse(policy)?
+        {
+            return Err(format!(
+                "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe {} --policy {}.",
+                options.safe.as_deref().unwrap_or("SAFE"),
+                if policy == "open" { "open-internet" } else { policy }
+            )
+            .into());
+        }
         start_agent(runtime, opened.slot, id)?;
         return runtime.attach(opened.slot, id, &options.agent, &options.argv);
     }
@@ -380,7 +389,7 @@ pub fn execute<R: Runtime>(
         if reopened
             && network_requested
             && options.policy.is_none()
-            && saved_offline(runtime, slot, &id)?
+            && current_access(runtime, slot, &id)? == oblivion_transport::policy::Access::Offline
         {
             return Err(format!(
                 "{} is set to offline: it opens without network and would not use this proxy or Tor. Nothing was changed. To go online, run the same command with --policy open-internet or --policy strict.",
@@ -433,7 +442,11 @@ pub fn execute<R: Runtime>(
     cleanup(runtime, slot, &id, result)
 }
 
-fn saved_offline<R: Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Result<bool> {
+fn current_access<R: Runtime>(
+    runtime: &mut R,
+    slot: R::Slot,
+    id: &str,
+) -> Result<oblivion_transport::policy::Access> {
     #[derive(serde::Deserialize)]
     struct Status {
         safe_access: Access,
@@ -450,7 +463,7 @@ fn saved_offline<R: Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Result
         secret: &[],
     })?;
     let status: Status = serde_json::from_str(&status).map_err(|_| "invalid_network_status")?;
-    Ok(status.safe_access.current == oblivion_transport::policy::Access::Offline)
+    Ok(status.safe_access.current)
 }
 
 pub fn cleanup<R: Runtime, T>(

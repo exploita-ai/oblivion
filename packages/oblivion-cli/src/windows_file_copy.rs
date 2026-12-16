@@ -27,7 +27,7 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
     // Lexical resolution does not follow a reparse point or contact a network
     // share. The Windows endpoint admits only local, handle-pinned drive paths.
     let selection = match command.selection {
-        CopyInput::MediaImport { .. } | CopyInput::MediaExport { .. } => return Err("USB transfers are available only on Oblivion Live".into()),
+        CopyInput::MediaImport { .. } | CopyInput::MediaExport { .. } => return Err(crate::command::USB_LIVE_ONLY.into()),
         CopyInput::Upload(paths) => Selection::Upload(
             paths
                 .iter()
@@ -42,6 +42,12 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
             destination: std::path::absolute(destination)?,
         },
     };
+    // Said before an operation exists, so no record is left to inspect.
+    if let Selection::Upload(paths) = &selection
+        && let Some(reason) = crate::file_copy::unreadable_windows_source(paths)
+    {
+        return Err(reason.into());
+    }
     let name = selection.name(command.name.as_deref())?;
     let target = files::target(runtime, &command.safe)?;
     let opening = files::opening(runtime, &target, command.expected_opening.as_deref())?;
@@ -356,6 +362,9 @@ fn approve(
         &sources,
         destination,
     )?;
+    if matches!(selection, Selection::Upload(_)) {
+        eprintln!("{}", crate::file_copy::WINDOWS_STREAMS);
+    }
     if confirmed {
         return Ok(true);
     }

@@ -6,7 +6,19 @@ pub fn explain(error: &str) -> String {
     let text = match error {
         // std::io's text for a connection that closed before a whole reply.
         "failed to fill whole buffer" => {
-            return "Oblivion closed the connection before it answered, usually because it was stopping. Run the command again.".into();
+            return "Oblivion stopped, or was stopping, before it answered, so this command ended. Run oblivion status: if Oblivion is not running, start it with oblivion, then run the command again.".into();
+        }
+        "invalid_path" => {
+            "This path cannot be used: Oblivion needs a path of plain characters that names a file or folder inside a folder. Check the path, then try again."
+        }
+        "invalid_selection_path" => {
+            "A selected path cannot be used: it is empty, too long, or contains .., an empty part or a character Oblivion does not copy. Nothing was copied. Paths in a Safe start with workspace/ or imports/."
+        }
+        "invalid_activity_request" => {
+            "oblivion activity is for the Oblivion manager, which uses it to report that you are working. There is nothing to run by hand."
+        }
+        "native_filesystem_operation_failed" => {
+            "Windows refused a file or folder operation that Oblivion needed. The item may be missing, in use by another program, or named in a way Windows cannot open (such as CON, or a name ending in a dot or a space). Close programs that use it, check the path and its names, then try again."
         }
         "pending_session_growth" | "session_growth_pending" => {
             "An earlier attempt to make this Safe larger did not finish, and its unfinished copy is still in the archive. Lock Oblivion and unlock it again: unlocking removes that copy. Then retry."
@@ -635,6 +647,25 @@ mod tests {
         assert!(changed.contains("Nothing was copied.") && !changed.contains("confirmed"));
         assert!(file_copy("transfer_peer_failed").is_none());
         assert!(file_copy("interrupted").is_none());
+    }
+
+    #[test]
+    fn a_stop_and_raw_path_and_filesystem_codes_say_what_happened() {
+        let stopped = explain("failed to fill whole buffer");
+        assert!(stopped.starts_with("Oblivion stopped, or was stopping, before it answered"));
+        assert!(stopped.contains("start it with oblivion, then run the command again"));
+        for code in [
+            "invalid_path",
+            "invalid_selection_path",
+            "invalid_activity_request",
+            "native_filesystem_operation_failed",
+        ] {
+            let text = explain(code);
+            assert!(text.ends_with(&format!(". ({code})")), "{text}");
+            assert!(text.len() > code.len() + 40, "{text}");
+        }
+        let windows = windows("native_filesystem_operation_failed");
+        assert!(windows.contains("in use by another program"));
     }
 
     #[test]
