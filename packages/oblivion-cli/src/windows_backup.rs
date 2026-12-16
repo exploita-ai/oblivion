@@ -111,7 +111,7 @@ impl Native for Runtime {
         if stop.load(Ordering::Acquire) && (result.is_err() || closed.is_err()) {
             // Dropping the output removes its unfinished hidden file.
             drop(output);
-            return Err("Backup export stopped. No backup file was saved.".into());
+            return Err(crate::backup::EXPORT_STOPPED.into());
         }
         closed?;
         Ok((output, result?))

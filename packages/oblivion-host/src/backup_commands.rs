@@ -93,7 +93,7 @@ impl Native for super::UnixRuntime {
             match result {
                 Err(_) if stopped => {
                     drop(output);
-                    Err("Backup export stopped. No backup file was saved.".into())
+                    Err(oblivion_cli::backup::EXPORT_STOPPED.into())
                 }
                 result => Ok((output, result?)),
             }

@@ -734,6 +734,46 @@ fn malformed_preparation_and_insufficient_import_capacity_cancel_only_the_prepar
 }
 
 #[test]
+fn an_unfinished_export_says_no_file_was_saved_and_a_lock_needs_no_cleanup_review() {
+    for locked in [false, true] {
+        let mut runtime = Runtime::copy(vec![state("persistent"), preparation(true)]);
+        runtime.endpoint.as_mut().unwrap().fault = Some("receipt-count");
+        // Locking Oblivion during the copy settles the transaction itself.
+        runtime.responses.push_back(if locked {
+            Err("general_not_writable")
+        } else {
+            Ok(String::new())
+        });
+        let mut diagnostics = vec![];
+        let command = backup::parse(&args(&["export", "--safe", "GB", "backup.luks"])).unwrap();
+        let error = backup::run(&mut runtime, command, &mut vec![], &mut diagnostics)
+            .unwrap_err()
+            .to_string();
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert_eq!(
+            runtime.sent.last().unwrap().operation,
+            Operation::BackupCancel
+        );
+        assert!(
+            !diagnostics.contains("needs review") && !diagnostics.contains("do not repeat"),
+            "{diagnostics}"
+        );
+        if locked {
+            assert_eq!(
+                error,
+                "Oblivion was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again."
+            );
+        } else {
+            assert!(
+                diagnostics.contains("The backup export did not finish. No backup file was saved."),
+                "{diagnostics}"
+            );
+        }
+        assert!(runtime.responses.is_empty());
+    }
+}
+
+#[test]
 fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
     let mut runtime = Runtime::copy(vec![state("persistent")]);
     runtime.endpoint.as_mut().unwrap().bytes = 2 * 1024 * 1024 * 1024;

@@ -112,6 +112,7 @@ where
             if !valid_id(&prepared.transaction) {
                 return Err("invalid_backup_preparation".into());
             }
+            let mut saved = false;
             let result = (|| {
                 if prepared.safe_id != id || !backup::volume_size(prepared.bytes) {
                     return Err("invalid_backup_preparation".into());
@@ -121,6 +122,7 @@ where
                 verify_receipt(&receipt, &prepared.transaction, prepared.bytes)?;
                 copied(runtime, &prepared.transaction, slot)?;
                 let path = runtime.publish_export(publication)?;
+                saved = true;
                 writeln!(output, "{}", serde_json::to_string(&receipt)?)?;
                 writeln!(
                     diagnostics,
@@ -129,7 +131,17 @@ where
                 )?;
                 Ok(0)
             })();
-            finish_attempt(runtime, &prepared.transaction, slot, result, diagnostics)
+            if saved {
+                return result;
+            }
+            attempt(
+                runtime,
+                Kind::Export,
+                &prepared.transaction,
+                slot,
+                result,
+                diagnostics,
+            )
         }
         Command::Import { path } => {
             let mut source = runtime.prepare_import(&path)?;
@@ -460,8 +472,41 @@ pub fn finish_attempt<C: Controller>(
     result: Result<i32>,
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
-    if let Err(error) = &result {
-        match error.to_string().as_str() {
+    attempt(
+        controller,
+        Kind::Import,
+        transaction,
+        slot,
+        result,
+        diagnostics,
+    )
+}
+
+/// A copy stopped with Ctrl-C: its own error already says what happened.
+pub const EXPORT_STOPPED: &str = "Backup export stopped. No backup file was saved.";
+
+/// Answers to the cleanup request when Oblivion was locked or stopped while
+/// the copy ran: the cleanup then cannot run, and needs no review.
+const ENDED_BY_LOCK: [&str; 3] = [
+    "general_not_writable",
+    "general_not_open",
+    "failed to fill whole buffer",
+];
+
+fn attempt<C: Controller>(
+    controller: &mut C,
+    kind: Kind,
+    transaction: &str,
+    slot: C::Slot,
+    result: Result<i32>,
+    diagnostics: &mut impl Write,
+) -> Result<i32> {
+    let Err(error) = &result else {
+        return result;
+    };
+    let error = error.to_string();
+    if kind == Kind::Import {
+        match error.as_str() {
             "family_unlock_failed"
             | "volume_unlock_failed"
             | "Password entry cancelled"
@@ -485,28 +530,53 @@ pub fn finish_attempt<C: Controller>(
                 "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
             )?,
         }
-        // Another short request, such as the activity that a key sends, can
-        // hold the controller for a moment: retry for up to three seconds.
-        let mut attempts = 0;
-        let cancelled = loop {
-            let cancelled = controller.request(Call {
-                operation: Operation::BackupCancel,
-                slot: Some(slot),
-                session: Some(transaction),
-                expected_session: None,
-                secret: &[],
-            });
-            match cancelled {
-                Err(error) if error.to_string() == "controller_busy" && attempts < 30 => {
-                    attempts += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                cancelled => break cancelled,
+    }
+    // Another short request, such as the activity that a key sends, can
+    // hold the controller for a moment: retry for up to three seconds.
+    let mut attempts = 0;
+    let cancelled = loop {
+        let cancelled = controller.request(Call {
+            operation: Operation::BackupCancel,
+            slot: Some(slot),
+            session: Some(transaction),
+            expected_session: None,
+            secret: &[],
+        });
+        match cancelled {
+            Err(error) if error.to_string() == "controller_busy" && attempts < 30 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-        };
-        if let Err(error) = cancelled {
-            writeln!(diagnostics, "Backup cleanup needs review: {error}")?;
+            cancelled => break cancelled.err().map(|error| error.to_string()),
         }
+    };
+    let locked = cancelled
+        .as_deref()
+        .is_some_and(|error| ENDED_BY_LOCK.contains(&error));
+    if kind == Kind::Export {
+        // The unfinished file went with the copy's output.
+        if locked {
+            return Err("Oblivion was locked before the backup export finished. No backup file was saved. Unlock Oblivion and run the command again.".into());
+        }
+        if error != EXPORT_STOPPED {
+            writeln!(
+                diagnostics,
+                "The backup export did not finish. No backup file was saved."
+            )?;
+        }
+    } else if locked {
+        writeln!(
+            diagnostics,
+            "Oblivion was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {transaction}."
+        )?;
+        return result;
+    }
+    if let Some(error) = cancelled {
+        writeln!(
+            diagnostics,
+            "Backup cleanup needs review: {}",
+            crate::explain::explain(&error)
+        )?;
     }
     result
 }
