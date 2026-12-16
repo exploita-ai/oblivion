@@ -215,6 +215,11 @@ pub fn parse(url: &str) -> Result<Request, &'static str> {
         .strip_prefix("socks5h://")
         .or_else(|| url.strip_prefix("socks5://"))
     else {
+        if url.contains("://") {
+            return Err(
+                "Oblivion uses SOCKS5 proxies only. Write it as socks5h://[USER@]HOST:PORT",
+            );
+        }
         let mut parts = url.splitn(4, ':');
         let host = parts.next().ok_or("Expected a SOCKS5 endpoint")?;
         let port = parts.next().ok_or("Expected a SOCKS5 endpoint")?;
@@ -366,6 +371,15 @@ mod tests {
             "proxy..example.com:5000:user:pass",
         ] {
             assert!(parse(invalid).is_err());
+        }
+        for other in [
+            "http://proxy.example.com:8080",
+            "https://user@proxy.example.com:443",
+        ] {
+            assert_eq!(
+                parse(other).err(),
+                Some("Oblivion uses SOCKS5 proxies only. Write it as socks5h://[USER@]HOST:PORT")
+            );
         }
     }
 }
