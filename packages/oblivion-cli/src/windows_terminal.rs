@@ -731,6 +731,17 @@ impl Drop for Input {
 pub fn password(
     label: &str,
     minimum: usize,
+    on_activity: impl FnMut(Instant),
+) -> Result<Zeroizing<Vec<u8>>> {
+    entry(label, minimum, false, on_activity)
+}
+
+/// One line typed at the console. A password is never shown; a
+/// confirmation word is not secret, so it is echoed as it is typed.
+fn entry(
+    label: &str,
+    minimum: usize,
+    echo: bool,
     mut on_activity: impl FnMut(Instant),
 ) -> Result<Zeroizing<Vec<u8>>> {
     let _exclusive = Exclusive::claim()?;
@@ -782,15 +793,23 @@ pub fn password(
                 10 | 13 => break,
                 3 | 4 | 26 => return Err("Password entry cancelled".into()),
                 8 | 127 => {
-                    if value
-                        .pop()
-                        .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit))
-                    {
+                    let removed = value.pop();
+                    if removed.is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit)) {
                         value.pop();
+                    }
+                    if echo && removed.is_some() {
+                        write!(output, "\x08 \x08")?;
+                        output.flush()?;
                     }
                 }
                 _ if value.len() >= 1024 => return Err("Password too long".into()),
-                _ => value.push(unit[0]),
+                _ => {
+                    value.push(unit[0]);
+                    if echo && let Some(typed) = char::from_u32(u32::from(unit[0])) {
+                        write!(output, "{typed}")?;
+                        output.flush()?;
+                    }
+                }
             }
         }
         let value =
@@ -824,14 +843,20 @@ pub fn new_password(
     Ok(first)
 }
 
+/// As on macOS and Linux: the word shows as it is typed, and Enter alone
+/// goes back.
 pub fn confirm(word: &str, on_activity: impl FnMut(Instant)) -> Result<bool> {
-    let typed = password(&format!("Type {word} to confirm"), 0, on_activity).map_err(|error| {
-        if error.to_string() == "Password entry requires an interactive terminal" {
-            format!("Run this command in a terminal: it asks you to type {word} to confirm.").into()
-        } else {
-            error
+    let label = format!("Type {word} to confirm, or press Enter to go back");
+    let typed = match entry(&label, 0, true, on_activity) {
+        Err(error) if error.to_string() == "Password is empty" => return Ok(false),
+        Err(error) if error.to_string() == "Password entry requires an interactive terminal" => {
+            return Err(format!(
+                "Run this command in a terminal: it asks you to type {word} to confirm."
+            )
+            .into());
         }
-    })?;
+        typed => typed?,
+    };
     Ok(typed.as_slice() == word.as_bytes())
 }
 

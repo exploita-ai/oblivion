@@ -137,6 +137,12 @@ fn run(
 ) -> control::Result<i32> {
     control::protect()?;
     let args = args?;
+    // Said before a missing USB device ID or another option is asked for.
+    if command::asks_for_usb(&args)
+        && oblivion_host::native_runtime::mode()? != oblivion_host::native_runtime::Mode::Live
+    {
+        return Err(command::USB_LIVE_ONLY.into());
+    }
     let command = command::parse(&args, oblivion_cli::file_copy::parse, oblivion_cli::share::parse)?;
     let live_media = match &command {
         command::Command::Files(command::Files::MediaBrowse(_)) => true,
@@ -145,7 +151,7 @@ fn run(
         _ => false,
     };
     if live_media && oblivion_host::native_runtime::mode()? != oblivion_host::native_runtime::Mode::Live {
-        return Err("USB transfers are available only on Oblivion Live".into());
+        return Err(command::USB_LIVE_ONLY.into());
     }
     match &command {
         command::Command::Help => {

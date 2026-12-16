@@ -30,10 +30,29 @@ pub const OPENTUI_DIAGNOSTICS: [&str; 9] = [
 /// manager passes Safe titles, file names and paths here, as a JSON list.
 pub const ARGUMENTS: &str = "OBLIVION_ARGUMENTS";
 
+/// USB copies need the Live system's own USB access.
+pub const USB_LIVE_ONLY: &str = "USB transfers are available only on Oblivion Live. Nothing was changed. Here, copy files with oblivion files import and oblivion files export.";
+
+/// A USB command, known from its words alone: a platform without USB says so
+/// before it asks for a missing device ID or any other option.
+pub fn asks_for_usb(args: &[String]) -> bool {
+    match args.first().map(String::as_str) {
+        Some("files") => {
+            args.get(1).is_some_and(|arg| arg == "usb-browse")
+                || args[1..]
+                    .iter()
+                    .any(|arg| arg == "--usb" || arg.starts_with("--usb="))
+        }
+        Some("runtime") => args.get(1).is_some_and(|arg| arg == "live-media"),
+        _ => false,
+    }
+}
+
 /// What `oblivion runtime start`, `stop` and `recover` print when they succeed.
 pub const RUNTIME_STARTED: &str = "Oblivion is running.";
 pub const RUNTIME_STOPPED: &str = "Oblivion stopped.";
-pub const RUNTIME_RECOVERED: &str = "Recovery finished. Run oblivion to start again.";
+/// Recovery cannot see the archive's disk: the next start checks it.
+pub const RUNTIME_RECOVERED: &str = "Recovery finished. Run oblivion to start again. If oblivion status then says the encrypted archive needs a repair, run oblivion repair-backing.";
 
 /// The manager draws a full-screen interface and reads keys. With a pipe or a
 /// file on either side it would draw into it and wait forever, so it refuses

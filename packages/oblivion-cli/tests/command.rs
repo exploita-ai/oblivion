@@ -525,3 +525,34 @@ fn every_command_says_how_to_write_an_option_with_equals() {
         "Use oblivion shell --safe SAFE [--policy open-internet|strict|offline]"
     );
 }
+
+#[test]
+fn a_finished_recovery_names_the_repair_that_may_come_next() {
+    assert!(command::RUNTIME_RECOVERED.starts_with("Recovery finished. Run oblivion to start"));
+    assert!(command::RUNTIME_RECOVERED.contains("run oblivion repair-backing."));
+}
+
+#[test]
+fn usb_commands_are_known_before_their_options_are_checked() {
+    for words in [
+        &["files", "usb-browse"][..],
+        &["files", "import", "--usb"],
+        &["files", "export", "--safe", "GB", "--usb=1", "a"],
+        &["files", "transfers", "--usb", "1"],
+        &["runtime", "live-media", "--json"],
+    ] {
+        assert!(command::asks_for_usb(&args(words)), "{words:?}");
+    }
+    for words in [
+        &["files", "import", "--safe", "GB", "usb"][..],
+        &["files", "import", "--safe", "GB", "usb-browse"],
+        &["runtime", "status"],
+        &["run", "--usb"],
+        &[],
+    ] {
+        assert!(!command::asks_for_usb(&args(words)), "{words:?}");
+    }
+    assert!(
+        command::USB_LIVE_ONLY.starts_with("USB transfers are available only on Oblivion Live.")
+    );
+}

@@ -26,6 +26,9 @@ const DATA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 pub fn run() -> Result<i32> {
     let args = command::arguments()?;
+    if command::asks_for_usb(&args) {
+        return Err(command::USB_LIVE_ONLY.into());
+    }
     let command = command::parse(&args, file_copy::parse, share::parse)?;
     // Reject unavailable endpoints and missing review before discovering or
     // booting a runtime. Files uses native local endpoints after this admission.
@@ -39,13 +42,13 @@ pub fn run() -> Result<i32> {
             return Ok(0);
         }
         Command::Files(Files::MediaBrowse(_)) => {
-            return Err("USB transfers are available only on Oblivion Live".into());
+            return Err(command::USB_LIVE_ONLY.into());
         }
         Command::Files(Files::Copy(command)) if command.needs_live_media() => {
-            return Err("USB transfers are available only on Oblivion Live".into());
+            return Err(command::USB_LIVE_ONLY.into());
         }
         Command::Files(Files::Inspect(command)) if command.needs_live_media() => {
-            return Err("USB transfers are available only on Oblivion Live".into());
+            return Err(command::USB_LIVE_ONLY.into());
         }
         Command::Files(Files::Copy(command))
             if !command.events_output && !command.confirmed && !std::io::stdin().is_terminal() =>
@@ -56,7 +59,7 @@ pub fn run() -> Result<i32> {
             return Err("Workspace requires an interactive terminal".into());
         }
         Command::Runtime(RuntimeCommand::LiveMedia) => {
-            return Err("USB media listing is available only on Oblivion Live".into());
+            return Err(command::USB_LIVE_ONLY.into());
         }
         Command::Runtime(RuntimeCommand::Atomic) if !interactive() => {
             return Err("Runtime atomic requires an interactive terminal".into());
@@ -181,12 +184,16 @@ fn execute(
             settings::execute(runtime, command, &mut std::io::stdout().lock())
         }
         Command::Safe(command) => safe::execute(runtime, command, &mut std::io::stdout().lock()),
-        Command::FamilyPassword(command) => family_password::execute(
-            runtime,
-            command,
-            &mut std::io::stdout().lock(),
-            &mut std::io::stderr().lock(),
-        ),
+        Command::FamilyPassword(command) => {
+            // A person at a terminal reads the sentence, not the receipt.
+            let mut output: Box<dyn std::io::Write> =
+                if command.prints_receipt() && std::io::stdout().is_terminal() {
+                    Box::new(std::io::sink())
+                } else {
+                    Box::new(std::io::stdout().lock())
+                };
+            family_password::execute(runtime, command, &mut output, &mut std::io::stderr().lock())
+        }
         Command::ChildTask(command) => {
             child_task::execute(runtime, command, &mut std::io::stdout().lock())
         }
