@@ -41,6 +41,18 @@ pub struct RuntimeConfig {
     pub serial_stdio: bool,
 }
 
+/// Memory for the controller at this start. The stored configuration names
+/// its smallest size. Hyper-V reserves all of it while the VM runs, so take
+/// half of this computer's memory, as on macOS and Linux, only when that much
+/// is free beside 2 GiB for Windows, and at most 12 GiB. Each Safe gets its
+/// share of the controller.
+pub fn start_memory(stored_mib: u64, total_mib: u64, available_mib: u64) -> u64 {
+    (total_mib / 2)
+        .min(available_mib.saturating_sub(2048))
+        .min(12288)
+        .max(stored_mib)
+}
+
 impl RuntimeConfig {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > CONFIG_LIMIT {

@@ -391,3 +391,15 @@ fn only_the_owned_network_lease_can_supply_adapter_and_boot_metadata() {
     ));
     assert!(RuntimeConfig::decode(&serde_json::to_vec(&caller).unwrap()).is_err());
 }
+
+#[test]
+fn controller_takes_half_of_free_memory_from_6_to_12_gib() {
+    use oblivion_native_windows::config::start_memory;
+    // 32 GiB with most of it free: 12 GiB at most.
+    assert_eq!(start_memory(6144, 32768, 28000), 12288);
+    // 16 GiB, 12 GiB free: half of it.
+    assert_eq!(start_memory(6144, 16384, 12000), 8192);
+    // Little free memory: never less than the stored size.
+    assert_eq!(start_memory(6144, 16384, 7000), 6144);
+    assert_eq!(start_memory(6144, 8192, 1000), 6144);
+}

@@ -284,6 +284,10 @@ fn run_with_data(
 ) -> Result<()> {
     lifetime.check()?;
     config.validate()?;
+    let mut config = config;
+    config.memory_mi_b = host_memory()
+        .map(|(total, available)| config::start_memory(config.memory_mi_b, total, available))
+        .unwrap_or(config.memory_mi_b);
     if !available(&hcs::capabilities()?) {
         return Err(Error("hcs_nested_virtualization_required"));
     }
@@ -569,6 +573,15 @@ fn refuse(local: private::Pipe, code: &'static str) {
     {
         channel.linger(Duration::from_secs(2));
     }
+}
+
+/// This computer's total and currently free memory, in MiB.
+fn host_memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0)
+        .then(|| (status.ullTotalPhys / 1048576, status.ullAvailPhys / 1048576))
 }
 
 fn available(capabilities: &hcs::Capabilities) -> bool {

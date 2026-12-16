@@ -214,10 +214,19 @@ impl Chrome {
         if let (Some(agent), Some(code)) =
             (self.agent, code.filter(|code| !matches!(code, 0 | 130)))
         {
-            writeln!(
-                output,
-                "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE."
-            )?;
+            if code == 137 {
+                // In a Safe, only the kernel's out-of-memory killer ends an
+                // agent with SIGKILL and still reports its exit status.
+                writeln!(
+                    output,
+                    "{agent} was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start {agent} again."
+                )?;
+            } else {
+                writeln!(
+                    output,
+                    "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE."
+                )?;
+            }
             output.flush()?;
         }
         Ok(())
@@ -476,6 +485,9 @@ mod tests {
         };
         let said = failed("claude", Some(1));
         assert!(said.ends_with("Claude closed with exit code 1, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE.\n"));
+        assert!(failed("codex", Some(137)).ends_with(
+            "Codex was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start Codex again.\n"
+        ));
         // The screen itself stays out of the terminal's history.
         assert!(!said.contains("Unable"));
         for (agent, code) in [
