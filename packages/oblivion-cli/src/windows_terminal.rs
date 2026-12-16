@@ -837,7 +837,15 @@ pub fn new_password(
     label: &str,
     mut on_activity: impl FnMut(Instant),
 ) -> Result<Zeroizing<Vec<u8>>> {
-    eprintln!("{}", crate::run::NEW_PASSWORD_GUIDANCE);
+    // The console the prompt is written to, not stderr: the manager relays a
+    // command's stderr, which put this line after the prompt (W-217).
+    let mut console = OpenOptions::new()
+        .write(true)
+        .open("CONOUT$")
+        .map_err(|_| "Password entry requires an interactive terminal")?;
+    writeln!(console, "{}", crate::run::NEW_PASSWORD_GUIDANCE)?;
+    console.flush()?;
+    drop(console);
     let first = password(label, crate::run::PASSWORD_MINIMUM, &mut on_activity)?;
     if *first != *password("Confirm password", 0, &mut on_activity)? {
         return Err("Passwords do not match".into());

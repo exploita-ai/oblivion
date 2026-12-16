@@ -127,6 +127,9 @@ pub fn run() -> Result<i32> {
                     std::io::stdin().is_terminal(),
                     std::io::stdout().is_terminal(),
                 )?;
+                // Starting a stopped runtime takes seconds before the manager
+                // draws anything (W-224); macOS and Linux say the same.
+                eprintln!("Opening Oblivion…");
             }
             let stop = Arc::new(AtomicBool::new(false));
             let lease = broker::acquire(source_id()?, Arc::clone(&stop), Instant::now() + STARTUP)?;

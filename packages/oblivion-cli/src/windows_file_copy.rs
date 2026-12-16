@@ -257,6 +257,33 @@ fn copy(
         } else {
             Outcome::Interrupted
         };
+        // Events stay path-free. The manager reads the reason from stderr, as
+        // on Unix (W-223: a refused folder showed only "Preparation stopped").
+        if outcome == Outcome::Interrupted
+            && let Err(error) = &result
+        {
+            let reason = match selection {
+                Selection::Upload(_) => crate::file_copy::import_does_not_fit(
+                    error.as_ref(),
+                    safe,
+                    || files::ram_only(runtime, opening),
+                ),
+                Selection::Download { destination, .. }
+                    if files::cut_by_stop(&error.to_string()) =>
+                {
+                    Some(crate::file_copy::export_stopped(
+                        destination,
+                        &context.name,
+                        &context.id,
+                    ))
+                }
+                _ => None,
+            }
+            .or_else(|| crate::file_copy::refusal(&error.to_string()));
+            if let Some(reason) = reason {
+                eprintln!("Oblivion: {reason}");
+            }
+        }
         let (receipt, received) = match result {
             Ok(Copied::Complete(receipt)) if outcome == Outcome::Completed => (Some(receipt), None),
             Ok(Copied::Exported(received)) if outcome == Outcome::Completed => (Some(received.receipt().clone()), Some(received)),
