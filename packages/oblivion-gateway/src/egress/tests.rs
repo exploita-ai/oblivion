@@ -322,6 +322,62 @@ async fn a_proxy_that_refuses_or_ignores_a_connection_is_reported_as_failed() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn a_probe_tells_a_refused_login_from_a_proxy_that_does_not_answer() {
+    // A proxy that answers the greeting with `method` and, when it asked for
+    // a login, refuses it.
+    async fn proxy(method: u8) -> SocketAddrV4 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            stream.read_exact(&mut greeting).await.unwrap();
+            stream.write_all(&[5, method]).await.unwrap();
+            if method == 2 {
+                let mut login = [0; 512];
+                let _ = stream.read(&mut login).await.unwrap();
+                stream.write_all(&[1, 1]).await.unwrap();
+            }
+        });
+        address
+    }
+    async fn login(proxy: SocketAddrV4, authentication: Option<(&[u8], &[u8])>) -> io::Error {
+        let mut stream = TcpStream::connect(proxy).await.unwrap();
+        super::authenticate(&mut stream, authentication)
+            .await
+            .unwrap_err()
+    }
+    let credentials = Some((b"external-user".as_slice(), b"external-password".as_slice()));
+    let refused = login(proxy(2).await, credentials).await;
+    assert!(refused_login(&refused), "{refused}");
+    // A proxy that wants a login none was given for, or no method offered.
+    let wanted = login(proxy(2).await, None).await;
+    assert!(refused_login(&wanted), "{wanted}");
+    let rejected = login(proxy(0xff).await, credentials).await;
+    assert!(refused_login(&rejected), "{rejected}");
+    // A proxy that is down or silent is a plain failure, not a refused login.
+    let down = io::Error::from(io::ErrorKind::ConnectionRefused);
+    assert!(!refused_login(&down));
+    assert!(!refused_login(&io::Error::other("proxy_probe_timeout")));
+    // The reply that carries it has the ready reply's length.
+    assert_eq!(LOGIN_REFUSED.len(), b"{\"ready\":true}\n".len());
+    // The schedule keeps the refusal until the next check succeeds or fails
+    // otherwise, and a change by the person starts over.
+    let now = Instant::now();
+    let mut probes = ProbeSchedule::default();
+    probes.record_refused(now);
+    assert!(probes.refused() && !probes.ready() && !probes.due(now));
+    assert!(probes.due(now + ProbeSchedule::FIRST_RETRY));
+    probes.record(false, now);
+    assert!(!probes.refused());
+    probes.record_refused(now);
+    probes.recheck();
+    assert!(!probes.refused() && probes.due(now));
+}
+
 #[test]
 fn an_idle_working_proxy_is_checked_rarely_and_a_failing_one_with_backoff() {
     let start = Instant::now();

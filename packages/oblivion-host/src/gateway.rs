@@ -53,6 +53,9 @@ struct Status {
     ok: bool,
     configured: bool,
     active: bool,
+    /// The proxy answered and refused the configured login.
+    #[serde(default)]
+    refused: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,6 +66,8 @@ pub struct Observation {
     pub tor: bool,
     pub age_ms: u64,
     pub tor_progress: Option<u8>,
+    #[serde(default)]
+    pub proxy_refused: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +77,8 @@ struct Observed {
     isolated: bool,
     #[serde(default)]
     tor_progress: Option<u8>,
+    #[serde(default)]
+    proxy_refused: bool,
 }
 
 pub fn observation() -> Result<Observation> {
@@ -234,10 +241,12 @@ pub fn change_transport(transport: &Transport) -> Result<()> {
         let status: Status = serde_json::from_slice(&receive(&mut channel)?)
             .map_err(|_| Error("invalid_gateway_status"))?;
         require(status.configured && status.active == active, "gateway_state_mismatch")?;
+        require(status.ok || !status.refused, "proxy_login_refused")?;
         Ok(status.ok)
     })();
     match result {
         Ok(true) => Ok(()),
+        Err(Error("proxy_login_refused")) => Err(Error("proxy_login_refused")),
         Ok(false) => Err(Error("transport_change_blocked")),
         Err(error) => { destroy()?; Err(error) }
     }
@@ -369,6 +378,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         tor,
                         age_ms: observed_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
                         tor_progress: observed.tor_progress.filter(|value| *value <= 100),
+                        proxy_refused: observed.proxy_refused,
                     };
                     send(
                         &mut Channel::new(&client, Duration::from_secs(2)),
@@ -422,8 +432,9 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     observed_at = Instant::now();
                     checked = Instant::now();
                     network_ready = status.ok && observed.isolated && observed.ready;
+                    let refused = !status.ok && observed.proxy_refused;
                     send(&mut Channel::new(&client, Duration::from_secs(5)),
-                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active}))
+                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active,"refused":refused}))
                             .map_err(|_| Error("gateway_encode_failed"))?)?;
                     continue;
                 }
@@ -432,7 +443,14 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                 {
                     send(
                         &mut Channel::new(&client, Duration::from_secs(5)),
-                        b"{\"ok\":false,\"configured\":true,\"active\":false}",
+                        if observed.proxy_refused
+                            && observed_at.elapsed() <= Duration::from_secs(10)
+                        {
+                            b"{\"ok\":false,\"configured\":true,\"active\":false,\"refused\":true}"
+                                .as_slice()
+                        } else {
+                            b"{\"ok\":false,\"configured\":true,\"active\":false}".as_slice()
+                        },
                     )?;
                     continue;
                 }
@@ -581,6 +599,7 @@ fn exchange(stream: &UnixStream, bytes: &[u8], active: bool) -> Result<()> {
 fn configured(stream: &mut Channel<'_>, active: bool) -> Result<()> {
     let status: Status =
         serde_json::from_slice(&receive(stream)?).map_err(|_| Error("invalid_gateway_status"))?;
+    require(status.ok || !status.refused, "proxy_login_refused")?;
     require(status.ok, "gateway_not_ready")?;
     require(
         status.configured && status.active == active,

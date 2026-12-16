@@ -288,6 +288,7 @@ impl Drop for Unreached<'_> {
 /// direct connection: connections keep going to the proxy or fail.
 pub struct ProbeSchedule {
     ready: bool,
+    refused: bool,
     next: Option<Instant>,
     retry: Duration,
 }
@@ -296,6 +297,7 @@ impl Default for ProbeSchedule {
     fn default() -> Self {
         Self {
             ready: false,
+            refused: false,
             next: None,
             retry: ProbeSchedule::FIRST_RETRY,
         }
@@ -311,6 +313,11 @@ impl ProbeSchedule {
 
     pub fn ready(&self) -> bool {
         self.ready
+    }
+
+    /// The last check reached the proxy, which refused its login.
+    pub fn refused(&self) -> bool {
+        self.refused
     }
 
     pub fn due(&self, now: Instant) -> bool {
@@ -332,6 +339,7 @@ impl ProbeSchedule {
 
     pub fn record(&mut self, ready: bool, now: Instant) {
         self.ready = ready;
+        self.refused = false;
         if ready {
             self.retry = Self::FIRST_RETRY;
             self.next = Some(now + Self::KEEPALIVE);
@@ -340,6 +348,26 @@ impl ProbeSchedule {
             self.retry = (self.retry * 2).min(Self::LAST_RETRY);
         }
     }
+
+    /// A failed check in which the proxy answered and refused the login. It
+    /// is retried like any failure, in case the proxy's accounts change.
+    pub fn record_refused(&mut self, now: Instant) {
+        self.record(false, now);
+        self.refused = true;
+    }
+}
+
+/// The probe's reply when the proxy refused the configured user name and
+/// password, or wanted a login that none was configured for. It has the
+/// length of the ready reply, which the supervisor reads whole.
+pub const LOGIN_REFUSED: &[u8; 15] = b"{\"auth\":false}\n";
+
+/// Whether a probe failed because the proxy refused its login.
+pub fn refused_login(error: &io::Error) -> bool {
+    matches!(
+        error.to_string().as_str(),
+        "proxy_authentication_failed" | "proxy_authentication_method_rejected"
+    )
 }
 
 #[cfg(test)]

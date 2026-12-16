@@ -5487,6 +5487,8 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
         .is_ok_and(|status| status.current == Access::Offline)
     {
         "OFFLINE"
+    } else if !observed.ready && observed.proxy_refused {
+        "PROXY LOGIN REFUSED"
     } else if !observed.ready {
         "CONNECTING"
     } else if observed.tor {

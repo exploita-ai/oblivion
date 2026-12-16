@@ -63,6 +63,9 @@ pub fn explain(error: &str) -> String {
         "gateway_start_failed" => {
             "The protected gateway failed to start. The Safe stayed offline."
         }
+        "proxy_login_refused" => {
+            "The proxy refused the user name or password, so this Safe is offline. Check them, then set the proxy again with oblivion network set."
+        }
         "transport_change_blocked" => {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
         }
@@ -632,6 +635,7 @@ mod tests {
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
+        assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe is offline."));
         assert!(explain("insufficient_restore_space").contains("Nothing was imported"));
         assert_eq!(
             explain("invalid_proxy_authentication"),

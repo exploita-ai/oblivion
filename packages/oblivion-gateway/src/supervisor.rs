@@ -202,6 +202,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     transport_blocked = false;
                 }
                 probes.recheck();
+                if result.as_ref().is_err_and(|error| error.to_string() == "proxy_login_refused") {
+                    probes.record_refused(Instant::now());
+                }
                 if result.is_ok()
                     && access != Access::Offline
                     && matches!(selected, Transport::Socks5 { .. })
@@ -336,21 +339,29 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                                 probes.failed();
                             }
                             if probes.due(Instant::now()) {
-                                let ready = Process::start(
+                                match Process::start(
                                     Role::Probe,
                                     Zeroizing::new(serde_json::to_vec(
                                         &serde_json::json!({"probe": transport}),
                                     )?),
-                                )
-                                .is_ok();
-                                probes.record(ready, Instant::now());
+                                ) {
+                                    Ok(_) => probes.record(true, Instant::now()),
+                                    Err(error) if error.to_string() == "proxy_login_refused" => {
+                                        probes.record_refused(Instant::now())
+                                    }
+                                    Err(_) => probes.record(false, Instant::now()),
+                                }
                             }
                             probes.ready()
                         }
                     };
+                // Also after a failed change, which latches the route blocked.
+                let proxy_refused =
+                    !ready && matches!(transport, Transport::Socks5 { .. }) && probes.refused();
                 channel.write(
                     &serde_json::to_vec(
-                        &serde_json::json!({"ready": ready, "isolated": isolated, "tor_progress": progress}),
+                        &serde_json::json!({"ready": ready, "isolated": isolated, "tor_progress": progress,
+                            "proxy_refused": proxy_refused}),
                     )?,
                     grant,
                 )?;
@@ -832,6 +843,9 @@ impl Process {
         channel.write_all(&bytes)?;
         let mut ready = [0; 15];
         channel.read_exact(&mut ready)?;
+        if &ready == oblivion_gateway::egress::LOGIN_REFUSED {
+            return Err(io::Error::other("proxy_login_refused"));
+        }
         if &ready != b"{\"ready\":true}\n" {
             return Err(io::Error::other("invalid_ready"));
         }

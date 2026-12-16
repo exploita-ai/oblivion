@@ -59,8 +59,18 @@ async fn run() -> io::Result<()> {
         serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid_control"))?;
     let credentials = match activation {
         Activation::Probe { probe } => {
-            oblivion_gateway::egress::probe(&probe).await?;
-            control.get_mut().write_all(b"{\"ready\":true}\n").await?;
+            match oblivion_gateway::egress::probe(&probe).await {
+                Ok(()) => control.get_mut().write_all(b"{\"ready\":true}\n").await?,
+                // The person can fix a refused login, so the supervisor
+                // learns it; every other failure stays a plain failure.
+                Err(error) if oblivion_gateway::egress::refused_login(&error) => {
+                    control
+                        .get_mut()
+                        .write_all(oblivion_gateway::egress::LOGIN_REFUSED)
+                        .await?;
+                }
+                Err(error) => return Err(error),
+            }
             return Ok(());
         }
         Activation::Serve(credentials) => credentials,

@@ -743,6 +743,7 @@ fn child_success(output: Output) -> Result<Vec<u8>> {
     if output.status.success() { return Ok(output.stdout); }
     let error = match output.stderr.as_slice() {
         b"gateway_not_ready\n" => "gateway_not_ready",
+        b"proxy_login_refused\n" => "proxy_login_refused",
         b"controller_busy\n" => "controller_busy",
         b"session_changed\n" | b"session_already_open\n" => "session_changed",
         b"parent_safe_changed\n" | b"safe_branch_closing\n" | b"safe_tools_owner_expired\n" => "parent_safe_changed",

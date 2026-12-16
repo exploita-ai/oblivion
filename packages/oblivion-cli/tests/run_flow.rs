@@ -360,6 +360,25 @@ fn protected_start_uses_the_monotonic_retry_window_without_waiting_in_the_test()
     );
     runtime.finished();
     assert!(runtime.events.is_empty());
+    // A proxy that refused its login will not let the Safe connect however
+    // long Oblivion waits, so the start stops at once with the reason.
+    let mut runtime = Runtime::new(vec![
+        status(&active),
+        status(&active),
+        rejected(Operation::StartAgent, "proxy_login_refused"),
+    ]);
+    assert_eq!(
+        run::execute(
+            &mut runtime,
+            options(&["--safe", "GB", "codex"]),
+            run::Context::default()
+        )
+        .unwrap_err()
+        .to_string(),
+        "proxy_login_refused"
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty() && runtime.attached.is_none());
 }
 
 #[test]
