@@ -24,7 +24,7 @@ pub enum Notice<'a> {
     SafeCreated { id: &'a str, title: &'a str },
     StorageCapacity(u64),
     StorageCreated,
-    KeptOpen,
+    KeptOpen { read_only: bool },
     IncompleteStorageReview,
     IncompleteStorageDiscarded,
     BackingRepairReview,
@@ -57,9 +57,14 @@ impl Notice<'_> {
                     "Encrypted archive created. Oblivion asks for its password whenever it is locked."
                 )?
             }
-            Self::KeptOpen => writeln!(
+            Self::KeptOpen { read_only } => writeln!(
                 output,
-                "Oblivion is open. It stays open until you run oblivion lock or the automatic lock closes it."
+                "{}It stays open until you run oblivion lock or the automatic lock closes it.",
+                if read_only {
+                    "Oblivion is open to read only: saved Safes stay closed and are not listed, and nothing you change is saved. Start a temporary Safe with oblivion run --ephemeral AGENT. "
+                } else {
+                    "Oblivion is open. "
+                }
             )?,
             Self::IncompleteStorageReview => writeln!(
                 output,

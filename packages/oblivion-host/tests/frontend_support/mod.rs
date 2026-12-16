@@ -183,7 +183,7 @@ impl run::Runtime for RunTerminal {
             run::Notice::SafeCreated { id, title } => format!("created {id} {title}"),
             run::Notice::StorageCapacity(bytes) => format!("capacity {bytes}"),
             run::Notice::StorageCreated => "storage-created".into(),
-            run::Notice::KeptOpen => "kept-open".into(),
+            run::Notice::KeptOpen { .. } => "kept-open".into(),
             run::Notice::IncompleteStorageReview => "review-incomplete".into(),
             run::Notice::IncompleteStorageDiscarded => "discarded-incomplete".into(),
             run::Notice::BackingRepairReview => "backing-review".into(),

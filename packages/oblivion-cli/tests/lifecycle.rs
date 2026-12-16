@@ -371,7 +371,14 @@ fn a_typed_unlock_outlives_its_command_until_a_lock() {
             storage::execute_standalone(&mut runtime, command(args)).unwrap();
             runtime.finished();
             global(&runtime);
-            assert_eq!(runtime.events.last().unwrap(), "kept-open");
+            assert_eq!(
+                runtime.events.last().unwrap(),
+                if mode == "read-only" {
+                    "kept-open-read-only"
+                } else {
+                    "kept-open"
+                }
+            );
         }
     }
     let mut runtime = Runtime::new(vec![

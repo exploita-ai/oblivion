@@ -315,7 +315,7 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
         "{}",
         match state.app_mode {
             AppMode::RamOnly => "Oblivion is open in memory only. Nothing is saved.",
-            AppMode::ReadOnly => "Oblivion is open to read only. Changes are not saved.",
+            AppMode::ReadOnly => "Oblivion is open to read only: saved Safes stay closed and are not listed, and changes are not saved.",
             _ => "Oblivion is open.",
         }
     )?;

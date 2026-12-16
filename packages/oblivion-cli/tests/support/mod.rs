@@ -130,7 +130,13 @@ impl run::Runtime for Runtime {
             run::Notice::SafeCreated { id, title } => format!("created:{id}:{title}"),
             run::Notice::StorageCapacity(bytes) => format!("capacity:{bytes}"),
             run::Notice::StorageCreated => "storage-created".into(),
-            run::Notice::KeptOpen => "kept-open".into(),
+            run::Notice::KeptOpen { read_only } => {
+                if read_only {
+                    "kept-open-read-only".into()
+                } else {
+                    "kept-open".into()
+                }
+            }
             run::Notice::IncompleteStorageReview => "storage-review".into(),
             run::Notice::IncompleteStorageDiscarded => "storage-discarded".into(),
             run::Notice::BackingRepairReview => "backing-review".into(),

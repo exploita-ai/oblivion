@@ -77,7 +77,9 @@ pub fn execute_standalone<R: Runtime>(runtime: &mut R, command: Command) -> Resu
         Command::Init { reset_incomplete: false, .. } | Command::Unlock { .. } | Command::Ephemeral
     ) {
         global(runtime, Operation::KeepOpen, &[])?;
-        runtime.notice(Notice::KeptOpen)?;
+        runtime.notice(Notice::KeptOpen {
+            read_only: matches!(command, Command::Unlock { read_only: true }),
+        })?;
     }
     Ok(code)
 }
