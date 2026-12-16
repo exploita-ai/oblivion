@@ -78,6 +78,13 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   const selectedId = () => page() === "safes" ? safeIds()[selected()] : undefined
   const safe = () => selectedId() ?? context()
   const safeTitle = () => safe() ? state()?.session_titles[safe()!] ?? `Safe ${safe()!.slice(0, 8)}` : "Choose a Safe"
+  // Each problem with a new Safe name, said before the form closes.
+  const renameProblem = (value: string) => !value ? "Enter a name."
+    : value.trim() !== value ? "Remove the spaces at the start or the end of the name."
+    : Array.from(value).length > 80 || Buffer.byteLength(value) > 256 ? "Use at most 80 characters."
+    : /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Remove control and text-direction characters from the name."
+    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title === value) ? "Another Safe already has this name. Choose another name."
+    : undefined
   const selectedOpen = () => active().find((opened) => opened.id === safe())
   const hostClosing = () => state()?.idle_lock.host?.closing ?? false
   const safeClosing = (id: string | undefined) => state()?.idle_lock.safes.some((entry) => entry.opening.safe_id === id && entry.closing) ?? false
@@ -166,7 +173,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         if (event === "safe-closed-before-exit") closedBeforeExit = true
         else setAgentStartup(event)
       } : undefined, (text) => { reason = text })
-      if (code !== 0) setNotice(closedBeforeExit ? "The Safe locked or closed, so its agent stopped. See Settings (F2)."
+      if (code !== 0) setNotice(closedBeforeExit ? "The Safe closed, so its agent stopped. Not closed by you? See Settings (F2)."
         : agentStartup() === "gateway-failed" ? "The protected connection could not start. The Safe stayed offline."
         : agentStartup() === "gateway-timeout" ? "The protected connection timed out. The Safe stayed offline."
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
@@ -501,7 +508,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
           const alreadyOpen = args[0] === "safe" && args[1] === "open" && (props.overlay || selectedOpen())
           return await execute(alreadyOpen ? [...args, "--already-open"] : args, undefined, false) === 0
         }} back={() => props.overlay ? void leave() : section("safes")} />}</Show>
-      <Show when={page() === "rename" || page() === "grow"}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? !value.trim() || value.trim() !== value ? "Enter a name without leading or trailing spaces." : undefined : !/^\d+$/.test(value) || Number(value) < 512 ? "Enter a capacity of at least 512 MiB." : undefined }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
+      <Show when={page() === "rename" || page() === "grow"}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? renameProblem(value) : !/^\d+$/.test(value) || Number(value) < 512 ? "Enter a capacity of at least 512 MiB." : undefined }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
       <Show when={["safes", "settings", "name", "agents", "lock"].includes(page())}>
       <Show when={page() === "name"} fallback={<Menu title={page() === "settings" ? "Settings" : page() === "lock" ? "Close and lock" : page() === "agents" ? "Choose an agent" : state()?.app_open ? items().length > 1 ? `Your Safes (${items().length})` : "Your Safes" : "Welcome to Oblivion"}
         description={page() === "settings" ? `${safeTitle()} · Automatic lock applies to every Safe.` : page() === "agents" ? target() ? `${state()?.session_titles[target()!] ?? target()!.slice(0, 8)} · Shared files, independent agent conversations\nEnter starts a new conversation. C continues the highlighted agent's latest saved conversation.` : ephemeral() ? "Create a Safe that exists only in RAM. Its contents are discarded when closed." : `${safeName() ?? "New Safe"} · Own password, encrypted files, online through Tor.` : page() === "lock" ? "A lock closes every Safe, wherever its agent was started." : state()?.app_open ? "Choose a Safe to continue, or create a separate environment." : props.liveStorage ? `${props.liveStorage === "ephemeral" ? "RAM-only Live run. Persistent storage is not attached." : "Persistent Live run. Encrypted data stays on the selected boot device."} ${canChooseLiveStorage() ? "Use Change storage mode below to choose again." : "Close active work and complete recovery before changing modes."}` : "Encrypted Safes for your coding agents, online through Tor. Choose how to keep your work."}

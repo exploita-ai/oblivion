@@ -41,7 +41,8 @@ export function NativePassword(props: {
   const generation = createMemo(() => props.opening ? `${props.opening}/${props.safe?.id ?? ""}` : undefined)
   const current = () => status()?.transactions.find((entry) => entry.transaction === transaction())
   const fresh = () => !!status() && status()!.host_opening === props.opening && !error() && now() - received() <= 10_000
-  const pendingFamily = () => status()?.transactions.some((entry) => entry.outcome === "pending" && entry.members.some((member) => member.safe_id === props.safe?.id))
+  const pendingEntry = () => status()?.transactions.find((entry) => entry.outcome === "pending" && entry.members.some((member) => member.safe_id === props.safe?.id))
+  const pendingFamily = () => !!pendingEntry()
   let pending = false
   let stopped = false
 
@@ -174,7 +175,8 @@ export function NativePassword(props: {
 
   const label = (outcome: z.infer<typeof entrySchema>["outcome"]) => outcome === "pending" ? "Not finished" : outcome === "complete" ? "Completed" : "Undone"
   const confirmationCount = () => { const value = confirmation(); return value?.kind === "change" ? value.plan.members.length : value?.entry.members.length ?? 0 }
-  const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? []
+  // While a change is unfinished there is no new plan: show the Safes in that change.
+  const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? pendingEntry()?.members ?? []
   const items = () => page() === "recovery" ? (status()?.transactions ?? []).map((entry) => ({
     name: `Password change ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `For ${entry.members.map((member) => member.title).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
     run: () => { setTransaction(entry.transaction); setPage("members"); setSelected(0); setArea("list") },
@@ -218,7 +220,9 @@ export function NativePassword(props: {
     <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password change · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
       description={page() === "recovery" ? "Password changes made in this archive. One that did not finish must be completed or undone."
         : page() === "members" ? `Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
-        : `${props.safe?.name ?? "Choose a persistent Safe"} · The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`}
+        : `${props.safe?.name ?? "Choose a persistent Safe"} · ${pendingEntry() ? `A password change for the Safes listed here (${shownMembers().length}) did not finish. Open Recovery (T) to complete or undo it.`
+          : plan() ? `The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`
+          : "The new password applies to this Safe and the ones created from it. Backups you exported keep their old password."}`}
       items={items()} selected={selected()} change={setSelected} focused={area() === "list"} disabled={working() || loading()}
       choose={(index) => items()[index]?.run()} toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}
       actions={page() === "recovery"} empty={page() === "recovery" ? "No password changes yet." : "No Safe to show."} />}>

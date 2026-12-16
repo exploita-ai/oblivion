@@ -89,7 +89,7 @@ test("agent startup stays in a progress modal and reports the protected connecti
 })
 
 test.each([
-  ["confirmed closure", true, undefined, "The Safe locked or closed, so its agent stopped. See Settings (F2)."],
+  ["confirmed closure", true, undefined, "The Safe closed, so its agent stopped. Not closed by you? See Settings (F2)."],
   ["guest exit", false, undefined, "The command ended with status 1."],
   ["a launcher error", false, "Wrong password.", "Wrong password."],
 ] as const)("the manager reports %s separately after returning from an agent", async (_name, closed, reason, notice) => {
@@ -337,5 +337,34 @@ test("settings delete one closed Safe and report a cancelled deletion", async ()
     await app.mockInput.pressKey("F2")
     await app.renderOnce()
     expect(app.captureCharFrame()).not.toContain(initial.session_titles[initial.sessions[0]]!)
+  } finally { await app.dispose() }
+})
+
+test("renaming a Safe says what is wrong with the name and keeps the form open", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => { commands.push(args); return fixture.run(args, report, explain) } }} />, { width: 100, height: 30, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Rename Safe")
+    for (let index = 0; index < 12; index++) await app.mockInput.pressBackspace()
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Enter a name.")
+    expect(app.captureCharFrame()).not.toContain("leading or trailing")
+    await app.mockInput.typeText("Development")
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    // A name in use is refused in the form, which stays open.
+    expect(app.captureCharFrame()).toContain("Another Safe already has this name.")
+    expect(app.captureCharFrame()).toContain("Rename Safe")
+    expect(commands.filter((args) => args[1] === "rename")).toEqual([])
   } finally { await app.dispose() }
 })

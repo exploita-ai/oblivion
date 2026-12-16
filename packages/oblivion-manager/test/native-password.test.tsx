@@ -156,6 +156,20 @@ test.each([[80, 24], [160, 50]])("Settings can recover a password-fenced Safe wi
   } finally { await app.dispose() }
 })
 
+test("an unfinished change lists its Safes instead of counting none", async () => {
+  const state = fixture()
+  state.setRecords([state.entry("pending")])
+  const app = await testRender(() => <NativePassword safe={{ id: state.members[0].safe_id, name: "Research", persistent: true, closed: true }} opening={host} openIds={state.openIds()} writable runtime={state.runtime} run={state.run} back={() => {}} />, { width: 120, height: 30, kittyKeyboard: true })
+  try {
+    await visible(app, "listed here (3) did not finish")
+    expect(app.captureCharFrame()).toContain("Family member 02")
+    expect(app.captureCharFrame()).not.toContain("(0)")
+    expect(app.captureCharFrame()).not.toContain("No Safe to show")
+    // No new plan is read while a change is unfinished.
+    expect(state.queries).toEqual([["safe", "password", "status", "--json"]])
+  } finally { await app.dispose() }
+})
+
 test.each(["complete", "rollback"] as const)("pending recovery requires member review and fresh status before %s", async (direction) => {
   const state = fixture()
   state.setRecords([state.entry("pending")])
