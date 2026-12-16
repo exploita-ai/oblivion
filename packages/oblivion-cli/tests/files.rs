@@ -504,3 +504,41 @@ fn an_import_cut_by_a_lock_says_how_to_check_and_remove_its_unfinished_copy() {
         oblivion_cli::files::import_cut_by_lock("controller_busy", &safe, &operation).is_none()
     );
 }
+
+#[test]
+fn a_copy_status_says_what_happened_and_what_can_be_done() {
+    let status = |state: &str, can_recover: bool, can_discard: bool| {
+        serde_json::from_value::<oblivion_transfer::native_files::Status>(serde_json::json!({
+            "operation_id": "1".repeat(32), "safe_id": "2".repeat(32), "opening": "3".repeat(32),
+            "source_opening": "4".repeat(32), "state": state, "receipt": null,
+            "can_recover": can_recover, "can_discard": can_discard,
+        }))
+        .unwrap()
+    };
+    let discard = format!(
+        "oblivion files discard --safe {} --operation {}",
+        "2".repeat(32),
+        "1".repeat(32)
+    );
+    assert_eq!(
+        oblivion_cli::files::describe(&status("incomplete", false, true)),
+        format!(
+            "This copy stopped before it finished. Nothing was published. Remove it with {discard}."
+        )
+    );
+    assert!(
+        oblivion_cli::files::describe(&status("ready", true, true))
+            .contains("oblivion files recover --safe")
+    );
+    assert_eq!(
+        oblivion_cli::files::describe(&status("discarded", false, false)),
+        "This copy was removed. Nothing was published."
+    );
+    assert!(
+        oblivion_cli::files::parse(&["status".into(), "--safe".into(), "GB".into()])
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("oblivion files transfers --safe SAFE")
+    );
+}

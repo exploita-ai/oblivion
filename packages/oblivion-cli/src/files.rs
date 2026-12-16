@@ -244,7 +244,9 @@ pub fn parse(args: &[String]) -> Result<Option<Command>> {
                 "discard" => Action::Discard,
                 _ => Action::Status,
             };
-            let operation = operation_id.ok_or("Choose an operation ID")?;
+            let operation = operation_id.ok_or(
+                "Choose a copy with --operation ID. oblivion files transfers --safe SAFE lists the copies of a Safe.",
+            )?;
             match usb {
                 Some(device) => CommandAction::Usb {
                     device,
@@ -480,11 +482,39 @@ pub fn execute<B: Backend>(
             let result = backend.manage(&opening, &operation, action, destination.as_deref())?;
             result.validate(&operation, &target.safe_id, &opening.nonce)?;
             writeln!(output, "{}", serde_json::to_string(&result)?)?;
+            // Standard output stays JSON for scripts; the person reads this.
+            writeln!(diagnostics, "{}", describe(&result))?;
         }
         CommandAction::List(_) => unreachable!("listing handled before opening admission"),
         CommandAction::Usb { .. } => unreachable!("USB operation handled by the Live launcher"),
     }
     Ok(0)
+}
+
+/// What a file copy's recorded state means, and what can be done with it.
+pub fn describe(status: &oblivion_transfer::native_files::Status) -> String {
+    use oblivion_transfer::native_files::State;
+    let manage = |action: &str| {
+        format!(
+            "oblivion files {action} --safe {} --operation {}",
+            status.safe_id, status.operation_id
+        )
+    };
+    match status.state {
+        State::Unknown => "This Safe has no record of this copy.".into(),
+        State::Incomplete if status.can_discard => format!(
+            "This copy stopped before it finished. Nothing was published. Remove it with {}.",
+            manage("discard")
+        ),
+        State::Incomplete => "This copy stopped before it finished. Nothing was published.".into(),
+        State::Ready => format!(
+            "This copy finished and was checked, but its files are not in the Safe yet. Publish them with {}, or remove the copy with {}.",
+            manage("recover"),
+            manage("discard")
+        ),
+        State::Published => "This copy finished and its files are in the Safe.".into(),
+        State::Discarded => "This copy was removed. Nothing was published.".into(),
+    }
 }
 
 pub fn write_directory_page(output: &mut impl Write, page: &browser::Page) -> std::io::Result<()> {
