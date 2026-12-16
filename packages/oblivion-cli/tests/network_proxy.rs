@@ -425,7 +425,7 @@ fn network_scopes_transport_and_raw_status_and_chooses_persistence_from_app_mode
             json!({"username":"PRIVATE_USER","password":"PRIVATE_PASSWORD"})
         );
         let diagnostics = String::from_utf8(diagnostics).unwrap();
-        assert!(diagnostics.contains("requests will be interrupted"));
+        assert!(diagnostics.contains("requests were interrupted"), "{diagnostics}");
         assert!(!diagnostics.contains("PRIVATE_"));
     }
 }
@@ -1129,11 +1129,31 @@ fn choosing_a_missing_proxy_profile_changes_nothing_and_announces_nothing() {
         &mut diagnostics,
     )
     .unwrap();
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
     assert!(
-        String::from_utf8(diagnostics)
-            .unwrap()
-            .contains("Changing transport")
+        diagnostics
+            .contains("Changed the transport of Safe \"GB\". Its active network requests were interrupted."),
+        "{diagnostics}"
     );
+
+    // M-212: a Safe opened without a network device had nothing to
+    // interrupt; it is told when the transport applies instead.
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        profiles(&["Office"]),
+        String::new(),
+        r#"{"network_status":{"label":"OFFLINE · NO NETWORK DEVICE"},"safe_access":{"current":"offline"}}"#.into(),
+    ]);
+    let mut diagnostics = vec![];
+    network::execute(
+        &mut runtime,
+        network::parse(&args(&["set", "--safe", "GB", "--proxy-profile", "Office"])).unwrap(),
+        &mut vec![],
+        &mut diagnostics,
+    )
+    .unwrap();
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(!diagnostics.contains("interrupted"), "{diagnostics}");
     assert_eq!(
         serde_json::from_slice::<Value>(&runtime.sent[2].body).unwrap(),
         json!({"action":"select","name":"Office"})

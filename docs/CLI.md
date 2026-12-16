@@ -107,6 +107,15 @@ transport or policy on launch, put `--tor`, `-x socks5h://HOST:PORT`,
 to change one setting at a time on an already open Safe. Tor and SOCKS5 carry
 TCP traffic without direct fallback.
 
+A transport chosen on launch with `run` is saved for that Safe, and Oblivion
+says so: the Safe uses it also the next times it opens, until `network set`
+changes it. In `network status --json`, `egress.selected` is the transport the
+Safe is set to use and `egress.in_use` the one carrying its traffic now; while
+the network is not ready, for example while Tor connects or a proxy fails,
+`in_use` is empty and the Safe is offline. A proxy that accepts the connection
+but never answers leaves the Safe offline too, and Oblivion says that the proxy
+did not answer.
+
 ### Allow and block rules
 
 Rules belong to one Safe and apply to every agent, shell and tool in it. Change

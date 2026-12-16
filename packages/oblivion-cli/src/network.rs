@@ -231,11 +231,6 @@ pub fn execute<R: run::Runtime>(
                     Some(request) => proxy::complete(request, runtime)?,
                     None => proxy::read_hidden(runtime)?,
                 };
-                writeln!(
-                    diagnostics,
-                    "Changing transport for Safe {}. Its active network requests will be interrupted.",
-                    &id[..8]
-                )?;
                 let change = if save {
                     oblivion_transport::egress::Command::Save { transport }
                 } else {
@@ -249,11 +244,6 @@ pub fn execute<R: run::Runtime>(
             Change::Profile(name) => {
                 // Say that the profile is missing before announcing a change.
                 run::require_proxy_profile(runtime, &name)?;
-                writeln!(
-                    diagnostics,
-                    "Changing transport for Safe {}. Its active network requests will be interrupted.",
-                    &id[..8]
-                )?;
                 (
                     Operation::ProxyProfiles,
                     Zeroizing::new(serde_json::to_vec(
@@ -390,6 +380,17 @@ pub fn execute<R: run::Runtime>(
             )?;
         }
         return Ok(0);
+    }
+    // Said after the change, from the Safe's state: a Safe opened without a
+    // network device had no requests to interrupt (M-212).
+    if transport_changed
+        && decode::<NetworkStatus>(&status)?.network_status.label != "OFFLINE · NO NETWORK DEVICE"
+    {
+        writeln!(
+            diagnostics,
+            "Changed the transport of Safe {}. Its active network requests were interrupted.",
+            state.shown_name(&id)
+        )?;
     }
     if command.json {
         writeln!(output, "{status}")?;
