@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -267,14 +267,78 @@ impl<'a> Repository<'a> {
         require(bytes.len() as u64 <= LIMIT, "family_journal_limit")?;
         let temporary = self.root.join(format!("{}.pending", journal.transaction));
         if temporary.try_exists().map_err(|_| Error("family_journal_unavailable"))? {
-            storage::trusted_file(&temporary)?;
+            let stale = writable(&temporary)?;
             fs::remove_file(&temporary).map_err(|_| Error("family_journal_unavailable"))?;
+            let _ = overwrite(&stale);
         }
+        // A pending journal holds every member's old password wrapper. The
+        // file that replaces it frees its blocks, so its content is zeroed
+        // once the new journal is durable: the old password must not open
+        // the Safes from free space of the current archive.
+        let target = self.root.join(format!("{}.json", journal.transaction));
+        let previous = if target.try_exists().map_err(|_| Error("family_journal_unavailable"))? { Some(writable(&target)?) } else { None };
         let mut file = OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&temporary).map_err(|_| Error("family_journal_unavailable"))?;
         file.write_all(&bytes).and_then(|()| file.sync_all()).map_err(|_| Error("family_journal_unavailable"))?;
-        fs::rename(&temporary, self.root.join(format!("{}.json", journal.transaction))).map_err(|_| Error("family_journal_unavailable"))?;
-        File::open(self.root).and_then(|directory| directory.sync_all()).map_err(|_| Error("family_journal_unavailable"))
+        fs::rename(&temporary, &target).map_err(|_| Error("family_journal_unavailable"))?;
+        File::open(self.root).and_then(|directory| directory.sync_all()).map_err(|_| Error("family_journal_unavailable"))?;
+        // The change itself is durable here: a failed overwrite must not
+        // report it as failed.
+        if let Some(previous) = previous { let _ = overwrite(&previous); }
+        Ok(())
+    }
+}
+
+/// Opens a journal file to overwrite it, with the same checks as reading it.
+fn writable(path: &Path) -> Result<File> {
+    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path).map_err(|_| Error("family_journal_unavailable"))?;
+    let meta = file.metadata().map_err(|_| Error("metadata_failed"))?;
+    require(meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0 && meta.nlink() == 1, "unsafe_file")?;
+    Ok(file)
+}
+
+/// Zeroes a file's content in place (ext4 overwrites allocated blocks) and
+/// waits until it is on disk.
+fn overwrite(file: &File) -> std::io::Result<()> {
+    let length = file.metadata()?.len();
+    let zeros = [0u8; 65536];
+    let mut offset = 0;
+    while offset < length {
+        let count = (length - offset).min(zeros.len() as u64) as usize;
+        file.write_all_at(&zeros[..count], offset)?;
+        offset += count as u64;
+    }
+    file.sync_all()
+}
+
+#[cfg(test)]
+mod overwrite_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_replaced_journal_is_zeroed_where_it_was_stored() {
+        let root = std::env::temp_dir().join(format!("oblivion-journal-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("journal.json");
+        let wrapper = br#"{"old":{"wrapped_capability":[1,2,3]}}"#.repeat(5000);
+        fs::write(&path, &wrapper).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        // A second handle on the same inode sees what stays on disk after the
+        // rename that replaces the journal unlinks it.
+        let mut witness = File::open(&path).unwrap();
+        let previous = writable(&path).unwrap_or_else(|error| panic!("{}", error.0));
+        fs::write(root.join("next.json"), b"{}").unwrap();
+        fs::rename(root.join("next.json"), &path).unwrap();
+        overwrite(&previous).unwrap();
+        let mut left = Vec::new();
+        witness.read_to_end(&mut left).unwrap();
+        assert_eq!(left.len(), wrapper.len());
+        assert!(left.iter().all(|byte| *byte == 0));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(writable(&path).err().unwrap().0, "unsafe_file");
+        fs::remove_dir_all(&root).unwrap();
     }
 }
 
