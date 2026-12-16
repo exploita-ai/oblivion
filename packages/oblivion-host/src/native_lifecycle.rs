@@ -52,9 +52,9 @@ impl Phase {
     fn admitting(self) -> Result<()> {
         match self {
             Self::Starting | Self::Ready => Ok(()),
-            Self::Quiescing | Self::StopRequested => Err("Runtime is closing. Wait, or run oblivion runtime stop followed by oblivion runtime recover.".into()),
-            Self::Recovery => Err("Runtime shutdown could not be verified. Run oblivion runtime stop, then oblivion runtime recover before opening another client.".into()),
-            Self::Stopping => Err("Runtime is stopping. Wait, then run oblivion runtime recover if disconnected sockets remain.".into()),
+            Self::Quiescing | Self::StopRequested => Err("Oblivion is closing. Wait a few seconds, then run the command again. If it keeps saying this, run oblivion runtime stop, then oblivion runtime recover.".into()),
+            Self::Recovery => Err("Oblivion could not confirm that its last stop finished. Run oblivion runtime stop, then oblivion runtime recover, then run the command again.".into()),
+            Self::Stopping => Err("Oblivion is still stopping. Wait a few seconds, then run the command again. If it keeps saying this, run oblivion runtime recover.".into()),
         }
     }
 }
