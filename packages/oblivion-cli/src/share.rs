@@ -172,10 +172,13 @@ where
             sources.close_source()?;
         }
         package.validate()?;
+        let count = match package.safes.len() {
+            1 => "1 Safe".to_owned(),
+            count => format!("{count} Safes"),
+        };
         writeln!(
             sources.diagnostics,
-            "Share {} Safe(s). Provider credential stores and OS customizations are excluded. Content scanning is best effort.",
-            package.safes.len()
+            "Share {count}. Provider credential stores and OS customizations are excluded. Content scanning is best effort."
         )?;
         if let Some(settings) = &package.settings {
             writeln!(
@@ -377,7 +380,12 @@ where
                     input => match review::exclude(input, &mut edited, &current.1, &current.0) {
                         Some(added) => {
                             changes += added;
-                            writeln!(self.diagnostics, "{changes} exclusion(s) staged.")?;
+                            let noun = if changes == 1 {
+                                "exclusion"
+                            } else {
+                                "exclusions"
+                            };
+                            writeln!(self.diagnostics, "{changes} {noun} staged.")?;
                         }
                         None => writeln!(
                             self.diagnostics,
