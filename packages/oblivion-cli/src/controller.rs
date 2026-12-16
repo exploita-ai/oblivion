@@ -411,7 +411,7 @@ pub fn execute<C: Controller>(
                 .open_sessions
                 .iter()
                 .find(|opened| opened.id.as_deref() == Some(&id))
-                .ok_or("Safe is already locked")?;
+                .ok_or_else(|| format!("Safe {} is already closed.", state.shown_name(&id)))?;
             controller.request(Call {
                 operation: Operation::Close,
                 slot: Some(opened.slot),

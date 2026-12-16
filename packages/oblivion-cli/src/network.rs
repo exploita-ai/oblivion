@@ -56,7 +56,9 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
                     return Err("Use network set to change the selected transport or policy");
                 }
                 if change.is_some() {
-                    return Err("Choose either a transport or a policy for this change");
+                    return Err(
+                        "Change the policy and the transport with two commands: oblivion network set --safe SAFE --policy POLICY, then oblivion network set --safe SAFE with --tor, -x or --proxy-profile.",
+                    );
                 }
                 change = Some(match value.as_str() {
                     "--tor" => Change::Transport(Some(proxy::Request::Ready(
@@ -83,7 +85,9 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
         }
     }
     if action == Some("set") && change.is_none() {
-        return Err("Choose either a transport or a policy for this change");
+        return Err(
+            "Choose what to change: --policy open-internet, strict or offline, or a transport with --tor, -x or --proxy-profile.",
+        );
     }
     if stdin {
         let request = match change {

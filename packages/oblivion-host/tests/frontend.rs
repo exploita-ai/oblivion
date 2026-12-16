@@ -708,7 +708,7 @@ fn common_close_refuses_ambiguous_names_and_closed_safes_before_any_mutation() {
             if ambiguous {
                 "Ambiguous Safe name. Use its full identifier."
             } else {
-                "Safe is already locked"
+                "Safe \"GB\" is already closed."
             }
         );
         server.join().unwrap();
@@ -861,7 +861,7 @@ fn the_compiled_launcher_checks_storage_network_and_proxy_commands_before_runtim
             vec![
                 "network", "set", "--safe", "GB", "--tor", "--policy", "offline",
             ],
-            "Choose either a transport or a policy for this change",
+            "Change the policy and the transport with two commands: oblivion network set --safe SAFE --policy POLICY, then oblivion network set --safe SAFE with --tor, -x or --proxy-profile.",
         ),
         (
             vec!["proxy", "remove", "../PRIVATE_CANARY"],

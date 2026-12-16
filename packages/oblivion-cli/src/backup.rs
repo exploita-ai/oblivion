@@ -93,6 +93,19 @@ where
             {
                 return Err("Close the Safe before exporting its personal backup".into());
             }
+            // An existing folder would read as "a file with this name exists".
+            if std::path::Path::new(&path).is_dir() {
+                return Err(format!(
+                    "{} is a folder. Name the backup file inside it, for example {}. Nothing was changed.",
+                    crate::file_review::shown(&path),
+                    crate::file_review::shown(
+                        &std::path::Path::new(&path)
+                            .join(format!("{safe}.luks"))
+                            .to_string_lossy()
+                    )
+                )
+                .into());
+            }
             let destination = runtime.prepare_export(&path)?;
             let slot = crate::run::free_slot(runtime, &state)?;
             writeln!(
