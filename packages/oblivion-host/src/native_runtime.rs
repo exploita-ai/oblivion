@@ -1535,11 +1535,33 @@ fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Resul
     fs::File::open(root)?.sync_all()?;
     let changed = uninstall || releases + boot_files + retained > 0;
     if changed {
-        eprintln!(
-            "Removed {releases} verified desktop releases and {boot_files} boot files; retained {retained} unverified entries. Encrypted data was preserved."
-        );
+        eprintln!("{}", collected(uninstall, releases, boot_files, retained));
     }
     Ok(changed)
+}
+
+/// What a cleanup or an uninstallation removed, in words a person reads.
+fn collected(uninstall: bool, releases: usize, boot_files: usize, retained: usize) -> String {
+    let count = |count: usize, one: &str, many: &str| {
+        format!("{count} {}", if count == 1 { one } else { many })
+    };
+    let removed = format!(
+        "{} and {}",
+        count(releases, "software release", "software releases"),
+        count(boot_files, "boot file", "boot files")
+    );
+    let mut text = if uninstall {
+        format!("Oblivion was uninstalled: removed {removed}. Your encrypted data was kept; install Oblivion again to use it.")
+    } else {
+        format!("Removed {removed} that are no longer used. Your encrypted data was kept.")
+    };
+    if retained > 0 {
+        text.push_str(&format!(
+            " {} that Oblivion does not recognize stayed in place.",
+            count(retained, "entry", "entries")
+        ));
+    }
+    text
 }
 
 fn collect(uninstall: bool) -> Result<()> {
@@ -3217,6 +3239,14 @@ mod tests {
         let config = fs::read(fixture.0.join("runtime.json")).unwrap();
         let plan = cleanup_plan(&fixture.0, &desktop, &current, false, None).unwrap();
         assert_eq!((plan.releases, plan.boot_files, plan.retained), (1, 3, 2));
+        assert_eq!(
+            collected(false, 1, 3, 2),
+            "Removed 1 software release and 3 boot files that are no longer used. Your encrypted data was kept. 2 entries that Oblivion does not recognize stayed in place."
+        );
+        assert_eq!(
+            collected(true, 2, 1, 0),
+            "Oblivion was uninstalled: removed 2 software releases and 1 boot file. Your encrypted data was kept; install Oblivion again to use it."
+        );
         plan.remove().unwrap();
         assert!(!desktop.releases().join(old_id).exists());
         assert!(
