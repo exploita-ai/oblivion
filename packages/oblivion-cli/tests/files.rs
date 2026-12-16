@@ -527,6 +527,10 @@ fn an_import_cut_by_a_lock_says_how_to_check_and_remove_its_unfinished_copy() {
         "general_not_writable",
         "failed to fill whole buffer",
         "Connection reset by peer (os error 104)",
+        // macOS words a stopped controller differently.
+        "Connection reset by peer (os error 54)",
+        "Connection refused (os error 61)",
+        "Connection refused (os error 111)",
     ] {
         let text = oblivion_cli::files::import_cut_by_lock(code, &safe, &operation).unwrap();
         assert!(text.starts_with("Oblivion stopped, was locked, or the Safe was closed"));

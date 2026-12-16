@@ -774,6 +774,56 @@ fn an_unfinished_export_says_no_file_was_saved_and_a_lock_needs_no_cleanup_revie
 }
 
 #[test]
+fn a_restore_cut_by_a_stop_says_so_in_one_sentence() {
+    // The texts of a stopped controller on Linux and macOS.
+    for stopped in [
+        "Connection refused (os error 61)",
+        "Connection refused (os error 111)",
+        "Connection reset by peer (os error 54)",
+        "Broken pipe (os error 32)",
+        "general_not_open",
+    ] {
+        let mut runtime = Runtime::copy(vec![state("persistent"), preparation(false)]);
+        runtime.endpoint.as_mut().unwrap().fault = Some("receipt-count");
+        runtime.responses.push_back(Err(stopped));
+        let mut diagnostics = vec![];
+        let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
+        let error = backup::run(&mut runtime, command, &mut vec![], &mut diagnostics)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            format!(
+                "Oblivion stopped or was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {TRANSACTION}; remove an unfinished copy with `oblivion backup discard {TRANSACTION}`."
+            ),
+            "{stopped}"
+        );
+        // Only the lines printed while it copied: no review, no raw error.
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert!(
+            diagnostics.ends_with("Copying and checking the backup. This can take a minute.\n"),
+            "{stopped}: {diagnostics}"
+        );
+        assert_eq!(
+            runtime.sent.last().unwrap().operation,
+            Operation::BackupCancel
+        );
+    }
+    // A cleanup that failed for another reason still says so.
+    let mut runtime = Runtime::copy(vec![state("persistent"), preparation(false)]);
+    runtime.endpoint.as_mut().unwrap().fault = Some("receipt-count");
+    runtime.responses.push_back(Err("backup_busy"));
+    let mut diagnostics = vec![];
+    let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
+    assert!(backup::run(&mut runtime, command, &mut vec![], &mut diagnostics).is_err());
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(
+        diagnostics.contains("do not repeat") && diagnostics.contains("needs review"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
     let mut runtime = Runtime::copy(vec![state("persistent")]);
     runtime.endpoint.as_mut().unwrap().bytes = 2 * 1024 * 1024 * 1024;

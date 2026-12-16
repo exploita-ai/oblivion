@@ -505,12 +505,16 @@ pub fn finish_attempt<C: Controller>(
 pub const EXPORT_STOPPED: &str = "Backup export stopped. No backup file was saved.";
 
 /// Answers to the cleanup request when Oblivion was locked or stopped while
-/// the copy ran: the cleanup then cannot run, and needs no review.
-const ENDED_BY_LOCK: [&str; 7] = [
+/// the copy ran: the cleanup then cannot run, and needs no review. The
+/// connection texts are those of Linux, macOS and Windows.
+const ENDED_BY_LOCK: [&str; 10] = [
     "general_not_writable",
     "general_not_open",
     "failed to fill whole buffer",
     "Connection reset by peer (os error 104)",
+    "Connection reset by peer (os error 54)",
+    "Connection refused (os error 111)",
+    "Connection refused (os error 61)",
     "Broken pipe (os error 32)",
     "The pipe has been ended. (os error 109)",
     "An existing connection was forcibly closed by the remote host. (os error 10054)",
@@ -533,32 +537,29 @@ fn attempt<C: Controller>(
         return result;
     };
     let error = error.to_string();
-    if kind == Kind::Import {
-        match error.as_str() {
-            "family_unlock_failed"
-            | "volume_unlock_failed"
-            | "Password entry cancelled"
-            | "Password is empty" => writeln!(
-                diagnostics,
-                "The encrypted copy is kept. Try the password again with `oblivion backup finish {transaction}`, or remove the copy with `oblivion backup discard {transaction}`."
-            )?,
-            "safe_already_exists" => writeln!(
-                diagnostics,
-                "Remove the unused copy with `oblivion backup discard {transaction}`."
-            )?,
-            // Refused before any copy: the explanation says nothing was imported.
-            "insufficient_restore_space" => {}
-            // Nothing was restored, so nothing is uncertain.
-            "invalid_session_size" => writeln!(
-                diagnostics,
-                "Nothing was restored. Remove the copy with `oblivion backup discard {transaction}`."
-            )?,
-            _ => writeln!(
-                diagnostics,
-                "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
-            )?,
-        }
-    }
+    // What to do next with an import, said once the cleanup shows whether
+    // Oblivion itself stopped.
+    let next = match error.as_str() {
+        _ if kind != Kind::Import => None,
+        "family_unlock_failed"
+        | "volume_unlock_failed"
+        | "Password entry cancelled"
+        | "Password is empty" => Some(format!(
+            "The encrypted copy is kept. Try the password again with `oblivion backup finish {transaction}`, or remove the copy with `oblivion backup discard {transaction}`."
+        )),
+        "safe_already_exists" => Some(format!(
+            "Remove the unused copy with `oblivion backup discard {transaction}`."
+        )),
+        // Refused before any copy: the explanation says nothing was imported.
+        "insufficient_restore_space" => None,
+        // Nothing was restored, so nothing is uncertain.
+        "invalid_session_size" => Some(format!(
+            "Nothing was restored. Remove the copy with `oblivion backup discard {transaction}`."
+        )),
+        _ => Some(format!(
+            "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
+        )),
+    };
     // Another short request, such as the activity that a key sends, can
     // hold the controller for a moment: retry for up to three seconds.
     let mut attempts = 0;
@@ -593,11 +594,13 @@ fn attempt<C: Controller>(
             )?;
         }
     } else if locked {
-        writeln!(
-            diagnostics,
-            "Oblivion stopped or was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {transaction}."
-        )?;
-        return result;
+        // One sentence: the copy's own error is only the stop seen again.
+        return Err(format!(
+            "Oblivion stopped or was locked before the restore finished. After you unlock it, `oblivion backup status` shows what is left of {transaction}; remove an unfinished copy with `oblivion backup discard {transaction}`."
+        )
+        .into());
+    } else if let Some(next) = next {
+        writeln!(diagnostics, "{next}")?;
     }
     if let Some(error) = cancelled {
         writeln!(
