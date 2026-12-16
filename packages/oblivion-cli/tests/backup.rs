@@ -671,11 +671,28 @@ fn malformed_preparation_and_insufficient_import_capacity_cancel_only_the_prepar
         );
         assert_eq!(runtime.endpoint.as_ref().unwrap().hooks.len(), 1);
     }
-    let mut runtime = Runtime::copy(vec![state("persistent"), preparation(false), json!(null)]);
+    // A restore stopped at its password still holds room: name it.
+    let unfinished = "d".repeat(32);
+    let mut runtime = Runtime::copy(vec![
+        state("persistent"),
+        preparation(false),
+        json!({"transactions":[{"transaction":unfinished,"slot":1,"kind":"import","safe_id":null,
+            "bytes":33554432,"outcome":"copied","active":false}]}),
+        json!(null),
+    ]);
     runtime.endpoint.as_mut().unwrap().bytes *= 2;
+    let mut diagnostics = vec![];
+    let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
     assert_eq!(
-        copy(&mut runtime, false).unwrap_err().to_string(),
+        backup::run(&mut runtime, command, &mut vec![], &mut diagnostics)
+            .unwrap_err()
+            .to_string(),
         "insufficient_restore_space"
+    );
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .contains(&format!("oblivion backup discard {unfinished}"))
     );
     assert_eq!(runtime.endpoint.as_ref().unwrap().hooks, ["prepare-import"]);
     assert!(runtime.prompts.is_empty());

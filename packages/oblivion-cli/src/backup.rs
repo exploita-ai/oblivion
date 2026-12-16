@@ -157,7 +157,7 @@ where
             if !valid_id(&prepared.transaction) {
                 return Err("invalid_backup_preparation".into());
             }
-            let result = (|| {
+            let result: Result<i32> = (|| {
                 if !backup::volume_size(prepared.maximum) {
                     return Err("invalid_backup_preparation".into());
                 }
@@ -176,10 +176,41 @@ where
                 writeln!(diagnostics, "Safe {} restored offline.", finished.safe_id)?;
                 Ok(0)
             })();
+            if matches!(&result, Err(error) if error.to_string() == "insufficient_restore_space") {
+                unfinished_imports(runtime, &prepared.transaction, diagnostics)?;
+            }
             finish_attempt(runtime, &prepared.transaction, slot, result, diagnostics)
         }
         Command::Control(_) => unreachable!("management commands return before copy preparation"),
     }
+}
+
+/// A restore stopped before its password keeps its copy, which holds room in
+/// the archive. Name each one when another restore does not fit.
+fn unfinished_imports<R: Runtime>(
+    runtime: &mut R,
+    current: &str,
+    diagnostics: &mut impl Write,
+) -> Result<()>
+where
+    R::Slot: Default,
+{
+    let Ok(state) = status(runtime) else {
+        return Ok(());
+    };
+    for entry in state.transactions.iter().filter(|entry| {
+        entry.kind == Kind::Import
+            && entry.outcome == Outcome::Copied
+            && !entry.active
+            && entry.transaction != current
+    }) {
+        writeln!(
+            diagnostics,
+            "An unfinished restore holds room in the archive. Finish it with `oblivion backup finish {0}`, or remove it with `oblivion backup discard {0}`.",
+            entry.transaction
+        )?;
+    }
+    Ok(())
 }
 
 fn verify_receipt(
@@ -412,7 +443,10 @@ pub fn finish_attempt<C: Controller>(
 ) -> Result<i32> {
     if let Err(error) = &result {
         match error.to_string().as_str() {
-            "family_unlock_failed" | "volume_unlock_failed" => writeln!(
+            "family_unlock_failed"
+            | "volume_unlock_failed"
+            | "Password entry cancelled"
+            | "Password is empty" => writeln!(
                 diagnostics,
                 "The encrypted copy is kept. Try the password again with `oblivion backup finish {transaction}`, or remove the copy with `oblivion backup discard {transaction}`."
             )?,
@@ -420,6 +454,8 @@ pub fn finish_attempt<C: Controller>(
                 diagnostics,
                 "Remove the unused copy with `oblivion backup discard {transaction}`."
             )?,
+            // Refused before any copy: the explanation says nothing was imported.
+            "insufficient_restore_space" => {}
             // Nothing was restored, so nothing is uncertain.
             "invalid_session_size" => writeln!(
                 diagnostics,
