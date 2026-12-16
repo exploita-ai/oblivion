@@ -743,9 +743,14 @@ fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
     // An earlier restore stopped at its password may be what fills the
     // archive: it is named with the commands that release its room.
     let unfinished = "e".repeat(32);
+    let stale = "f".repeat(32);
     runtime.responses.push_back(Ok(json!({"transactions":[
         {"transaction":unfinished,"slot":1,"kind":"import","safe_id":null,
-         "bytes":2147483648u64,"outcome":"copied","active":false}]})
+         "bytes":2147483648u64,"outcome":"copied","active":false},
+        {"transaction":stale,"slot":1,"kind":"import","safe_id":null,
+         "bytes":2147483648u64,"outcome":"recovery-required","active":false},
+        {"transaction":"a".repeat(32),"slot":1,"kind":"import","safe_id":"b".repeat(32),
+         "bytes":2147483648u64,"outcome":"committed","active":false}]})
     .to_string()));
     let (error, diagnostics) = {
         let mut diagnostics = vec![];
@@ -758,6 +763,10 @@ fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
     assert_eq!(error, "insufficient_restore_space");
     assert!(diagnostics.contains(&format!("oblivion backup finish {unfinished}")));
     assert!(diagnostics.contains(&format!("oblivion backup discard {unfinished}")));
+    // A copy from an earlier opening can only be discarded.
+    assert!(diagnostics.contains(&format!("oblivion backup discard {stale}")));
+    assert!(!diagnostics.contains(&format!("oblivion backup finish {stale}")));
+    assert!(!diagnostics.contains(&"a".repeat(32)));
     assert_eq!(runtime.sent.len(), 3);
     assert_eq!(runtime.sent[2].operation, Operation::BackupStatus);
     assert_eq!(runtime.sent[1].operation, Operation::BackupImportBegin);

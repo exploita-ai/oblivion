@@ -191,8 +191,9 @@ where
     }
 }
 
-/// A restore stopped before its password keeps its copy, which holds room in
-/// the archive. Name each one when another restore does not fit.
+/// A restore stopped before it finished keeps its copy, which holds room in
+/// the archive: one copied in this opening can still be finished, any other
+/// only discarded. Name each one when another restore does not fit.
 fn unfinished_imports<R: Runtime>(
     runtime: &mut R,
     current: &str,
@@ -206,15 +207,23 @@ where
     };
     for entry in state.transactions.iter().filter(|entry| {
         entry.kind == Kind::Import
-            && entry.outcome == Outcome::Copied
+            && entry.outcome != Outcome::Committed
             && !entry.active
             && entry.transaction != current
     }) {
-        writeln!(
-            diagnostics,
-            "An unfinished restore holds room in the archive. Finish it with `oblivion backup finish {0}`, or remove it with `oblivion backup discard {0}`.",
-            entry.transaction
-        )?;
+        if entry.outcome == Outcome::Copied {
+            writeln!(
+                diagnostics,
+                "An unfinished restore holds room in the archive. Finish it with `oblivion backup finish {0}`, or remove it with `oblivion backup discard {0}`.",
+                entry.transaction
+            )?;
+        } else {
+            writeln!(
+                diagnostics,
+                "An incomplete restore can hold room in the archive. Remove it with `oblivion backup discard {}`.",
+                entry.transaction
+            )?;
+        }
     }
     Ok(())
 }
