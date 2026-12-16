@@ -881,11 +881,11 @@ impl run::Runtime for Runtime {
         self.attach_command(slot, id, Some(name), &Command::Agent(&launch))
     }
 
-    fn attach_workspace(&mut self, slot: Slot, id: &str) -> Result<i32> {
+    fn attach_workspace(&mut self, slot: Slot, id: &str, name: &str) -> Result<i32> {
         let terminal = self
             .terminal_size()?
             .ok_or("Workspace requires an interactive terminal")?;
-        self.attach_command(slot, id, None, &Command::Workspace { terminal })
+        self.attach_command(slot, id, Some(name), &Command::Workspace { terminal })
     }
 }
 

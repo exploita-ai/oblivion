@@ -34,9 +34,13 @@ pub struct Chrome {
 }
 
 impl Chrome {
-    /// Name the Safe in what is said after the agent exits, as commands
-    /// show it, instead of its ID.
+    /// Name the Safe as commands show it, instead of its ID: in the heading
+    /// (L-302) and in what is said after the agent exits.
     pub fn named(mut self, name: Option<&str>) -> Self {
+        if let Some(name) = name {
+            let label = self.agent.unwrap_or("Workspace");
+            self.heading = format!(" OBLIVION  |  {name}  |  {label}");
+        }
         self.safe_name = name.map(str::to_owned);
         self
     }
@@ -306,11 +310,24 @@ fn keep_last_lines(inline: &mut Vec<u8>, limit: usize) {
 }
 
 fn bar(frame: &mut String, row: u16, cols: u16, text: &str, style: &str) {
-    // Both labels contain ASCII only. EL paints the background to the edge.
+    // A Safe's name may hold any printable character, escaped by the caller:
+    // cut between characters, counting one that is not ASCII as two columns,
+    // so a wide one never pushes the bar past the edge. EL paints the
+    // background to the edge.
+    let mut used = 0;
+    let mut end = 0;
+    for (index, character) in text.char_indices() {
+        let width = if character.is_ascii() { 1 } else { 2 };
+        if used + width > usize::from(cols) {
+            break;
+        }
+        used += width;
+        end = index + character.len_utf8();
+    }
     let _ = write!(
         frame,
         "\x1b[{row};1H{style}\x1b[2K{}\x1b[0m",
-        &text[..text.len().min(usize::from(cols))]
+        &text[..end]
     );
 }
 
@@ -397,6 +414,25 @@ mod tests {
             NonZeroU16::new(cols).unwrap(),
             0,
         )
+    }
+
+    #[test]
+    fn the_heading_names_the_safe_and_is_cut_between_characters() {
+        // L-302: the heading said "Safe b1fcb11c" in a Workspace.
+        for cols in 1..48 {
+            let size = Size { rows: 5, cols };
+            let mut chrome = Chrome::new(size, &"b1fcb11c".repeat(4), "workspace")
+                .named(Some("\"qa Nòte b 🔒\""));
+            let mut output = Vec::new();
+            chrome.paint(&mut output, Instant::now()).unwrap();
+            let mut host = terminal(size.rows, size.cols);
+            host.process(&output);
+            let heading: String = host.screen().rows(0, size.cols).next().unwrap();
+            assert!(" OBLIVION  |  \"qa Nòte b 🔒\"  |  Workspace".starts_with(heading.trim_end()), "{cols}: {heading}");
+            if cols == 47 {
+                assert_eq!(heading.trim_end(), " OBLIVION  |  \"qa Nòte b 🔒\"  |  Workspace");
+            }
+        }
     }
 
     #[test]

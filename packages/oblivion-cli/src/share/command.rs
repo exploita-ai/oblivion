@@ -17,6 +17,11 @@ pub struct Selection {
 pub struct Command(Action);
 
 impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(self.0, Action::Imports { .. })
+    }
+
     pub fn into_action(self) -> Action {
         self.0
     }

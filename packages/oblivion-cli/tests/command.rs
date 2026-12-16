@@ -579,6 +579,8 @@ fn only_reading_commands_may_answer_locked_without_starting_the_runtime() {
         &["safe", "task", "status", "Work"],
         &["backup", "status"],
         &["files", "list", "--safe", "Work"],
+        &["safe", "open", "Work", "--already-open"],
+        &["files", "status", "--safe", "Work", "--operation", "00000000000000000000000000000000"],
     ] {
         assert!(parse(args).unwrap().only_reads(), "{args:?}");
     }
@@ -587,6 +589,8 @@ fn only_reading_commands_may_answer_locked_without_starting_the_runtime() {
         &["status"],
         &["unlock"],
         &["init"],
+        // It unlocks Oblivion first.
+        &["safe", "open", "Work"],
         &["lock"],
         &["settings", "idle", "--safe-minutes", "5"],
         &["proxy", "remove", "home"],

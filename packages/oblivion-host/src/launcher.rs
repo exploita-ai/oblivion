@@ -190,6 +190,10 @@ fn run(
                 command::Command::Runtime(command::RuntimeCommand::Start) => {
                     Some(oblivion_host::native_runtime::packaged_launcher(false)?)
                 }
+                _ if only_reads(&command) && oblivion_host::native_runtime::packaged_unprepared()? =>
+                {
+                    return Err(controller::NO_ARCHIVE.into());
+                }
                 command::Command::Runtime(
                     command::RuntimeCommand::InstallBundle(_)
                     | command::RuntimeCommand::Install(_)
@@ -267,7 +271,7 @@ fn run(
                     return controller::stopped(status, &mut std::io::stdout().lock());
                 }
             }
-            _ if command.only_reads() => {
+            _ if only_reads(&command) => {
                 match oblivion_host::native_runtime::stopped_desktop()? {
                     Some(true) => return Err(controller::LOCKED.into()),
                     Some(false) => return Err(controller::NO_ARCHIVE.into()),
@@ -442,8 +446,8 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
     ) -> control::Result<i32> {
         scope::within(slot, || attach_agent(id, name, agent, argv, self.terminal.as_deref()))
     }
-    fn attach_workspace(&mut self, slot: scope::Slot, id: &str) -> control::Result<i32> {
-        scope::within(slot, || attach_workspace(id))
+    fn attach_workspace(&mut self, slot: scope::Slot, id: &str, name: &str) -> control::Result<i32> {
+        scope::within(slot, || attach_workspace(id, name))
     }
 }
 
@@ -557,13 +561,19 @@ fn attach_agent(id: &str, shown: &str, agent: &str, argv: &[String], terminal: O
     attach_command(id, Some(shown), agent::Command::Agent(&launch), viewport, terminal)
 }
 
-fn attach_workspace(id: &str) -> control::Result<i32> {
+/// Commands that never unlock or change Oblivion: while it is locked or not
+/// set up they answer so at once instead of starting it (L-107, L-301).
+fn only_reads<F>(command: &command::Command<F, oblivion_cli::share::Command>) -> bool {
+    command.only_reads() || matches!(command, command::Command::Share(share) if share.only_reads())
+}
+
+fn attach_workspace(id: &str, shown: &str) -> control::Result<i32> {
     if unsafe { libc::isatty(0) != 1 || libc::isatty(1) != 1 } {
         return Err("Workspace requires an interactive terminal".into());
     }
     let viewport = size();
     let terminal = oblivion_cli::terminal_overlay::guest_size(viewport);
-    attach_command(id, None, agent::Command::Workspace { terminal }, Some(viewport), None)
+    attach_command(id, Some(shown), agent::Command::Workspace { terminal }, Some(viewport), None)
 }
 
 fn attach_command(id: &str, shown: Option<&str>, command: agent::Command<'_>, viewport: Option<agent::Size>, terminal: Option<&ManagerTerminal>) -> control::Result<i32> {

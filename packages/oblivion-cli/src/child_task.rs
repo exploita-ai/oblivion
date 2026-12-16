@@ -145,12 +145,15 @@ pub fn execute<R: run::Runtime>(
     }
     if command.action == Action::Cancel && !before.can_cancel {
         // A repeated cancel returns the finished attempt, so scripts can
-        // retry it; a person is told that nothing was cancelled.
+        // retry it; a person is told that nothing was cancelled, and the
+        // exit code says so as when no attempt ever ran (L-108).
         if before.job.as_ref().is_some_and(|job| job.state.terminal()) {
-            if !command.json {
-                writeln!(output, "This task is not running, so nothing was cancelled.")?;
+            if command.json {
+                return display(&before, &name, true, output);
             }
-            return display(&before, &name, command.json, output);
+            writeln!(output, "This task is not running, so nothing was cancelled.")?;
+            display(&before, &name, false, output)?;
+            return Ok(1);
         }
         return Err(
             "No running attempt could be confirmed. Inspect task status before cancelling.".into(),

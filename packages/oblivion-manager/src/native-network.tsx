@@ -304,7 +304,10 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
       cancel={() => setView("rules")} submit={() => { void command(["network", "rule", "remove", "--safe", props.safe, ruleTarget(rule())], "rules") }} />}</Show>
     <Show when={view() === "policy"}><Menu title="Network access" description={`${props.name} · ${transportLabel()} · ${transportLabel() === "OFFLINE · NO NETWORK DEVICE"
       // The policy is saved, but this opening has no network device to use it.
-      ? "Opened without a network device, so it stays offline: a new policy applies after you close this Safe and open it online."
+      // Closing a RAM-only Safe discards it, so it is never told to (M-212).
+      ? snapshot()?.sessions.includes(props.safe) === false
+        ? "This RAM-only Safe was started without a network device, so it stays offline, and closing it discards it. For network access, start a new RAM Safe online."
+        : "Opened without a network device, so it stays offline: a new policy applies after you close this Safe and open it online."
       : "Applies to every agent in this Safe."}`}
       toolbar={[{ title: "Change route", key: "T", run: () => { setView("transport"); void loadProfiles() } }, { title: "Edit rules", key: "E", run: openRules }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
       items={policies.map((policy, index) => ({ name: policy.name, description: policy.value === "strict" && allowed() ? `Only destinations with an allow rule. This Safe allows ${allowed()} destination${allowed() === 1 ? "" : "s"}; everything else is blocked. Press E to edit the rules.` : policy.description,

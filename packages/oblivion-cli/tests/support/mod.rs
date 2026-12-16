@@ -153,7 +153,7 @@ impl run::Runtime for Runtime {
         self.attached = Some((slot, id.into(), agent.into(), argv.to_vec()));
         Ok(7)
     }
-    fn attach_workspace(&mut self, _: u8, _: &str) -> Result<i32> {
+    fn attach_workspace(&mut self, _: u8, _: &str, _: &str) -> Result<i32> {
         panic!("agent launch cannot attach a Workspace")
     }
 }

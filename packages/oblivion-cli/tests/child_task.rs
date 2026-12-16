@@ -231,7 +231,8 @@ fn repeated_start_or_cancel_returns_existing_terminal_attempt_without_new_work()
         response(Operation::ChildTaskStatus, failed.to_string()),
     ]);
     let mut output = vec![];
-    child_task::execute(&mut runtime, command(&["cancel", "GB"]), &mut output).unwrap();
+    let code = child_task::execute(&mut runtime, command(&["cancel", "GB"]), &mut output).unwrap();
+    assert_eq!(code, 1);
     let said = String::from_utf8(output).unwrap();
     assert!(said.starts_with("This task is not running, so nothing was cancelled.\nSafe \"GB\" · "), "{said}");
     assert!(said.contains("Reason: the agent exited before it finished\n"), "{said}");

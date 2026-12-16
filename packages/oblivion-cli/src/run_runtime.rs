@@ -136,7 +136,8 @@ pub trait Runtime: Controller {
         agent: &str,
         argv: &[String],
     ) -> Result<i32>;
-    fn attach_workspace(&mut self, slot: Self::Slot, id: &str) -> Result<i32>;
+    /// `name` is the Safe as the user calls it, for the Workspace header.
+    fn attach_workspace(&mut self, slot: Self::Slot, id: &str, name: &str) -> Result<i32>;
 }
 
 pub fn free_slot<R: Runtime>(runtime: &R, state: &State<R::Slot>) -> Result<R::Slot> {

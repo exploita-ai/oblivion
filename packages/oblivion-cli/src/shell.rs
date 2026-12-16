@@ -87,7 +87,7 @@ pub fn execute<R: run::Runtime>(
             })?;
         }
         run::start_agent(runtime, slot, &id)?;
-        runtime.attach_workspace(slot, &id)
+        runtime.attach_workspace(slot, &id, &state.shown_name(&id))
     })();
     run::cleanup(runtime, slot, &id, result)
 }

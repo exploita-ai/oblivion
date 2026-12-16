@@ -331,3 +331,27 @@ test("c and C both open the review, and a declined CHANGE says nothing was chang
     expect(app.captureCharFrame()).not.toContain("interrupted")
   } finally { await app.dispose() }
 })
+
+test("password recovery lists unfinished changes first, then the newest, with UTC times and deleted Safes marked", async () => {
+  // L-303: the list was in transaction order, without times, and named Safes deleted long ago as if they existed.
+  const known = "1".padStart(32, "0")
+  const gone = "2".padStart(32, "0")
+  const record = (id: string, outcome: "pending" | "complete", updated: number | undefined, safe: string, title: string) => ({ transaction: id.repeat(32), family_id: family, members: [{ safe_id: safe, title }], outcome, ...updated === undefined ? {} : { updated } })
+  const transactions = [record("1", "complete", 1797449170, known, "Old"), record("2", "complete", undefined, gone, "Gone"), record("3", "complete", 1797449178, known, "New"), record("4", "pending", 1700000000, known, "Unfinished")]
+  const runtime = { ...nativePreview(() => {}), query: async () => ({ host_opening: host, transactions }) }
+  const app = await testRender(() => <NativePassword safe={{ id: known, name: "Research", persistent: true, closed: false }} opening={host} openIds={[known]} known={[known]} writable runtime={runtime} run={async () => 0} back={() => {}} />, { width: 60, height: 30 })
+  try {
+    await visible(app, "Change password")
+    await app.mockInput.typeText("t")
+    await visible(app, "Password recovery")
+    const frame = app.captureCharFrame()
+    const order = ["2023-11-14 22:13 UTC · 44444444", "2026-12-16 19:26 UTC · 33333333", "2026-12-16 19:26 UTC · 11111111", "Time unknown · 22222222"].map((name) => frame.indexOf(name))
+    expect(order.every((position) => position >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    expect(frame).toContain("Password change 44444444. For Unfinished.")
+    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    await visible(app, "Password change 22222222. For Gone (deleted).")
+  } finally {
+    app.renderer.destroy()
+  }
+})

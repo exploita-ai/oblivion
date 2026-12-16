@@ -81,6 +81,9 @@ test.each([
     expect(app.captureCharFrame()).toContain(age ? "STATUS UNKNOWN" : "OFFLINE · NO NETWORK DEVICE")
     // Without a network device a saved policy cannot apply now: say so.
     expect(app.captureCharFrame().replace(/\s+/g, " ").includes("so it stays offline")).toBe(!age)
+    // M-212: a RAM-only Safe is never told to close and reopen: that discards it.
+    expect(app.captureCharFrame().replace(/\s+/g, " ").includes("close this Safe and open it online")).toBe(!age && persistent)
+    expect(app.captureCharFrame().replace(/\s+/g, " ").includes("closing it discards it")).toBe(!age && !persistent)
     if (reason) {
       expect(app.captureCharFrame()).toContain(`Unavailable: ${reason}`)
       await app.mockInput.pressEnter()

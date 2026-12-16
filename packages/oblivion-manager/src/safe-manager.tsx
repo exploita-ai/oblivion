@@ -557,7 +557,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         blocked={error() ? "Runtime status is unavailable. Refresh before changing a password." : state()?.recovery_required ? "Complete verified teardown and recovery first." : undefined}
         safe={safe() && !vanished() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !selectedOpen() } : undefined}
         related={safe() && !vanished() ? passwordRelatives(safe()!) : undefined}
-        openIds={active().flatMap((entry) => entry.id ? [entry.id] : [])} run={(args, explain) => execute(args, undefined, false, explain)} back={() => section("settings")} /></Show>
+        openIds={active().flatMap((entry) => entry.id ? [entry.id] : [])} known={state()?.sessions} run={(args, explain) => execute(args, undefined, false, explain)} back={() => section("settings")} /></Show>
       <Show when={page() === "backups"}><NativeBackups runtime={props.runtime} writable={state()?.app_mode === "persistent" && !hostClosing()} opening={state()?.idle_lock.host?.nonce}
         blocked={state()?.recovery_required ? "Complete storage recovery before creating or restoring a backup." : undefined}
         safe={safe() && !vanished() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !active().some((entry) => entry.id === safe()) } : undefined}

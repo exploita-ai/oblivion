@@ -14,6 +14,21 @@ pub struct Command {
     action: Action,
 }
 
+impl Command {
+    /// `safe open --already-open` never unlocks Oblivion, so while it is
+    /// locked it is answered like a command that only reads (L-107). A plain
+    /// `safe open` unlocks it first and must start the runtime.
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            self.action,
+            Action::Open {
+                already_open: true,
+                ..
+            }
+        )
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum Action {
     Open { name: String, already_open: bool },

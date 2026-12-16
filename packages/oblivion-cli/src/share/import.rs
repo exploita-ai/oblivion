@@ -786,7 +786,7 @@ mod tests {
             fn attach(&mut self, _: u8, _: &str, _: &str, _: &str, _: &[String]) -> Result<i32> {
                 panic!("no agent")
             }
-            fn attach_workspace(&mut self, _: u8, _: &str) -> Result<i32> {
+            fn attach_workspace(&mut self, _: u8, _: &str, _: &str) -> Result<i32> {
                 panic!("no workspace")
             }
         }

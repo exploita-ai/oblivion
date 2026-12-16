@@ -22,6 +22,8 @@ export function NativePassword(props: {
   related?: { safe_id: string; title: string }[]
   opening?: string
   openIds: string[]
+  /** The archive's persistent Safes: a change's Safe missing here was deleted. */
+  known?: string[]
   writable: boolean
   blocked?: string
   runtime: NativeRuntime
@@ -221,11 +223,15 @@ export function NativePassword(props: {
   // While a change is unfinished there is no new plan: show the Safes in that change.
   // While a Safe that shares the password is open, show the Safes its creation records link.
   const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? pendingEntry()?.members ?? (familyOpen() ? related() : [])
-  const items = () => page() === "recovery" ? (status()?.transactions ?? []).map((entry) => ({
-    name: `Password change ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `For ${entry.members.map((member) => member.title).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
+  // As oblivion safe password status: unfinished first, then newest first,
+  // with the time of the last step in UTC (L-303).
+  const recoveryEntries = () => [...status()?.transactions ?? []].sort((a, b) => Number(b.outcome === "pending") - Number(a.outcome === "pending") || (b.updated ?? -1) - (a.updated ?? -1))
+  const memberTitle = (member: { safe_id: string; title: string }) => props.known && !props.known.includes(member.safe_id) ? `${member.title} (deleted)` : member.title
+  const items = () => page() === "recovery" ? recoveryEntries().map((entry) => ({
+    name: `${changedAt(entry.updated)} · ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `Password change ${entry.transaction.slice(0, 8)}. For ${entry.members.map(memberTitle).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
     run: () => { setTransaction(entry.transaction); setPage("members"); setSelected(0); setArea("list") },
   })) : shownMembers().map((member) => ({
-    name: member.title, badge: props.openIds.includes(member.safe_id) ? "Open · must close" : "Closed",
+    name: memberTitle(member), badge: props.openIds.includes(member.safe_id) ? "Open · must close" : "Closed",
     description: `Safe ${member.safe_id}\n${props.openIds.includes(member.safe_id) ? "Close this Safe before changing its password." : "Uses this password."}`, run: () => {},
   }))
   const toolbar = () => page() === "members" ? [
@@ -265,7 +271,7 @@ export function NativePassword(props: {
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
     <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password change · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
       description={page() === "recovery" ? "Password changes made in this archive. One that did not finish must be completed or undone."
-        : page() === "members" ? `Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
+        : page() === "members" ? `${changedAt(current()?.updated)}. Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
         : `${props.safe?.name ?? "Choose a persistent Safe"} · ${pendingEntry() ? `A password change for the Safes listed here (${shownMembers().length}) did not finish. Open Recovery (T) to complete or undo it.`
           : plan() ? `The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`
           : familyOpen() ? "The new password applies to this Safe and the ones created from it. All of them must be closed to change it."
@@ -280,4 +286,9 @@ export function NativePassword(props: {
     <Show when={error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}><text flexShrink={0} fg={error() ? theme.feedback.warning : theme.text.muted}>{error() || notice() || (page() === "family" ? changeBlocked() : page() === "members" ? recoveryBlocked() : barrier())}</text></Show>
     <Show when={loading() || working()}><BusyModal text={working() ? "Changing the password" : "Reading password information"} /></Show>
   </box>
+}
+
+/** The time of a password change's last step, as the CLI prints it. */
+export function changedAt(seconds: number | undefined) {
+  return seconds === undefined ? "Time unknown" : `${new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`
 }

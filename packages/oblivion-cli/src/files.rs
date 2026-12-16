@@ -38,6 +38,11 @@ impl Command {
                     destination: None,
                     ..
                 }
+                | CommandAction::Manage {
+                    destination: None,
+                    action: Action::Status,
+                    ..
+                }
         )
     }
 

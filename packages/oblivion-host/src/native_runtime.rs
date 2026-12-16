@@ -2148,6 +2148,15 @@ pub fn packaged_launcher(enroll: bool) -> Result<PathBuf> {
     }
 }
 
+/// Whether this account has never set the packaged runtime up. A command that
+/// only reads then has nothing to read, and answers so before the first
+/// start copies the runtime and downloads the agents (L-301).
+#[cfg(target_os = "linux")]
+pub fn packaged_unprepared() -> Result<bool> {
+    require_desktop()?;
+    Ok(installed_settings(&directory()?)?.is_none())
+}
+
 #[cfg(target_os = "linux")]
 pub fn observe_packaged() -> Result<()> {
     require_desktop()?;
