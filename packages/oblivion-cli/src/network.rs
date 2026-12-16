@@ -192,7 +192,7 @@ pub fn execute<R: run::Runtime>(
         .iter()
         .find(|opened| opened.id.as_deref() == Some(&id))
         .ok_or(if command.change.is_some() {
-            "Open the Safe offline before changing its network"
+            "This Safe is closed. Open it with the network you want: oblivion shell --safe NAME --policy open-internet, strict or offline."
         } else {
             "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry."
         })?;

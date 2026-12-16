@@ -776,7 +776,7 @@ fn reading_a_closed_safe_says_how_to_open_it_and_changing_it_says_why_not() {
         ),
         (
             vec!["set", "--safe", "GB", "--policy", "strict"],
-            "Open the Safe offline before changing its network",
+            "This Safe is closed. Open it with the network you want: oblivion shell --safe NAME --policy open-internet, strict or offline.",
         ),
     ] {
         let mut runtime = Runtime::new(vec![state("persistent", false)]);
