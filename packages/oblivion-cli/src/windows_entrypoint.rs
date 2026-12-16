@@ -409,7 +409,7 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             );
             if !cleanup.software_removed {
                 eprintln!(
-                    "Software removal is incomplete. Close installed programs and retry from a verified external bundle. Unknown files were preserved."
+                    r"Software removal is incomplete: a program cannot remove its own running copy. Close other Oblivion windows, then run .\bin\oblivion.exe runtime uninstall in the folder where you extracted the Oblivion ZIP. Unknown files were preserved."
                 );
                 return Ok(2);
             }
@@ -419,7 +419,7 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
             println!("{}", cleanup_summary(&cleanup));
             if !cleanup.software_removed {
                 eprintln!(
-                    "Removal is incomplete. Close installed Oblivion programs and retry from a verified external copy of the matching bundle."
+                    r"Removal is incomplete: a program cannot remove its own running copy. Close other Oblivion windows, then run .\bin\oblivion.exe runtime atomic in the folder where you extracted the same Oblivion ZIP."
                 );
                 return Ok(2);
             }

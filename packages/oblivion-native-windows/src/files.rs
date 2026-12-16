@@ -560,9 +560,17 @@ impl Directory {
         let file = open_raw(path, READ_CONTROL | FILE_READ_ATTRIBUTES, true, true)?;
         let (id, _) = inspect(&file, path, true)?;
         let owner = crate::security::file_owner(&file)?;
-        let (expected, source) = if matches!(owner.sid(), "S-1-5-18" | "S-1-5-32-544") {
-            (Identity::administrators()?, false)
-        } else if owner.sid() == caller.sid() {
+        let administrators = Identity::administrators()?;
+        // An installed release is owned by Administrators and only readable by
+        // its user. A download extracted from an elevated prompt is owned by
+        // Administrators too but stays writable by its user: like a tree the
+        // caller owns, it is a downloaded bundle and is checked as one.
+        let installed = matches!(owner.sid(), "S-1-5-18" | "S-1-5-32-544")
+            && permissions(&file, administrators.sid(), false).is_ok();
+        let (expected, source) = if installed {
+            (administrators, false)
+        } else if matches!(owner.sid(), "S-1-5-18" | "S-1-5-32-544") || owner.sid() == caller.sid()
+        {
             (caller.clone(), true)
         } else {
             return Err(Error("untrusted_published_software_owner"));
@@ -1768,6 +1776,28 @@ mod tests {
             super::open_traverse(&area.file("file", b"file", &Identity::current().unwrap(), ""))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn published_software_admits_a_download_extracted_as_administrator() {
+        let area = Area::new();
+        let identity = Identity::current().unwrap();
+        let directory = super::Directory::open(area.0.to_str().unwrap(), &identity, true).unwrap();
+        let download = directory.create_child("download", &identity).unwrap();
+        // An elevated prompt makes Administrators the owner of what it
+        // extracts, while the user keeps write access to it.
+        let result = std::process::Command::new("icacls")
+            .args([download.path(), "/setowner", "*S-1-5-32-544"])
+            .output()
+            .unwrap();
+        if !result.status.success() {
+            eprintln!("skipped: this test needs an elevated Administrator");
+            return;
+        }
+        let (admitted, owner) =
+            super::Directory::open_published(download.path(), &identity).unwrap();
+        assert_eq!(owner.sid(), identity.sid());
+        assert!(admitted.0.source);
     }
 
     #[test]
