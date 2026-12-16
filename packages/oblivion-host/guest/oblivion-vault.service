@@ -1,7 +1,15 @@
 [Unit]
 Description=Prepare the dedicated session filesystem
 ConditionKernelCommandLine=!oblivion.resize=1
+# prepare.sh mounts this Safe's /tmp. Finish before any ordinary service
+# starts: a service with PrivateTmp, such as systemd-logind, whose private
+# directory was made in the /tmp below failed to start, and the readiness
+# report that requires it was never sent.
+DefaultDependencies=no
 RequiresMountsFor=/vault
+After=local-fs.target
+Before=sysinit.target systemd-tmpfiles-setup.service shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
