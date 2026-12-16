@@ -723,9 +723,24 @@ pub fn recovery_reason(settings: &Settings) -> Result<Option<&'static str>> {
     ) else {
         return Ok(None);
     };
-    Ok(Journal::read(settings, &identity)?
-        .filter(|record| record.phase == Phase::Recovery)
-        .map(|record| record.recovery_error().0))
+    let Some(record) = Journal::read(settings, &identity)? else {
+        return Ok(None);
+    };
+    if record.phase == Phase::Recovery {
+        return Ok(Some(record.recovery_error().0));
+    }
+    // A live supervisor holds the journal. A running phase that nobody holds
+    // was left by a supervisor that died (killed, or Windows restarted):
+    // every other command asks for recovery first, so status says so too.
+    // A start that died stays Starting, which the next start resumes.
+    if matches!(
+        record.phase,
+        Phase::Ready | Phase::Quiescing | Phase::StopRequested | Phase::Stopping
+    ) && Journal::writer(settings, &identity, false).is_ok()
+    {
+        return Ok(Some("runtime_recovery_required"));
+    }
+    Ok(None)
 }
 
 pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<()> {
@@ -2961,6 +2976,43 @@ mod tests {
             Journal::read(&settings, &identity).err().unwrap().0,
             "invalid_supervision_journal"
         );
+        // W-114: a running phase whose supervisor is gone needs recovery; a
+        // live supervisor holds the journal, and a dead start resumes.
+        record.failure = None;
+        for phase in [
+            Phase::Ready,
+            Phase::Quiescing,
+            Phase::StopRequested,
+            Phase::Stopping,
+        ] {
+            record.phase = phase;
+            journal.save(&record).unwrap();
+            assert_eq!(recovery_reason(&settings).unwrap(), None);
+        }
+        record.phase = Phase::Starting;
+        journal.save(&record).unwrap();
+        drop(journal);
+        assert_eq!(recovery_reason(&settings).unwrap(), None);
+        for phase in [
+            Phase::Ready,
+            Phase::Quiescing,
+            Phase::StopRequested,
+            Phase::Stopping,
+        ] {
+            record.phase = phase;
+            let mut journal = Journal::writer(&settings, &identity, false).unwrap();
+            journal.save(&record).unwrap();
+            drop(journal);
+            assert_eq!(
+                recovery_reason(&settings).unwrap(),
+                Some("runtime_recovery_required")
+            );
+        }
+        record.phase = Phase::Stopped;
+        let mut journal = Journal::writer(&settings, &identity, false).unwrap();
+        journal.save(&record).unwrap();
+        drop(journal);
+        assert_eq!(recovery_reason(&settings).unwrap(), None);
     }
 
     #[test]
