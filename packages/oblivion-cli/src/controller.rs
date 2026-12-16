@@ -224,7 +224,7 @@ impl<S> State<S> {
         } else if self.general_present {
             LOCKED
         } else {
-            "No encrypted archive yet. Run oblivion to create it."
+            NO_ARCHIVE
         }
     }
 
@@ -334,6 +334,8 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
 /// looks: it never starts the runtime, so it reports it as stopped.
 /// What a command that needs an open Oblivion says while it is locked.
 pub const LOCKED: &str = "Oblivion is locked. Run oblivion unlock.";
+/// The same before the first archive exists.
+pub const NO_ARCHIVE: &str = "No encrypted archive yet. Run oblivion to create it.";
 
 pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
     if *command == Command::StatusJson {

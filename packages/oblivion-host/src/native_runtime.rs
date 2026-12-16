@@ -2375,15 +2375,34 @@ pub fn ensure_status() -> Result<bool> {
     )
 }
 
-/// Whether a desktop runtime is stopped. Its archive and Safes live only in
-/// the running controller, so a stopped runtime means Oblivion is locked:
-/// commands that only read can say so without starting it (L-107). The
-/// manager starts and keeps its runtime itself, so its commands never ask.
-pub fn locked_while_stopped() -> Result<bool> {
+/// A stopped desktop runtime, found without starting it. Its archive and
+/// Safes live only in the running controller, so commands that only read can
+/// say that Oblivion is locked instead of starting it (L-107). Some(false):
+/// its storage was never formatted, so no archive exists yet. The manager
+/// starts and keeps its runtime itself, so its commands never ask.
+pub fn stopped_desktop() -> Result<Option<bool>> {
     if mode()? != Mode::Desktop || from_manager() {
-        return Ok(false);
+        return Ok(None);
     }
-    lifecycle::found_stopped(&prepare_connection()?)
+    let settings = prepare_connection()?;
+    if !lifecycle::found_stopped(&settings)? {
+        return Ok(None);
+    }
+    Ok(Some(storage_formatted(&settings.disks[1].path)))
+}
+
+/// Whether the controller has formatted this runtime's storage, which it does
+/// on its first start: until then it holds only the initialization marker.
+fn storage_formatted(path: &Path) -> bool {
+    let mut header = [0; 1160];
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && header[1080..1082] == [0x53, 0xef]
+        && &header[1144..1160] == b"OBLIVION-RUNTIME"
 }
 
 /// Returns false only when a look found the runtime stopped. Every other

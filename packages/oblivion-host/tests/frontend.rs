@@ -496,7 +496,10 @@ fn common_network_change_keeps_proxy_password_private_and_targets_the_read_only_
         "SOCKS5 READY · open-internet\n"
     );
     let diagnostics = String::from_utf8(diagnostics).unwrap();
-    assert!(diagnostics.contains("aaaaaaaa"));
+    assert!(
+        diagnostics.contains("Changed the transport of Safe \"GB\"."),
+        "{diagnostics}"
+    );
     assert!(!diagnostics.contains("CANARY") && !diagnostics.contains("alice"));
     assert_eq!(terminal.prompts, ["Proxy password"]);
     assert_eq!(scope::current().index(), 0);
