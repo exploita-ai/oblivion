@@ -507,6 +507,18 @@ fn common_network_change_keeps_proxy_password_private_and_targets_the_read_only_
 fn common_proxy_profile_creation_prompts_privately_and_leaves_active_safes_unchanged() {
     let (fixture, listener) = Fixture::new();
     let server = std::thread::spawn(move || {
+        // Before the prompt: the unlock mode, then the names already in use.
+        let mut stream = accept(&listener);
+        assert_eq!(read(&mut stream).operation, Operation::Status);
+        reply(&mut stream, &state().to_string(), None);
+        let mut stream = accept(&listener);
+        let (request, secret) = receive(&mut stream);
+        assert_eq!(request.operation, Operation::ProxyProfiles);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&secret).unwrap(),
+            serde_json::json!({"action":"list"})
+        );
+        reply(&mut stream, r#"{"entries":[]}"#, None);
         let mut stream = accept(&listener);
         let (request, secret) = receive(&mut stream);
         assert_eq!(request.operation, Operation::ProxyProfiles);

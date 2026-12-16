@@ -1,6 +1,6 @@
 //! Saved proxy UI. The controller owns credentials; listing exposes metadata.
-use crate::controller::{Call, Result};
-use crate::{proxy, run};
+use crate::controller::{self, AppMode, Call, Result};
+use crate::{file_review, proxy, run};
 use oblivion_transport::Metadata;
 use oblivion_wire::control::Operation;
 use std::io::Write;
@@ -66,16 +66,37 @@ pub fn execute<R: run::Runtime>(
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
     let json = matches!(&command.action, Action::List { json: true });
+    // The mode an added profile is kept in: only a normal unlock saves it.
+    let mut mode = AppMode::Persistent;
     let change = match command.action {
         Action::List { .. } => oblivion_transport::proxy_profiles::Command::List {},
         Action::Remove { name } => oblivion_transport::proxy_profiles::Command::Remove { name },
-        Action::Add { name, proxy } => oblivion_transport::proxy_profiles::Command::Add {
-            name,
-            transport: match proxy {
-                Some(request) => proxy::complete(request, runtime)?,
-                None => proxy::read_hidden(runtime)?,
-            },
-        },
+        Action::Add { name, proxy } => {
+            // Refuse before the address is asked for, not after.
+            let state = controller::status(runtime)?;
+            if !state.app_open {
+                return Err(state.closed().into());
+            }
+            mode = state.app_mode;
+            if listed(runtime)?
+                .entries
+                .iter()
+                .any(|entry| entry.name == name)
+            {
+                let name = file_review::shown(&name);
+                return Err(format!(
+                    "A proxy named {name} already exists. Nothing was changed. Choose another name, or remove that proxy first with oblivion proxy remove {name}. (proxy_profile_exists)"
+                )
+                .into());
+            }
+            oblivion_transport::proxy_profiles::Command::Add {
+                name,
+                transport: match proxy {
+                    Some(request) => proxy::complete(request, runtime)?,
+                    None => proxy::read_hidden(runtime)?,
+                },
+            }
+        }
     };
     let response = runtime.request(Call {
         operation: Operation::ProxyProfiles,
@@ -124,9 +145,18 @@ pub fn execute<R: run::Runtime>(
             }
         }
         oblivion_transport::proxy_profiles::Command::Add { .. } => {
+            let kept = match mode {
+                AppMode::ReadOnly => {
+                    " for this unlock only: Oblivion is unlocked read-only, so the profile stays in memory and is removed when Oblivion locks"
+                }
+                AppMode::RamOnly => {
+                    " for this unlock only: Oblivion is in RAM-only mode, so the profile stays in memory and is removed when Oblivion locks"
+                }
+                AppMode::Persistent | AppMode::Locked => "",
+            };
             writeln!(
                 diagnostics,
-                "Proxy profile added. Active Safes keep their current transport."
+                "Proxy profile added{kept}. Active Safes keep their current transport."
             )?;
         }
         oblivion_transport::proxy_profiles::Command::Remove { .. } => {
@@ -138,4 +168,22 @@ pub fn execute<R: run::Runtime>(
         oblivion_transport::proxy_profiles::Command::Select { .. } => unreachable!(),
     }
     Ok(0)
+}
+
+/// The saved and temporary proxy profiles, without their credentials.
+pub(crate) fn listed<R: run::Runtime>(
+    runtime: &mut R,
+) -> Result<oblivion_transport::proxy_profiles::Status> {
+    let response = runtime.request(Call {
+        operation: Operation::ProxyProfiles,
+        slot: None,
+        session: None,
+        expected_session: None,
+        secret: &Zeroizing::new(serde_json::to_vec(
+            &oblivion_transport::proxy_profiles::Command::List {},
+        )?),
+    })?;
+    Ok(oblivion_transport::proxy_profiles::Status::decode(
+        response.as_bytes(),
+    )?)
 }

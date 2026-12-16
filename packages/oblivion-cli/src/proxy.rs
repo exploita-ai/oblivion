@@ -149,8 +149,17 @@ pub fn complete(
     }
 }
 
+/// Nothing typed at the hidden proxy prompt.
+pub const EMPTY_ENDPOINT: &str = "No proxy address was entered. Nothing was changed. Type it as socks5h://HOST:PORT, or socks5h://USER@HOST:PORT for a proxy with a password.";
+
 pub fn read_hidden(runtime: &mut impl crate::run::Runtime) -> crate::controller::Result<Transport> {
-    let entered = runtime.password("SOCKS5 endpoint (hidden)")?;
+    let entered = match runtime.password("SOCKS5 endpoint (hidden)") {
+        // The prompt is a password prompt, but what was missing is an address.
+        Err(error) if error.to_string() == "Password is empty" => {
+            return Err(EMPTY_ENDPOINT.into());
+        }
+        entered => entered?,
+    };
     let request = parse(std::str::from_utf8(&entered).map_err(|_| "invalid_proxy_url")?)?;
     drop(entered);
     complete(request, runtime)

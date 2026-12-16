@@ -52,11 +52,15 @@ impl run::Runtime for Runtime {
     }
     fn password(&mut self, label: &'static str) -> Result<Zeroizing<Vec<u8>>> {
         self.prompts.push(label);
-        Ok(Zeroizing::new(
-            self.passwords
-                .pop_front()
-                .expect("unexpected password prompt"),
-        ))
+        let entered = self
+            .passwords
+            .pop_front()
+            .expect("unexpected password prompt");
+        // As the Unix and Windows prompts answer an empty entry.
+        if entered.is_empty() {
+            return Err("Password is empty".into());
+        }
+        Ok(Zeroizing::new(entered))
     }
     fn piped_password(&mut self) -> Result<Zeroizing<Vec<u8>>> {
         self.prompts.push("standard input");
@@ -99,6 +103,17 @@ fn state(mode: &str, open: bool) -> String {
         "open_sessions":if open { json!([{"slot":2,"id":ID,"mode":"documents","recovery_required":false}]) } else {json!([])},
         "agent_safes":[]})
     .to_string()
+}
+fn profiles(names: &[&str]) -> String {
+    let entries = names
+        .iter()
+        .map(|name| {
+            json!({"name":name,
+            "transport":{"mode":"socks5","endpoint":"192.0.2.5:1080","authenticated":false},
+            "temporary":false})
+        })
+        .collect::<Vec<_>>();
+    json!({ "entries": entries }).to_string()
 }
 fn observation() -> String {
     r#"{ "network_status":{"label":"TOR READY"},"safe_access":{"current":"open"},"extra":true }"#
@@ -302,7 +317,11 @@ fn a_piped_proxy_password_replaces_the_prompt() {
     );
     assert!(!String::from_utf8(diagnostics).unwrap().contains("PRIVATE_"));
 
-    let mut runtime = Runtime::new(vec![String::new()]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", false),
+        profiles(&[]),
+        String::new(),
+    ]);
     runtime.passwords.push_back(b"PRIVATE_PASSWORD".to_vec());
     let command = proxy_profiles::parse(&args(&[
         "add",
@@ -315,7 +334,7 @@ fn a_piped_proxy_password_replaces_the_prompt() {
     proxy_profiles::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap();
     assert_eq!(runtime.prompts, ["standard input"]);
     assert_eq!(
-        serde_json::from_slice::<Value>(&runtime.sent[0].body).unwrap()["transport"]["authentication"],
+        serde_json::from_slice::<Value>(&runtime.sent[2].body).unwrap()["transport"]["authentication"],
         json!({"username":"PRIVATE_USER","password":"PRIVATE_PASSWORD"})
     );
 }
@@ -465,7 +484,11 @@ fn network_accepts_provider_details_from_the_private_prompt() {
 
 #[test]
 fn proxy_hidden_url_and_user_password_stay_in_controller_payload_only() {
-    let mut runtime = Runtime::new(vec![String::new()]);
+    let mut runtime = Runtime::new(vec![
+        state("persistent", false),
+        profiles(&[]),
+        String::new(),
+    ]);
     runtime
         .passwords
         .push_back(b"socks5h://PRIVATE_USER@192.0.2.5:1080".to_vec());
@@ -483,7 +506,7 @@ fn proxy_hidden_url_and_user_password_stay_in_controller_payload_only() {
         runtime.prompts,
         ["SOCKS5 endpoint (hidden)", "Proxy password"]
     );
-    let call = &runtime.sent[0];
+    let call = &runtime.sent[2];
     assert_eq!(call.operation, Operation::ProxyProfiles);
     assert_eq!(call.slot, None);
     assert_eq!(call.expected, None);
@@ -768,15 +791,15 @@ fn reading_a_closed_safe_says_how_to_open_it_and_changing_it_says_why_not() {
     for (values, error) in [
         (
             vec!["status", "--safe", "GB"],
-            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry.",
+            "Safe \"GB\" is closed. Its network shows only while it is open: run oblivion safe open \"GB\", which opens it offline, then retry.",
         ),
         (
             vec!["rule", "list", "--safe", "GB"],
-            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry.",
+            "Safe \"GB\" is closed. Its network shows only while it is open: run oblivion safe open \"GB\", which opens it offline, then retry.",
         ),
         (
             vec!["set", "--safe", "GB", "--policy", "strict"],
-            "This Safe is closed. Open it with the network you want: oblivion shell --safe NAME --policy open-internet, strict or offline.",
+            "Safe \"GB\" is closed. Open it with the network you want: oblivion shell --safe \"GB\" --policy open-internet, strict or offline.",
         ),
     ] {
         let mut runtime = Runtime::new(vec![state("persistent", false)]);
@@ -966,4 +989,128 @@ fn rules_of_a_locked_or_closed_safe_are_never_read_or_changed() {
             assert_eq!(runtime.sent.len(), 1);
         }
     }
+}
+
+#[test]
+fn proxy_add_refuses_a_used_name_or_an_empty_address_and_says_where_it_is_kept() {
+    // A used name is refused before the address is asked for.
+    let mut runtime = Runtime::new(vec![state("persistent", false), profiles(&["Office"])]);
+    let error = proxy_profiles::execute(
+        &mut runtime,
+        proxy_profiles::parse(&args(&["add", "Office"])).unwrap(),
+        &mut vec![],
+        &mut vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        "A proxy named \"Office\" already exists. Nothing was changed. Choose another name, or remove that proxy first with oblivion proxy remove \"Office\". (proxy_profile_exists)"
+    );
+    assert!(runtime.prompts.is_empty());
+    assert_eq!(runtime.sent.len(), 2);
+
+    // Nothing typed at the hidden prompt is a missing address, not a password.
+    let mut runtime = Runtime::new(vec![state("persistent", false), profiles(&[])]);
+    runtime.passwords.push_back(vec![]);
+    let error = proxy_profiles::execute(
+        &mut runtime,
+        proxy_profiles::parse(&args(&["add", "Office"])).unwrap(),
+        &mut vec![],
+        &mut vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(error, oblivion_cli::proxy::EMPTY_ENDPOINT);
+    assert!(!error.contains("Password"));
+    assert_eq!(runtime.sent.len(), 2);
+
+    // Only a normal unlock keeps the profile after Oblivion locks.
+    for (mode, kept) in [
+        (
+            "persistent",
+            "Proxy profile added. Active Safes keep their current transport.\n",
+        ),
+        (
+            "read-only",
+            "Proxy profile added for this unlock only: Oblivion is unlocked read-only, so the profile stays in memory and is removed when Oblivion locks. Active Safes keep their current transport.\n",
+        ),
+        (
+            "ram-only",
+            "Proxy profile added for this unlock only: Oblivion is in RAM-only mode, so the profile stays in memory and is removed when Oblivion locks. Active Safes keep their current transport.\n",
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![state(mode, false), profiles(&[]), String::new()]);
+        runtime
+            .passwords
+            .push_back(b"socks5h://192.0.2.5:1080".to_vec());
+        let mut diagnostics = vec![];
+        proxy_profiles::execute(
+            &mut runtime,
+            proxy_profiles::parse(&args(&["add", "Office"])).unwrap(),
+            &mut vec![],
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(diagnostics).unwrap(), kept, "{mode}");
+    }
+
+    // A locked Oblivion is named before any prompt.
+    let mut runtime = Runtime::new(vec![state("locked", false)]);
+    let error = proxy_profiles::execute(
+        &mut runtime,
+        proxy_profiles::parse(&args(&["add", "Office"])).unwrap(),
+        &mut vec![],
+        &mut vec![],
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Oblivion is locked. Run oblivion unlock."
+    );
+    assert!(runtime.prompts.is_empty());
+}
+
+#[test]
+fn choosing_a_missing_proxy_profile_changes_nothing_and_announces_nothing() {
+    let mut runtime = Runtime::new(vec![state("persistent", true), profiles(&["Office"])]);
+    let mut diagnostics = vec![];
+    let error = network::execute(
+        &mut runtime,
+        network::parse(&args(&["set", "--safe", "GB", "--proxy-profile", "nope"])).unwrap(),
+        &mut vec![],
+        &mut diagnostics,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        "There is no saved proxy named \"nope\". Nothing was changed. oblivion proxy list shows the saved ones. (proxy_profile_not_found)"
+    );
+    assert!(diagnostics.is_empty());
+    assert_eq!(runtime.sent.len(), 2);
+
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        profiles(&["Office"]),
+        String::new(),
+        observation(),
+    ]);
+    let mut diagnostics = vec![];
+    network::execute(
+        &mut runtime,
+        network::parse(&args(&["set", "--safe", "GB", "--proxy-profile", "Office"])).unwrap(),
+        &mut vec![],
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .contains("Changing transport")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[2].body).unwrap(),
+        json!({"action":"select","name":"Office"})
+    );
 }

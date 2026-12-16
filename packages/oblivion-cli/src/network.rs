@@ -187,15 +187,23 @@ pub fn execute<R: run::Runtime>(
         return Err("Unlock Oblivion before selecting a Safe".into());
     }
     let id = state.safe(&command.safe)?;
-    let opened = state
+    let Some(opened) = state
         .open_sessions
         .iter()
         .find(|opened| opened.id.as_deref() == Some(&id))
-        .ok_or(if command.change.is_some() {
-            "This Safe is closed. Open it with the network you want: oblivion shell --safe NAME --policy open-internet, strict or offline."
+    else {
+        let name = state.shown_name(&id);
+        return Err(if command.change.is_some() {
+            format!(
+                "Safe {name} is closed. Open it with the network you want: oblivion shell --safe {name} --policy open-internet, strict or offline."
+            )
         } else {
-            "This Safe is closed. Its network shows only while it is open: run oblivion safe open NAME, which opens it offline, then retry."
-        })?;
+            format!(
+                "Safe {name} is closed. Its network shows only while it is open: run oblivion safe open {name}, which opens it offline, then retry."
+            )
+        }
+        .into());
+    };
     if !oblivion_wire::control::valid_id(&id) {
         return Err("invalid_safe_id".into());
     }
@@ -224,6 +232,18 @@ pub fn execute<R: run::Runtime>(
                 )
             }
             Change::Profile(name) => {
+                // Say that the profile is missing before announcing a change.
+                if !crate::proxy_profiles::listed(runtime)?
+                    .entries
+                    .iter()
+                    .any(|entry| entry.name == name)
+                {
+                    return Err(format!(
+                        "There is no saved proxy named {}. Nothing was changed. oblivion proxy list shows the saved ones. (proxy_profile_not_found)",
+                        crate::file_review::shown(&name)
+                    )
+                    .into());
+                }
                 writeln!(
                     diagnostics,
                     "Changing transport for Safe {}. Its active network requests will be interrupted.",
