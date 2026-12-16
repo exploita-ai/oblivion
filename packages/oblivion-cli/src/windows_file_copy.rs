@@ -69,11 +69,7 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         context.id,
         context.safe_id,
         context.id,
-        if context.direction == Direction::Export {
-            " --destination DIRECTORY"
-        } else {
-            ""
-        }
+        status_destination(&selection)
     );
     copy(
         runtime,
@@ -83,6 +79,17 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         command.events_output,
         command.confirmed,
     )
+}
+
+/// The folder an export's status is read from, as the hint shows it.
+fn status_destination(selection: &Selection) -> String {
+    match selection {
+        Selection::Download { destination, .. } => format!(
+            " --destination {}",
+            file_review::shown(&destination.to_string_lossy())
+        ),
+        Selection::Upload(_) => String::new(),
+    }
 }
 
 enum Selection {
@@ -385,4 +392,21 @@ fn progress(
     std::io::stderr().flush()?;
     *previous = Some((phase, Instant::now()));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_status_hint_names_the_export_folder() {
+        let export = super::Selection::Download {
+            selected: vec!["workspace/project".into()],
+            destination: r"C:\Users\me\My Exports".into(),
+        };
+        assert_eq!(
+            super::status_destination(&export),
+            r#" --destination "C:\Users\me\My Exports""#
+        );
+        let import = super::Selection::Upload(vec![r"C:\notes".into()]);
+        assert_eq!(super::status_destination(&import), "");
+    }
 }

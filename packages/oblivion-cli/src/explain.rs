@@ -123,7 +123,9 @@ pub fn explain(error: &str) -> String {
         "invalid_proxy_profile_name" => {
             "Choose a proxy name of 1 to 64 characters, without / or \\ and without spaces at the start or the end."
         }
-        "invalid_session_title" => "Choose a name of 1 to 80 characters, without spaces at the start or the end.",
+        "invalid_session_title" => {
+            "Choose a name of 1 to 80 characters, without spaces at the start or the end and without control or text-direction characters."
+        }
         "invalid_idle_preferences" => "Use whole minutes from 0 to 1440. 0 turns that automatic lock off.",
         "general_not_open" => "Oblivion is locked. Run oblivion unlock first.",
         "general_already_exists" => "The encrypted archive already exists. Run oblivion unlock.",
@@ -405,6 +407,11 @@ pub fn file_copy(error: &str) -> Option<String> {
         "source_not_found" => {
             return Some("A selected file or folder does not exist. Nothing was copied.".into());
         }
+        // The sender checks each file against the reviewed plan as it reads
+        // it; the Safe publishes nothing that does not match the whole plan.
+        "source_changed" => {
+            return Some("A selected file changed while Oblivion copied it, so the copy stopped. Nothing was copied. Copy it again once nothing writes to that file any more. (source_changed)".into());
+        }
         "destination_not_controlled" => {
             return Some("Oblivion copies only into a folder that belongs to your account (or to Administrators) and that other accounts cannot change. Nothing was copied. Choose a folder in your home folder, such as Documents or Downloads. (destination_not_controlled)".into());
         }
@@ -615,6 +622,12 @@ mod tests {
         assert!(file_copy("safe_full").unwrap().contains("oblivion safe grow"));
         assert!(file_copy("copy_in_progress").unwrap().contains("Wait until it finishes"));
         assert!(file_copy("destination_busy").unwrap().contains("Nothing was exported"));
+        let changed = file_copy("source_changed").unwrap();
+        assert!(
+            changed.contains("changed while Oblivion copied it"),
+            "{changed}"
+        );
+        assert!(changed.contains("Nothing was copied.") && !changed.contains("confirmed"));
         assert!(file_copy("transfer_peer_failed").is_none());
         assert!(file_copy("interrupted").is_none());
     }
@@ -662,6 +675,17 @@ mod tests {
         ] {
             assert!(explain(linked).contains("/private/tmp instead of /tmp"));
         }
+    }
+
+    #[test]
+    fn a_refused_name_says_which_characters_are_not_allowed() {
+        let text = explain("invalid_session_title");
+        assert!(text.contains("1 to 80 characters"), "{text}");
+        assert!(
+            text.contains("without control or text-direction characters"),
+            "{text}"
+        );
+        assert!(oblivion_wire::session_title::validate("a\u{202e}b").is_err());
     }
 
     #[test]

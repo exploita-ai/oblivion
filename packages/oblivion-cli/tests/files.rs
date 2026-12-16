@@ -45,6 +45,15 @@ fn outcome(state: State) -> Status {
         can_discard: state == State::Incomplete,
     }
 }
+/// A checked copy whose files are not published yet.
+fn ready() -> Status {
+    Status {
+        state: State::Ready,
+        can_recover: true,
+        can_discard: true,
+        ..outcome(State::Published)
+    }
+}
 fn page(direction: Direction) -> TransfersPage {
     TransfersPage {
         safe_id: ID.into(),
@@ -59,7 +68,7 @@ fn page(direction: Direction) -> TransfersPage {
 struct Files {
     controller: Runtime,
     page: Option<TransfersPage>,
-    outcome: Option<std::result::Result<Status, &'static str>>,
+    outcomes: std::collections::VecDeque<std::result::Result<Status, &'static str>>,
     reached: Vec<Value>,
 }
 impl Files {
@@ -67,7 +76,7 @@ impl Files {
         Self {
             controller: Runtime::new(steps),
             page: None,
-            outcome: None,
+            outcomes: Default::default(),
             reached: vec![],
         }
     }
@@ -97,8 +106,8 @@ impl Backend for Files {
     ) -> Result<Status> {
         self.reached.push(json!({"slot":opening.slot,"safe":opening.safe_id,"opening":opening.nonce,"operation":operation,
             "action":action,"destination":destination}));
-        self.outcome
-            .take()
+        self.outcomes
+            .pop_front()
             .expect("unexpected operation")
             .map_err(Into::into)
     }
@@ -169,6 +178,20 @@ fn grammar_owns_all_inspection_actions_and_leaves_only_copies_to_native_adapter(
         ],
     ] {
         assert!(files::parse(&args(&values)).is_err());
+    }
+    for path in ["../etc", "/etc", "projects/", "./notes", "a/../b"] {
+        let error = files::parse(&args(&["list", "--safe", "GB", path]))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.starts_with("Give a folder inside the Safe"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with("Nothing was listed. (invalid_path)"),
+            "{error}"
+        );
     }
     for action in ["list", "transfers", "status", "recover", "discard"] {
         for flag in ["--yes", "--events"] {
@@ -357,13 +380,19 @@ fn local_destination_is_opaque_to_core_and_never_enters_controller_requests() {
 
 #[test]
 fn status_recovery_and_discard_print_only_validated_receiver_outcomes() {
-    for (action, state) in [
-        ("status", State::Unknown),
-        ("recover", State::Published),
-        ("discard", State::Discarded),
+    for (action, before, state) in [
+        ("status", None, State::Unknown),
+        ("recover", Some(ready()), State::Published),
+        (
+            "discard",
+            Some(outcome(State::Incomplete)),
+            State::Discarded,
+        ),
     ] {
         let mut backend = Files::new(vec![status(&active()), status(&current())]);
-        backend.outcome = Some(Ok(outcome(state)));
+        let checked = before.is_some();
+        backend.outcomes.extend(before.map(Ok));
+        backend.outcomes.push_back(Ok(outcome(state)));
         let mut output = vec![];
         files::execute(
             &mut backend,
@@ -381,9 +410,14 @@ fn status_recovery_and_discard_print_only_validated_receiver_outcomes() {
         )
         .unwrap();
         backend.controller.finished();
-        assert_eq!(backend.reached.len(), 1);
-        assert_eq!(backend.reached[0]["action"], action);
-        assert_eq!(backend.reached[0]["operation"], OP);
+        // Recover and discard first read the copy's state.
+        assert_eq!(backend.reached.len(), 1 + checked as usize);
+        assert_eq!(
+            backend.reached[0]["action"],
+            if checked { "status" } else { action }
+        );
+        assert_eq!(backend.reached.last().unwrap()["action"], action);
+        assert_eq!(backend.reached.last().unwrap()["operation"], OP);
         let result: Status = serde_json::from_slice(&output).unwrap();
         assert_eq!(result.state, state);
     }
@@ -447,7 +481,8 @@ fn interruptions_and_unconfirmed_or_wrong_receipts_never_become_success_output()
             "wrong-opening" => result.opening = OLD.into(),
             _ => {}
         }
-        backend.outcome = Some(if case == "interrupted" {
+        backend.outcomes.push_back(Ok(ready()));
+        backend.outcomes.push_back(if case == "interrupted" {
             Err("transfer_disconnected")
         } else {
             Ok(result)
@@ -461,7 +496,7 @@ fn interruptions_and_unconfirmed_or_wrong_receipts_never_become_success_output()
         )
         .is_err());
         assert!(output.is_empty());
-        assert_eq!(backend.reached.len(), 1);
+        assert_eq!(backend.reached.len(), 2);
         backend.controller.finished();
     }
 }
@@ -521,18 +556,27 @@ fn a_copy_status_says_what_happened_and_what_can_be_done() {
         "1".repeat(32)
     );
     assert_eq!(
-        oblivion_cli::files::describe(&status("incomplete", false, true)),
+        oblivion_cli::files::describe(&status("incomplete", false, true), None),
         format!(
             "This copy stopped before it finished. Nothing was published. Remove it with {discard}."
         )
     );
     assert!(
-        oblivion_cli::files::describe(&status("ready", true, true))
+        oblivion_cli::files::describe(&status("ready", true, true), None)
             .contains("oblivion files recover --safe")
     );
     assert_eq!(
-        oblivion_cli::files::describe(&status("discarded", false, false)),
+        oblivion_cli::files::describe(&status("discarded", false, false), None),
         "This copy was removed. Nothing was published."
+    );
+    // An export's records are read from the folder it was exported to.
+    assert!(
+        oblivion_cli::files::describe(&status("ready", true, true), Some("/Users/me/My Exports"))
+            .contains(&format!(
+                "oblivion files recover --safe {} --operation {} --destination \"/Users/me/My Exports\"",
+                "2".repeat(32),
+                "1".repeat(32)
+            ))
     );
     assert!(
         oblivion_cli::files::parse(&["status".into(), "--safe".into(), "GB".into()])
@@ -541,4 +585,69 @@ fn a_copy_status_says_what_happened_and_what_can_be_done() {
             .to_string()
             .contains("oblivion files transfers --safe SAFE")
     );
+}
+
+#[test]
+fn recover_and_discard_refuse_a_copy_whose_state_does_not_allow_them() {
+    let mut checked = ready();
+    checked.can_discard = false;
+    for (action, state, expected) in [
+        (
+            "recover",
+            outcome(State::Incomplete),
+            "was never checked, so it cannot be published",
+        ),
+        ("recover", outcome(State::Unknown), "no record of this copy"),
+        ("recover", outcome(State::Published), "already published"),
+        (
+            "discard",
+            outcome(State::Published),
+            "does not remove published files",
+        ),
+        (
+            "discard",
+            outcome(State::Discarded),
+            "This copy was already removed.",
+        ),
+        (
+            "discard",
+            checked,
+            "it can only be published. Publish it with oblivion files recover",
+        ),
+    ] {
+        let mut backend = Files::new(vec![status(&active()), status(&current())]);
+        backend.outcomes.push_back(Ok(state));
+        let mut output = vec![];
+        let error = files::execute(
+            &mut backend,
+            command(&[action, "--safe", "GB", "--operation", OP]),
+            &mut output,
+            &mut vec![],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(error.ends_with("Nothing was changed."), "{error}");
+        assert!(!error.contains("transfer_peer_failed"));
+        // Only the state was read; nothing was asked of the Safe.
+        assert_eq!(backend.reached.len(), 1);
+        assert_eq!(backend.reached[0]["action"], "status");
+        assert!(output.is_empty());
+        backend.controller.finished();
+    }
+    let error = files::execute(
+        &mut {
+            let mut backend = Files::new(vec![status(&active()), status(&current())]);
+            backend.outcomes.push_back(Ok(outcome(State::Incomplete)));
+            backend
+        },
+        command(&["recover", "--safe", "GB", "--operation", OP]),
+        &mut vec![],
+        &mut vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains(&format!(
+        "remove this copy with oblivion files discard --safe {ID} --operation {OP}."
+    )));
 }

@@ -209,7 +209,12 @@ pub fn parse(args: &[String]) -> Result<Option<Command>> {
                 after: cursor,
                 limit: 100,
             };
-            request.validate()?;
+            request.validate().map_err(|error| -> Box<dyn std::error::Error> {
+                if error.to_string() == "invalid_path" {
+                    return "Give a folder inside the Safe, such as projects or projects/notes: without .. or . parts, without a / at the start or the end, and without control characters. Nothing was listed. (invalid_path)".into();
+                }
+                error.into()
+            })?;
             CommandAction::List(request)
         }
         "transfers" => {
@@ -479,11 +484,21 @@ pub fn execute<B: Backend>(
             operation,
             action,
         } => {
+            // A Safe refuses an action its copy's state does not allow, but
+            // that refusal reaches here only as transfer_peer_failed.
+            if !matches!(action, Action::Status) {
+                let current =
+                    backend.manage(&opening, &operation, Action::Status, destination.as_deref())?;
+                current.validate(&operation, &target.safe_id, &opening.nonce)?;
+                if let Some(refusal) = refused(&current, action, destination.as_deref()) {
+                    return Err(refusal.into());
+                }
+            }
             let result = backend.manage(&opening, &operation, action, destination.as_deref())?;
             result.validate(&operation, &target.safe_id, &opening.nonce)?;
             writeln!(output, "{}", serde_json::to_string(&result)?)?;
             // Standard output stays JSON for scripts; the person reads this.
-            writeln!(diagnostics, "{}", describe(&result))?;
+            writeln!(diagnostics, "{}", describe(&result, destination.as_deref()))?;
         }
         CommandAction::List(_) => unreachable!("listing handled before opening admission"),
         CommandAction::Usb { .. } => unreachable!("USB operation handled by the Live launcher"),
@@ -491,15 +506,30 @@ pub fn execute<B: Backend>(
     Ok(0)
 }
 
+/// The command that runs `action` on this copy. An export's records are in
+/// the folder it was exported to.
+fn manage_command(
+    status: &oblivion_transfer::native_files::Status,
+    destination: Option<&str>,
+    action: &str,
+) -> String {
+    format!(
+        "oblivion files {action} --safe {} --operation {}{}",
+        status.safe_id,
+        status.operation_id,
+        destination
+            .map(|folder| format!(" --destination {}", crate::file_review::shown(folder)))
+            .unwrap_or_default()
+    )
+}
+
 /// What a file copy's recorded state means, and what can be done with it.
-pub fn describe(status: &oblivion_transfer::native_files::Status) -> String {
+pub fn describe(
+    status: &oblivion_transfer::native_files::Status,
+    destination: Option<&str>,
+) -> String {
     use oblivion_transfer::native_files::State;
-    let manage = |action: &str| {
-        format!(
-            "oblivion files {action} --safe {} --operation {}",
-            status.safe_id, status.operation_id
-        )
-    };
+    let manage = |action: &str| manage_command(status, destination, action);
     match status.state {
         State::Unknown => "This Safe has no record of this copy.".into(),
         State::Incomplete if status.can_discard => format!(
@@ -515,6 +545,42 @@ pub fn describe(status: &oblivion_transfer::native_files::Status) -> String {
         State::Published => "This copy finished and its files are in the Safe.".into(),
         State::Discarded => "This copy was removed. Nothing was published.".into(),
     }
+}
+
+/// Why a copy in this state cannot be published or removed, before asking.
+fn refused(
+    status: &oblivion_transfer::native_files::Status,
+    action: Action,
+    destination: Option<&str>,
+) -> Option<String> {
+    use oblivion_transfer::native_files::State;
+    let manage = |action: &str| manage_command(status, destination, action);
+    let text = match (action, status.state) {
+        (Action::Recover, _) if status.can_recover => return None,
+        (Action::Discard, _) if status.can_discard => return None,
+        (Action::Status, _) => return None,
+        (_, State::Unknown) => {
+            "This Safe has no record of this copy, so there is nothing to publish or remove.".into()
+        }
+        (Action::Recover, State::Incomplete) => format!(
+            "This copy stopped before it finished and was never checked, so it cannot be published. Copy the files again, and remove this copy with {}.",
+            manage("discard")
+        ),
+        (Action::Recover, State::Published) => "This copy is already published.".into(),
+        (Action::Recover, State::Discarded) => {
+            "This copy was removed, so it cannot be published. Copy the files again.".into()
+        }
+        (Action::Discard, State::Ready) => format!(
+            "This copy finished and was checked, and part of it may already be in place, so it can only be published. Publish it with {}.",
+            manage("recover")
+        ),
+        (Action::Discard, State::Published) => {
+            "This copy is published, and Oblivion does not remove published files.".into()
+        }
+        (Action::Discard, State::Discarded) => "This copy was already removed.".into(),
+        _ => "This copy cannot be changed in its current state.".into(),
+    };
+    Some(format!("{text} Nothing was changed."))
 }
 
 pub fn write_directory_page(output: &mut impl Write, page: &browser::Page) -> std::io::Result<()> {

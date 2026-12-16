@@ -185,11 +185,7 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
         context.id,
         id,
         context.id,
-        if exporting {
-            " --destination DIRECTORY"
-        } else {
-            ""
-        }
+        status_destination(&selection)
         );
     }
     if !events_output && !confirmed && !std::io::stdin().is_terminal() {
@@ -336,6 +332,17 @@ impl StopSignals {
         STOP_PIPE.store(-1, Ordering::SeqCst);
         drop(self.write);
         STOP_REQUESTED.load(Ordering::SeqCst)
+    }
+}
+
+/// The folder an export's status is read from, as the hint shows it.
+fn status_destination(selection: &CopySelection) -> String {
+    match selection {
+        CopySelection::Download { destination, .. } => format!(
+            " --destination {}",
+            oblivion_cli::file_review::shown(&destination.to_string_lossy())
+        ),
+        _ => String::new(),
     }
 }
 
@@ -898,5 +905,19 @@ mod tests {
         assert!(super::leftovers_removed(1, &folder).contains("an earlier export left in"));
         assert!(super::leftovers_removed(3, &folder).contains("3 earlier exports left in"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_status_hint_names_the_export_folder() {
+        let export = super::CopySelection::Download {
+            selected: vec!["workspace/project".into()],
+            destination: "/Users/me/My Exports".into(),
+        };
+        assert_eq!(
+            super::status_destination(&export),
+            " --destination \"/Users/me/My Exports\""
+        );
+        let import = super::CopySelection::Upload(vec!["/a/notes".into()]);
+        assert_eq!(super::status_destination(&import), "");
     }
 }
