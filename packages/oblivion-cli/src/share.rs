@@ -133,6 +133,7 @@ where
             else {
                 sources.cancel_plan(&request)?;
                 sources.close_source()?;
+                writeln!(sources.diagnostics, "Share cancelled. Nothing was saved.")?;
                 return Ok(130);
             };
             let parent = source
@@ -184,6 +185,7 @@ where
             )?;
         }
         if !sources.runtime.confirm("SHARE")? {
+            writeln!(sources.diagnostics, "Share cancelled. Nothing was saved.")?;
             return Ok(130);
         }
         let passphrase = share_password(sources.runtime.new_password("Separate Share password")?)?;
