@@ -342,6 +342,10 @@ pub struct Runtime {
     // Kept until terminal/controller handles have been released. Another
     // terminal owns its own lease on the same supervisor and controller VM.
     supervision: Option<broker::Lease>,
+    /// Ctrl-C while a launch waits for its Safe. Unlike a cancelled client,
+    /// it leaves the closing request that follows able to run.
+    interrupt: Arc<AtomicBool>,
+    ctrl: Option<crate::windows_ctrl::CtrlStop>,
 }
 
 impl Runtime {
@@ -351,6 +355,8 @@ impl Runtime {
             client: Client::new(runtime_id)?,
             terminal: None,
             supervision: None,
+            interrupt: Arc::new(AtomicBool::new(false)),
+            ctrl: None,
         })
     }
 
@@ -833,11 +839,23 @@ impl run::Runtime for Runtime {
             if self.client.cancelled.load(Ordering::Acquire) {
                 return Err("controller_cancelled".into());
             }
+            // As on macOS and Linux: the launch closes the Safe it opened.
+            if self.interrupt.load(Ordering::Acquire) {
+                return Err("Stopped before the agent opened. The Safe was closed.".into());
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Ok(());
             }
             std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+    }
+
+    /// Ctrl-C from here on stops the wait for the Safe, which is then
+    /// closed, instead of ending the process with the Safe left open (L-113).
+    fn interruptible(&mut self) {
+        if self.ctrl.is_none() {
+            self.ctrl = Some(crate::windows_ctrl::CtrlStop::install(&self.interrupt));
         }
     }
 

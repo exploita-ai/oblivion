@@ -1,6 +1,7 @@
-//! Ctrl-C and Ctrl-Break during a copy to a local file: they raise the copy's
-//! stop flag, so the copy ends at its next read and removes its unfinished
-//! file, instead of ending the process with the file left behind.
+//! Ctrl-C and Ctrl-Break during a copy to a local file, or while a launch
+//! waits for its Safe: they raise that work's stop flag, so a copy ends at its
+//! next read and removes its unfinished file, and a launch closes the Safe it
+//! opened, instead of ending the process with either left behind.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
