@@ -66,6 +66,7 @@ fn main() {
         &mut stream,
         interactive.then(size),
         "12345678123442348234123456789abc",
+        None,
         "Fixture Safe",
         saved,
         if interactive { Some(oblivion_host::activity::Reporter::current_safe("12345678123442348234123456789abc").unwrap()) } else { None },
