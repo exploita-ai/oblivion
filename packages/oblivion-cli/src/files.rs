@@ -301,6 +301,25 @@ impl<S: Copy> Target<S> {
     }
 }
 
+/// Answers to the end of an import when Oblivion was locked or the Safe was
+/// closed while it copied.
+const ENDED_BY_LOCK: [&str; 4] = [
+    "session_changed",
+    "general_not_open",
+    "general_not_writable",
+    "failed to fill whole buffer",
+];
+
+/// What to say when a lock or a closed Safe cut an import that did not finish.
+/// Its staged copy stays in the Safe until it is discarded.
+pub fn import_cut_by_lock(cleanup: &str, safe_id: &str, operation: &str) -> Option<String> {
+    ENDED_BY_LOCK.contains(&cleanup).then(|| {
+        format!(
+            "Oblivion was locked or the Safe was closed before the import finished. After you unlock Oblivion and open the Safe, `oblivion files status --safe {safe_id} --operation {operation}` shows whether it finished; remove an unfinished copy with `oblivion files discard --safe {safe_id} --operation {operation}`."
+        )
+    })
+}
+
 pub fn target<C: Controller>(controller: &mut C, name: &str) -> Result<Target<C::Slot>> {
     let state = controller::status(controller)?;
     let id = state.safe(name)?;

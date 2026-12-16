@@ -481,3 +481,25 @@ fn a_finished_copy_is_a_sentence_for_a_person_and_a_receipt_for_a_script() {
     receipt.entries = 1;
     assert_eq!(files::completed(&receipt, true).unwrap(), "Copied 1 item, 10 bytes.");
 }
+
+#[test]
+fn an_import_cut_by_a_lock_says_how_to_check_and_remove_its_unfinished_copy() {
+    let safe = "c".repeat(32);
+    let operation = "d".repeat(32);
+    for code in [
+        "session_changed",
+        "general_not_open",
+        "general_not_writable",
+        "failed to fill whole buffer",
+    ] {
+        let text = oblivion_cli::files::import_cut_by_lock(code, &safe, &operation).unwrap();
+        assert!(text.starts_with("Oblivion was locked or the Safe was closed"));
+        assert!(text.contains(&format!(
+            "oblivion files discard --safe {safe} --operation {operation}"
+        )));
+        assert!(!text.contains(code));
+    }
+    assert!(
+        oblivion_cli::files::import_cut_by_lock("controller_busy", &safe, &operation).is_none()
+    );
+}

@@ -577,6 +577,11 @@ fn copy(
         }
         _ => "Inspect the receiver's recorded status before retrying.".to_string(),
     };
+    if let (Err(cleanup), Err(_), CopySelection::Upload(_) | CopySelection::MediaImport { .. }) = (&released, &result, &selection)
+        && let Some(cut) = files::import_cut_by_lock(&cleanup.to_string(), &context.safe_id, &context.id)
+    {
+        return Err(cut.into());
+    }
     // A refused release keeps an export's records, so its status shows the copy.
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). {recovery}", context.id))?;
     // An export that stopped before its copy reached the destination knows

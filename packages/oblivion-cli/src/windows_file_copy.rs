@@ -233,6 +233,11 @@ fn copy(
         });
     }
     eprintln!();
+    if let (Err(cleanup), Err(_), Selection::Upload(_)) = (&released, &result, &selection)
+        && let Some(cut) = files::import_cut_by_lock(&cleanup.to_string(), &context.safe_id, &context.id)
+    {
+        return Err(cut.into());
+    }
     // A refused release keeps an export's records, so its status shows the copy.
     released.map_err(|error| format!("File operation {} cleanup could not be confirmed ({error}). Inspect its status before retrying.", context.id))?;
     let recovery = if matches!(selection, Selection::Download { .. }) {
