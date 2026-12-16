@@ -58,6 +58,19 @@ where
         },
         Selector::All { include_settings } => ExportSelection::All { include_settings },
     };
+    // Only closed Safes are shared: name an open one before any review.
+    let shared = match &selector {
+        ExportSelection::Safe { safe_id } => vec![safe_id.clone()],
+        ExportSelection::Branch { safe_id } => state.branch(safe_id),
+        ExportSelection::All { .. } => state.sessions.clone(),
+    };
+    state.require_closed(
+        shared
+            .iter()
+            .filter(|id| state.sessions.contains(id))
+            .map(String::as_str),
+        "share again",
+    )?;
     let include_settings = matches!(
         selector,
         ExportSelection::All {

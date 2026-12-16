@@ -176,8 +176,21 @@ pub fn execute<R: run::Runtime>(
             if state.app_mode != AppMode::Persistent || !state.sessions.contains(&id) {
                 return Err("Only a saved Safe can be deleted. A RAM-only Safe is discarded when it closes.".into());
             }
-            if active.is_some() {
-                return Err("Close the Safe before deleting it".into());
+            state.require_closed([id.as_str()], "delete it")?;
+            // The controller refuses to delete a parent; say so before asking.
+            let children = state
+                .safe_parents
+                .iter()
+                .filter(|entry| entry.parent == id)
+                .map(|entry| state.shown_name(&entry.id))
+                .collect::<Vec<_>>();
+            if !children.is_empty() {
+                return Err(format!(
+                    "Other Safes were created from {}: {}. Delete them first. Nothing was changed. (safe_has_children)",
+                    state.shown_name(&id),
+                    children.join(", ")
+                )
+                .into());
             }
             let title = state.session_titles.get(&id).unwrap_or(&id);
             writeln!(

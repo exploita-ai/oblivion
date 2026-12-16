@@ -339,7 +339,10 @@ fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_requ
 #[test]
 fn delete_needs_a_closed_saved_safe_and_a_typed_confirmation() {
     for (change, message) in [
-        ("active", "Close the Safe before deleting it"),
+        (
+            "active",
+            "Safe \"GB\" is open. Close it with oblivion close \"GB\", then delete it. Nothing was changed.",
+        ),
         ("ram-only", "Only a saved Safe can be deleted. A RAM-only Safe is discarded when it closes."),
     ] {
         let mut value = if change == "active" { active() } else { closed() };
@@ -374,6 +377,25 @@ fn delete_needs_a_closed_saved_safe_and_a_typed_confirmation() {
     assert!(request.body.is_empty());
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("removed for good") && output.ends_with("Safe \"GB\" deleted.\n"));
+}
+
+#[test]
+fn delete_names_the_safes_created_from_it_before_asking() {
+    let child = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut value = closed();
+    value["sessions"] = json!([ID, child]);
+    value["session_titles"] = json!({ID: "GB", child: "GB research"});
+    value["safe_parents"] = json!([{"id": child, "parent": ID}]);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    let error = safe::execute(&mut runtime, command(&["delete", "GB"]), &mut Vec::new())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "Other Safes were created from \"GB\": \"GB research\". Delete them first. Nothing was changed. (safe_has_children)"
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty(), "refused before the confirmation");
 }
 
 #[test]

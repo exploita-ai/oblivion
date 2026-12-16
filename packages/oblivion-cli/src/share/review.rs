@@ -253,11 +253,7 @@ pub fn show_review(
         writeln!(
             output,
             "  {}: {:?} · {}",
-            if warning.reason == "native_history_dependency_included" {
-                "Required saved context from a parent conversation"
-            } else {
-                warning.reason.as_str()
-            },
+            warning_label(&warning.reason),
             warning
                 .path
                 .as_deref()
@@ -281,6 +277,20 @@ pub fn show_review(
         return Err("Too many Share warnings to review; narrow the selection".into());
     }
     Ok(())
+}
+
+/// What a review warning means, for a person. Reasons are validated with
+/// the review, so every one shown has a label here.
+fn warning_label(reason: &str) -> &str {
+    match reason {
+        "credential_store_excluded" => "Saved logins, never shared",
+        "invalid_name_excluded" => "Name that cannot be shared",
+        "unsupported_entry_excluded" => "Link or special file that cannot be shared",
+        "potential_secret" => "May contain a password or key",
+        "partial_content_scan" => "Only partly searched for secrets",
+        "native_history_dependency_included" => "Required saved context from a parent conversation",
+        other => other,
+    }
 }
 
 fn selectable_path(path: &str) -> bool {

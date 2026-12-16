@@ -42,7 +42,20 @@ where
     };
     let verified = match oblivion_share::decrypt(input, password, &mut target) {
         Ok(verified) => verified,
-        Err(error) if error.to_string() == "share_cancelled" => return Ok(130),
+        Err(error) if error.to_string() == "share_cancelled" => {
+            writeln!(
+                target.diagnostics,
+                "Share import cancelled. Nothing was imported."
+            )?;
+            return Ok(130);
+        }
+        Err(error) if error.to_string() == "share_cleanup_required" => {
+            let transaction = target
+                .transaction
+                .as_ref()
+                .map(|begun| begun.transaction.as_str());
+            return Err(cleanup_required(transaction).into());
+        }
         Err(error) => return Err(error.into()),
     };
     target.commit(&verified)?;
@@ -80,6 +93,17 @@ where
         }
     }
     Ok(0)
+}
+
+/// An import that stopped, and whose cleanup failed too: usually Oblivion
+/// itself stopped. Its unfinished import stays until it is discarded.
+fn cleanup_required(transaction: Option<&str>) -> String {
+    match transaction {
+        Some(transaction) => format!(
+            "The Share import stopped before it finished, and Oblivion could not remove what it had started, usually because Oblivion itself stopped. Nothing was imported. Unlock Oblivion if it is locked, then remove the unfinished import with oblivion share discard {transaction}. (share_cleanup_required)"
+        ),
+        None => "The Share import stopped before it finished. Nothing was imported. Run oblivion share imports to see what is left. (share_cleanup_required)".into(),
+    }
 }
 
 pub(super) fn status<R: Native>(runtime: &mut R, json: bool, output: &mut impl Write) -> Result<i32>
@@ -124,11 +148,21 @@ where
 {
     writable_state(runtime)?;
     oblivion_share::manifest::validate_id(transaction)?;
+    // A finished import cannot be discarded: say so before asking.
+    if statuses(runtime)?.iter().any(|entry| {
+        entry.transaction == transaction && matches!(entry.outcome, control::Outcome::Committed)
+    }) {
+        return Err(format!(
+            "Share import {transaction} finished: its Safes are in the archive, and this command removes only unfinished imports. Nothing was changed. To remove one of its Safes, use oblivion safe delete with the Safe's name. (share_import_committed)"
+        )
+        .into());
+    }
     writeln!(
         diagnostics,
         "Discard incomplete import {transaction}. Existing Safes and committed imports cannot be removed by this action."
     )?;
     if !runtime.confirm("DISCARD")? {
+        writeln!(diagnostics, "Nothing was changed.")?;
         return Ok(130);
     }
     runtime.request(Call {
@@ -522,7 +556,7 @@ fn validate_destinations(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_destinations;
+    use super::{cleanup_required, validate_destinations};
     use oblivion_share::{Package, Safe, control};
     use std::collections::BTreeSet;
 
@@ -585,6 +619,18 @@ mod tests {
         let mut large = package;
         large.safes[0].bytes = 128 * 1024 * 1024;
         assert!(validate_destinations(&large, &begun(), &existing).is_err());
+    }
+
+    #[test]
+    fn a_stopped_import_says_how_to_remove_what_it_left() {
+        let transaction = "d".repeat(32);
+        let text = cleanup_required(Some(&transaction));
+        assert!(text.contains("Nothing was imported."), "{text}");
+        assert!(
+            text.contains(&format!("oblivion share discard {transaction}.")),
+            "{text}"
+        );
+        assert!(cleanup_required(None).contains("oblivion share imports"));
     }
 
     #[cfg(unix)]

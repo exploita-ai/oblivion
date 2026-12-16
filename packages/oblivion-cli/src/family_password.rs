@@ -205,13 +205,32 @@ pub fn execute<R: Runtime>(
                     "A RAM-only Safe has no saved password to change".into(),
                 );
             }
-            let response = runtime.request(Call {
+            // Every Safe that shares the password must be closed. Name the
+            // open ones: the controller says only that one of them is open.
+            state.require_closed([id.as_str()], "change its password")?;
+            let response = match runtime.request(Call {
                 operation: Operation::FamilyPasswordPreview,
                 slot: None,
                 session: Some(&id),
                 expected_session: Some(&id),
                 secret: &[],
-            })?;
+            }) {
+                Err(error) if error.to_string() == "safe_must_be_closed" => {
+                    let open = state
+                        .open_sessions
+                        .iter()
+                        .filter_map(|opened| opened.id.as_deref())
+                        .filter(|id| state.sessions.iter().any(|saved| saved == id))
+                        .map(|id| state.shown_name(id))
+                        .collect::<Vec<_>>();
+                    return Err(format!(
+                        "A Safe that shares this password is open. Close the Safes that share it, then retry. Open now: {}. Nothing was changed. (safe_must_be_closed)",
+                        open.join(", ")
+                    )
+                    .into());
+                }
+                response => response?,
+            };
             let plan: family_rotation::Plan = decode(&response)?;
             plan.validate()?;
             if plan.host_opening != current_host(runtime)?

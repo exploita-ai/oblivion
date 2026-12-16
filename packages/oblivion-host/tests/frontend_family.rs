@@ -34,6 +34,8 @@ fn preview_uses_the_real_private_unix_protocol_and_binds_the_safe_and_host_openi
                 _ => {
                     assert!(request.session.is_none() && request.expected_session.is_none());
                     let mut source = state();
+                    // The controller previews only closed Safes.
+                    source["open_sessions"] = json!([]);
                     source["idle_lock"] = json!({
                         "preferences":{"version":1,"safe_minutes":15,"host_minutes":30},
                         "host":{"nonce":HOST,"closing":false,"remaining_seconds":60},

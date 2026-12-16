@@ -140,6 +140,10 @@ impl Controller for Frontend {
                     json!({"kind":"safe","safe_id":ID})
                 );
             }
+            // Only `share discard` reads and discards imports.
+            Operation::ShareImportStatus | Operation::ShareImportDiscard => {
+                assert_eq!(call.slot, Some(0));
+            }
             Operation::ShareExportSourceOpen => {
                 assert_eq!(call.slot, Some(3));
                 assert_eq!(call.session, Some(ID));
@@ -168,6 +172,10 @@ impl Runtime for Frontend {
         Ok(Zeroizing::new(b"synthetic Share password only".to_vec()))
     }
     fn confirm(&mut self, word: &'static str) -> Result<bool> {
+        // The person declines every discard in these tests.
+        if word == "DISCARD" {
+            return Ok(false);
+        }
         assert_eq!(word, "SHARE");
         assert_eq!(self.attached, 1);
         assert_eq!(self.closed.load(Ordering::SeqCst), 1);
@@ -468,4 +476,121 @@ fn sharing_outside_a_normal_unlock_says_how_to_reach_it() {
         frontend.rpc.finished();
         assert!(!output.exists());
     }
+}
+
+#[test]
+fn sharing_a_branch_with_an_open_safe_names_it_before_any_review() {
+    let child = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut state = state("persistent");
+    state["sessions"] = json!([ID, child]);
+    state["session_titles"] = json!({ID: "GB", child: "GB research"});
+    state["safe_parents"] = json!([{"id": child, "parent": ID}]);
+    state["open_sessions"] =
+        json!([{"slot": 1, "id": child, "mode": "agent", "recovery_required": false}]);
+    let scope = Scope::new();
+    let output = scope.0.join("research.oblivion-share");
+    let mut frontend = Frontend {
+        rpc: support::Runtime::new(vec![status(&state)]),
+        root: scope.0.clone(),
+        output: output.clone(),
+        changed: false,
+        without_note: None,
+        choices: VecDeque::new(),
+        attached: 0,
+        confirmed: false,
+        first_plan: Arc::new(Mutex::new(None)),
+        payload_completed: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(AtomicUsize::new(0)),
+        lease_closed: Arc::new(AtomicBool::new(false)),
+        peers: vec![],
+    };
+    let command = share::parse(&[
+        "export".into(),
+        "--branch".into(),
+        "GB".into(),
+        output.to_str().unwrap().into(),
+    ])
+    .unwrap();
+    let error = share::run(&mut frontend, command, &mut Vec::new(), &mut Vec::new())
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "Safe \"GB research\" is open. Close it with oblivion close \"GB research\", then share again. Nothing was changed."
+    );
+    frontend.rpc.finished();
+    assert_eq!(frontend.attached, 0);
+    assert!(!output.exists());
+}
+
+fn importer(steps: Vec<support::Step>) -> (Frontend, Scope) {
+    let scope = Scope::new();
+    let frontend = Frontend {
+        rpc: support::Runtime::new(steps),
+        root: scope.0.clone(),
+        output: scope.0.join("unused"),
+        changed: false,
+        without_note: None,
+        choices: VecDeque::new(),
+        attached: 0,
+        confirmed: false,
+        first_plan: Arc::new(Mutex::new(None)),
+        payload_completed: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(AtomicUsize::new(0)),
+        lease_closed: Arc::new(AtomicBool::new(false)),
+        peers: vec![],
+    };
+    (frontend, scope)
+}
+
+#[test]
+fn discarding_a_finished_import_is_refused_before_the_question() {
+    let transaction = "d".repeat(32);
+    let imports = |outcome: &str| {
+        json!([{"transaction": transaction, "package_id": "a".repeat(32),
+            "metadata_sha256": "b".repeat(64), "outcome": outcome, "safes": 1, "ready": 1,
+            "openings": []}])
+        .to_string()
+    };
+    let (mut frontend, _scope) = importer(vec![
+        status(&state("persistent")),
+        response(Operation::ShareImportStatus, imports("committed")),
+    ]);
+    let mut diagnostics = Vec::new();
+    let error = share::run(
+        &mut frontend,
+        share::parse(&["discard".into(), transaction.clone()]).unwrap(),
+        &mut Vec::new(),
+        &mut diagnostics,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.starts_with(&format!("Share import {transaction} finished:")),
+        "{error}"
+    );
+    assert!(error.contains("Nothing was changed.") && error.ends_with("(share_import_committed)"));
+    assert!(diagnostics.is_empty(), "nothing was asked");
+    frontend.rpc.finished();
+
+    // An unfinished import is still asked about; a declined answer says so.
+    let (mut frontend, _scope) = importer(vec![
+        status(&state("persistent")),
+        response(Operation::ShareImportStatus, imports("recovery-required")),
+    ]);
+    let mut diagnostics = Vec::new();
+    let code = share::run(
+        &mut frontend,
+        share::parse(&["discard".into(), transaction.clone()]).unwrap(),
+        &mut Vec::new(),
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert_eq!(code, 130);
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .ends_with("Nothing was changed.\n")
+    );
+    frontend.rpc.finished();
 }

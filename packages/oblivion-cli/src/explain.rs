@@ -110,8 +110,13 @@ pub fn explain(error: &str) -> String {
         "insufficient_restore_space" => {
             "The encrypted archive has no room to restore this backup. Nothing was imported."
         }
+        "insufficient_import_space" => {
+            "The encrypted archive has no room for the Safes in this Share. Nothing was imported. Delete a Safe you no longer need, then import the Share again."
+        }
         "safe_not_found" => "There is no Safe with this ID. Run oblivion status to list your Safes.",
-        "safe_must_be_closed" => "This Safe is open. Run oblivion close NAME first.",
+        "safe_must_be_closed" => {
+            "A Safe that this needs is open. oblivion safes shows which Safes are open; close it with oblivion close and its name, then retry."
+        }
         "output_exists" => "A file with this name already exists. Nothing was replaced. Choose another name.",
         "invalid_session_size" => {
             "A Safe holds from 128 to 1048576 MiB. A backup of another size is incomplete or damaged."
@@ -654,6 +659,20 @@ mod tests {
         assert!(explain("internal_proxy_endpoint").contains("local network"));
         assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe is offline."));
         assert!(explain("insufficient_restore_space").contains("Nothing was imported"));
+        let import = explain("insufficient_import_space");
+        assert!(
+            import.contains("no room for the Safes in this Share"),
+            "{import}"
+        );
+        assert!(
+            import.contains("Nothing was imported. Delete a Safe"),
+            "{import}"
+        );
+        let open = explain("safe_must_be_closed");
+        assert!(
+            open.contains("oblivion safes") && !open.contains("NAME"),
+            "{open}"
+        );
         assert_eq!(
             explain("invalid_proxy_authentication"),
             "The proxy user name and password must each have 1 to 255 characters, without line breaks. Check both and retry. (invalid_proxy_authentication)"

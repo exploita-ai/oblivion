@@ -43,6 +43,9 @@ pub struct State<S> {
     /// Free bytes in the archive, reported while it is open for writing.
     #[serde(default)]
     pub available_bytes: Option<u64>,
+    /// Each Safe created from another one, with that parent.
+    #[serde(default)]
+    pub safe_parents: Vec<oblivion_share::control::Parent>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -148,6 +151,53 @@ impl<S> State<S> {
             return Err(crate::explain::explain("family_password_recovery_required").into());
         }
         Ok(())
+    }
+
+    /// A Safe's name as a person reads it and can type it back in a command.
+    pub fn shown_name(&self, id: &str) -> String {
+        crate::file_review::shown(self.session_titles.get(id).map_or(id, String::as_str))
+    }
+
+    /// Refuse, before any prompt, a command that needs these Safes closed
+    /// while one of them is open, and name that Safe.
+    pub fn require_closed<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a str>,
+        then: &str,
+    ) -> Result<()> {
+        for id in ids {
+            if self
+                .open_sessions
+                .iter()
+                .any(|opened| opened.id.as_deref() == Some(id))
+            {
+                let name = self.shown_name(id);
+                return Err(format!(
+                    "Safe {name} is open. Close it with oblivion close {name}, then {then}. Nothing was changed."
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    /// A Safe and every Safe created from it, directly or through others.
+    pub fn branch(&self, id: &str) -> Vec<String> {
+        let mut branch = vec![id.to_owned()];
+        let mut index = 0;
+        while let Some(current) = branch.get(index).cloned() {
+            for child in self
+                .safe_parents
+                .iter()
+                .filter(|entry| entry.parent == current)
+            {
+                if !branch.contains(&child.id) {
+                    branch.push(child.id.clone());
+                }
+            }
+            index += 1;
+        }
+        branch
     }
 
     /// What to do while the archive is not open: repair it, unlock it, or

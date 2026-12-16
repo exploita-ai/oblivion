@@ -451,3 +451,31 @@ fn status_lists_unfinished_changes_first_with_their_safes() {
     assert_eq!(lines[0], format!("{}\tNot finished\t1 Safe: GB", "f".repeat(32)));
     assert_eq!(lines[1], format!("{}\tCompleted\t1 Safe: GB", "0".repeat(32)));
 }
+
+#[test]
+fn an_open_safe_that_shares_the_password_is_named_before_any_prompt() {
+    let other = "ffffffffffffffffffffffffffffffff";
+    let mut value = state("persistent");
+    value["sessions"] = json!([SAFE, other]);
+    value["session_titles"] = json!({SAFE: "GB", other: "Notes"});
+    value["open_sessions"] =
+        json!([{"slot": 1, "id": other, "mode": "agent", "recovery_required": false}]);
+    let mut runtime = Runtime::new(vec![value.clone()]);
+    runtime.responses.push_back(Err("safe_must_be_closed"));
+    let error = invoke(&mut runtime, &["GB"]).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "A Safe that shares this password is open. Close the Safes that share it, then retry. Open now: \"Notes\". Nothing was changed. (safe_must_be_closed)"
+    );
+    assert!(runtime.confirmations.is_empty() && runtime.prompts.is_empty());
+
+    // The chosen Safe itself is named without asking the controller.
+    value["open_sessions"][0]["id"] = json!(SAFE);
+    let mut runtime = Runtime::new(vec![value]);
+    let error = invoke(&mut runtime, &["GB"]).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "Safe \"GB\" is open. Close it with oblivion close \"GB\", then change its password. Nothing was changed."
+    );
+    assert_eq!(runtime.sent.len(), 1);
+}
