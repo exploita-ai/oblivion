@@ -96,7 +96,12 @@ pub fn run() -> Result<i32> {
             if !client.running() && !client.supervised() {
                 return controller::stopped(&command, &mut std::io::stdout().lock());
             }
-            match controller::execute(&mut client, command.clone(), &mut std::io::stdout().lock()) {
+            match controller::execute(
+                &mut client,
+                command.clone(),
+                &mut std::io::stdout().lock(),
+                &mut std::io::stderr(),
+            ) {
                 // A runtime that stops while it is asked closes the connection
                 // without an answer. Once it has stopped, say so.
                 Err(error) => {
@@ -136,9 +141,12 @@ fn execute(
 ) -> Result<i32> {
     match command {
         Command::Manager => manager(layout),
-        Command::Controller(command) => {
-            controller::execute(runtime, command, &mut std::io::stdout().lock())
-        }
+        Command::Controller(command) => controller::execute(
+            runtime,
+            command,
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr(),
+        ),
         // Typed by a person, init/unlock/ephemeral keep Oblivion open until
         // oblivion lock, as on macOS and Linux. The manager's own commands
         // (it sets OBLIVION_LAUNCHER) end with the manager's last client.

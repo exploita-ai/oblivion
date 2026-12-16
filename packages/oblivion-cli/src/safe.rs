@@ -159,6 +159,8 @@ pub fn execute<R: run::Runtime>(
                         .slot,
                 )
             };
+            let before = state.shown_name(&id);
+            let after = crate::file_review::shown(&title);
             let rename = session_title::Rename {
                 id: id.clone(),
                 title,
@@ -170,6 +172,7 @@ pub fn execute<R: run::Runtime>(
                 expected_session: slot.map(|_| id.as_str()),
                 secret: &serde_json::to_vec(&rename)?,
             })?;
+            writeln!(diagnostics, "Safe {before} renamed to {after}.")?;
             Ok(0)
         }
         Action::Delete { .. } => {
@@ -199,6 +202,7 @@ pub fn execute<R: run::Runtime>(
                 &id[..8]
             )?;
             if !runtime.confirm("DELETE")? {
+                writeln!(diagnostics, "Nothing was changed.")?;
                 return Ok(130);
             }
             // Another Safe can be open in its own slot meanwhile.

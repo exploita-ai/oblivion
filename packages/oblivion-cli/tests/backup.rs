@@ -209,9 +209,13 @@ fn discard_requires_confirmation_and_only_mutates_the_recorded_transaction_slot(
     assert_eq!(runtime.sent[2].session.as_deref(), Some(TRANSACTION));
     let mut runtime = Runtime::new(vec![state("persistent"), status("copied", false)]);
     runtime.confirmed = false;
-    assert_eq!(
-        invoke(&mut runtime, &["discard", TRANSACTION]).unwrap().0,
-        130
+    let (code, _, diagnostics) = invoke(&mut runtime, &["discard", TRANSACTION]).unwrap();
+    assert_eq!(code, 130);
+    // A wrong or empty answer says that nothing happened.
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .ends_with("\nNothing was changed.\n")
     );
     assert_eq!(runtime.sent.len(), 2);
     for (outcome, active) in [("committed", false), ("copying", true)] {

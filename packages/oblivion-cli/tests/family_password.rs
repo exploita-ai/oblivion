@@ -189,7 +189,11 @@ fn stale_review_or_cancel_never_requests_passwords_or_mutates() {
         invoke(&mut runtime, &["GB", "--confirmed-plan", SHA]).unwrap();
     assert_eq!(code, 130);
     assert!(output.is_empty());
-    assert!(!diagnostics.is_empty());
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .ends_with("\nNothing was changed.\n")
+    );
     assert_eq!(runtime.confirmations, ["CHANGE"]);
     assert!(runtime.prompts.is_empty());
     assert_eq!(runtime.sent.len(), 3);
@@ -272,6 +276,18 @@ fn recovery_uses_recorded_transaction_and_opening_with_explicit_direction_confir
     let mut runtime = Runtime::new(vec![state("persistent"), status("complete"), current(HOST)]);
     assert!(invoke(&mut runtime, &["recover", TRANSACTION, "--rollback"]).is_err());
     assert!(runtime.confirmations.is_empty() && runtime.prompts.is_empty());
+    // A wrong or empty answer says that nothing happened.
+    let mut runtime = Runtime::new(vec![state("persistent"), status("pending"), current(HOST)]);
+    runtime.confirmed = false;
+    let (code, _, diagnostics) =
+        invoke(&mut runtime, &["recover", TRANSACTION, "--complete"]).unwrap();
+    assert_eq!(code, 130);
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .ends_with("\nNothing was changed.\n")
+    );
+    assert_eq!(runtime.sent.len(), 3);
 }
 
 #[test]

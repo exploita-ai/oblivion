@@ -129,16 +129,19 @@ fn shared_close_frontend_uses_the_real_windows_controller_and_exact_safe_slot() 
         (Operation::Close, 4, Some(SAFE), String::new()),
     ]);
     let mut output = vec![];
+    let mut diagnostics = vec![];
     assert_eq!(
         controller::execute(
             &mut client,
             Command::Close { name: "GB".into() },
-            &mut output
+            &mut output,
+            &mut diagnostics
         )
         .unwrap(),
         0
     );
     assert!(output.is_empty());
+    assert_eq!(diagnostics, b"Safe \"GB\" closed.\n");
     server.join().unwrap();
 }
 
@@ -146,7 +149,8 @@ fn shared_close_frontend_uses_the_real_windows_controller_and_exact_safe_slot() 
 fn malformed_peer_slot_is_rejected_before_a_safe_command_or_output() {
     let (mut client, server) = fixture(vec![(Operation::Status, 0, None, state(255))]);
     let mut output = vec![];
-    let error = controller::execute(&mut client, Command::Safes, &mut output).unwrap_err();
+    let error =
+        controller::execute(&mut client, Command::Safes, &mut output, &mut Vec::new()).unwrap_err();
     assert_eq!(error.to_string(), "invalid_controller_state");
     assert!(output.is_empty());
     server.join().unwrap();

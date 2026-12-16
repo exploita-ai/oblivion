@@ -239,14 +239,16 @@ fn persistent_catalog_rename_needs_no_free_slot_or_password() {
         status(&value),
         response(Operation::RenameSession, ""),
     ]);
+    let mut diagnostics = Vec::new();
     safe::execute(
         &mut runtime,
         command(&["rename", "GB", "Research"]),
-        &mut Vec::new(),
+        &mut diagnostics,
     )
     .unwrap();
     runtime.finished();
     assert!(runtime.events.is_empty());
+    assert_eq!(diagnostics, b"Safe \"GB\" renamed to \"Research\".\n");
     let request = &runtime.sent[2];
     assert!(request.slot.is_none() && request.expected.is_none() && request.session.is_none());
     assert_eq!(
@@ -360,8 +362,18 @@ fn delete_needs_a_closed_saved_safe_and_a_typed_confirmation() {
         json!([{"slot":0,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mode":"agent","recovery_required":false}]);
     let mut declined = Runtime::new(vec![status(&value), status(&value)]);
     declined.confirmation = false;
-    assert_eq!(safe::execute(&mut declined, command(&["delete", "GB"]), &mut Vec::new()).unwrap(), 130);
+    let mut diagnostics = Vec::new();
+    assert_eq!(
+        safe::execute(&mut declined, command(&["delete", "GB"]), &mut diagnostics).unwrap(),
+        130
+    );
     declined.finished();
+    // A wrong or empty answer says that nothing happened.
+    assert!(
+        String::from_utf8(diagnostics)
+            .unwrap()
+            .ends_with("\nNothing was changed.\n")
+    );
     let mut runtime = Runtime::new(vec![
         status(&value),
         status(&value),

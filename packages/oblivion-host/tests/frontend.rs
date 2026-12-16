@@ -604,7 +604,8 @@ fn common_status_executor_preserves_full_json_through_the_real_authenticated_uni
         controller::execute(
             &mut control::Client::remote(&fixture.path),
             command,
-            &mut output
+            &mut output,
+            &mut Vec::new(),
         )
         .unwrap(),
         0
@@ -633,6 +634,7 @@ fn common_safe_listing_uses_the_portable_model_and_keeps_native_child_states() {
         &mut control::Client::remote(&fixture.path),
         Command::Safes,
         &mut output,
+        &mut Vec::new(),
     )
     .unwrap();
     assert_eq!(
@@ -663,13 +665,17 @@ fn common_close_uses_fresh_safe_resolution_explicit_slot_and_expected_identity()
         reply(&mut stream, "", None);
     });
     let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
     controller::execute(
         &mut control::Client::remote(&fixture.path),
         Command::Close { name: "GB".into() },
         &mut output,
+        &mut diagnostics,
     )
     .unwrap();
     assert!(output.is_empty());
+    // The person reads that it closed; scripts read nothing.
+    assert_eq!(diagnostics, b"Safe \"GB\" closed.\n");
     assert_eq!(scope::current().index(), 0);
     server.join().unwrap();
 }
@@ -694,6 +700,7 @@ fn common_close_refuses_ambiguous_names_and_closed_safes_before_any_mutation() {
             &mut control::Client::remote(&fixture.path),
             Command::Close { name: "GB".into() },
             &mut Vec::new(),
+            &mut Vec::new(),
         )
         .unwrap_err();
         assert_eq!(
@@ -716,7 +723,8 @@ fn the_common_frontend_keeps_unix_socket_authentication_and_sanitized_rejections
         controller::execute(
             &mut control::Client::remote(&fixture.path),
             Command::StatusJson,
-            &mut Vec::new()
+            &mut Vec::new(),
+            &mut Vec::new(),
         )
         .unwrap_err()
         .to_string(),
@@ -736,7 +744,8 @@ fn the_common_frontend_keeps_unix_socket_authentication_and_sanitized_rejections
         controller::execute(
             &mut control::Client::remote(&fixture.path),
             Command::StatusJson,
-            &mut Vec::new()
+            &mut Vec::new(),
+            &mut Vec::new(),
         )
         .unwrap_err()
         .to_string(),
@@ -763,6 +772,7 @@ fn common_read_model_rejects_peer_values_with_a_static_error() {
         let error = controller::execute(
             &mut control::Client::remote(&fixture.path),
             Command::Safes,
+            &mut Vec::new(),
             &mut Vec::new(),
         )
         .unwrap_err();
@@ -885,6 +895,7 @@ fn malformed_response_envelopes_do_not_expose_peer_json_in_frontend_errors() {
     let error = controller::execute(
         &mut control::Client::remote(&fixture.path),
         Command::StatusJson,
+        &mut Vec::new(),
         &mut Vec::new(),
     )
     .unwrap_err();

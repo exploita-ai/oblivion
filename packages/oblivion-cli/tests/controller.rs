@@ -162,7 +162,13 @@ impl Controller for Fixed {
 fn status_tells_a_person_what_is_open_and_what_to_do_next() {
     let said = |value: serde_json::Value| {
         let mut output = Vec::new();
-        controller::execute(&mut Fixed(value), Command::Status, &mut output).unwrap();
+        controller::execute(
+            &mut Fixed(value),
+            Command::Status,
+            &mut output,
+            &mut Vec::new(),
+        )
+        .unwrap();
         String::from_utf8(output).unwrap()
     };
     assert_eq!(said(state()), "Oblivion is open.\nOpen Safes: GB\n");
@@ -219,5 +225,44 @@ fn ram_only_and_read_only_modes_say_that_saved_safes_need_a_normal_unlock() {
     assert_eq!(
         state.safe("research").unwrap_err().to_string(),
         "Safe not found"
+    );
+}
+
+#[test]
+fn closing_a_safe_says_so_on_the_diagnostic_stream_only() {
+    // Answers status first, then the close itself.
+    struct Closing(Vec<oblivion_wire::control::Operation>);
+    impl Controller for Closing {
+        type Slot = u8;
+        fn request(&mut self, call: Call<'_, u8>) -> Result<String, Box<dyn std::error::Error>> {
+            self.0.push(call.operation);
+            Ok(match call.operation {
+                oblivion_wire::control::Operation::Status => state().to_string(),
+                _ => String::new(),
+            })
+        }
+    }
+    let mut controller = Closing(vec![]);
+    let mut output = Vec::new();
+    let mut diagnostics = Vec::new();
+    let code = controller::execute(
+        &mut controller,
+        Command::Close { name: "GB".into() },
+        &mut output,
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(
+        controller.0,
+        [
+            oblivion_wire::control::Operation::Status,
+            oblivion_wire::control::Operation::Close
+        ]
+    );
+    assert!(output.is_empty());
+    assert_eq!(
+        String::from_utf8(diagnostics).unwrap(),
+        "Safe \"GB\" closed.\n"
     );
 }

@@ -62,7 +62,12 @@ fn observe_status(status: &controller::Command) -> oblivion_cli::controller::Res
     let mut output = std::io::stdout().lock();
     let mut waited = 0;
     loop {
-        match controller::execute(&mut control::Client::new(), status.clone(), &mut output) {
+        match controller::execute(
+            &mut control::Client::new(),
+            status.clone(),
+            &mut output,
+            &mut std::io::stderr(),
+        ) {
             Err(error) if runtime_absent(error.as_ref()) => {
                 return controller::stopped(status, &mut output);
             }
@@ -279,6 +284,7 @@ fn run(
             &mut control::Client::new(),
             command,
             &mut std::io::stdout().lock(),
+            &mut std::io::stderr(),
         ),
         command::Command::Storage(command) => {
             let mut runtime = UnixRuntime::new();

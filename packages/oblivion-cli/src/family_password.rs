@@ -165,6 +165,7 @@ pub fn execute<R: Runtime>(
                 if complete { "Complete" } else { "Undo" }
             )?;
             if !runtime.confirm(if complete { "COMPLETE" } else { "ROLLBACK" })? {
+                writeln!(diagnostics, "Nothing was changed.")?;
                 return Ok(130);
             }
             let body = serde_json::to_vec(&family_rotation::Recover {
@@ -257,6 +258,7 @@ pub fn execute<R: Runtime>(
                 "Keep them closed. Backups you already exported keep their old password, and an old copy of the archive still opens with it."
             )?;
             if !runtime.confirm("CHANGE")? {
+                writeln!(diagnostics, "Nothing was changed.")?;
                 return Ok(130);
             }
             let current = runtime.password("Current Safe password")?;

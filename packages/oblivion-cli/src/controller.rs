@@ -329,6 +329,7 @@ pub fn execute<C: Controller>(
     controller: &mut C,
     command: Command,
     output: &mut impl Write,
+    diagnostics: &mut impl Write,
 ) -> Result<i32> {
     match command {
         Command::StatusJson => {
@@ -402,6 +403,8 @@ pub fn execute<C: Controller>(
                 expected_session: Some(&id),
                 secret: &[],
             })?;
+            // Standard output stays empty for scripts; the person reads it.
+            writeln!(diagnostics, "Safe {} closed.", state.shown_name(&id))?;
         }
     }
     Ok(0)

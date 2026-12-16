@@ -398,6 +398,7 @@ where
                 "Discard incomplete backup {transaction}. Existing Safes and committed restores remain intact."
             )?;
             if !runtime.confirm("DISCARD")? {
+                writeln!(diagnostics, "Nothing was changed.")?;
                 return Ok(130);
             }
             runtime.request(Call {
