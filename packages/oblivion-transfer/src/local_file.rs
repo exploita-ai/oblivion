@@ -87,8 +87,21 @@ impl Target {
 
     pub fn create(self, transaction: &str) -> io::Result<Output> {
         validate_id(transaction)?;
-        let temporary = format!(".oblivion-export-{transaction}.partial");
+        let removed = self.remove_stale().unwrap_or(0);
+        if removed > 0 {
+            eprintln!(
+                "Oblivion removed {} that a stopped export left in this folder.",
+                if removed == 1 {
+                    "an unfinished hidden file".to_owned()
+                } else {
+                    format!("{removed} unfinished hidden files")
+                }
+            );
+        }
+        let temporary = format!("{PARTIAL_PREFIX}{transaction}{PARTIAL_SUFFIX}");
         let file = self.parent.create_file(&temporary)?;
+        // A later export sees the lock and leaves this file alone.
+        writing(&file);
         verify_output(&file, true)?;
         Ok(Output {
             target: self,
@@ -96,6 +109,67 @@ impl Target {
             file,
         })
     }
+}
+
+const PARTIAL_PREFIX: &str = ".oblivion-export-";
+const PARTIAL_SUFFIX: &str = ".partial";
+
+impl Target {
+    /// An export ended by a crash, a kill or a closed window leaves its hidden
+    /// file. Remove those that no running export still writes.
+    fn remove_stale(&self) -> io::Result<usize> {
+        let mut names = Vec::new();
+        self.parent.visit(|name| {
+            let id = name.to_str().ok().and_then(|name| {
+                name.strip_prefix(PARTIAL_PREFIX)?
+                    .strip_suffix(PARTIAL_SUFFIX)
+            });
+            if let Some(id) = id.filter(|id| validate_id(id).is_ok())
+                && names.len() < 64
+            {
+                names.push(format!("{PARTIAL_PREFIX}{id}{PARTIAL_SUFFIX}"));
+            }
+            Ok(())
+        })?;
+        let mut removed = 0;
+        for name in names {
+            // On Windows a running export's open handle refuses this
+            // read-only, read-sharing open.
+            let Ok(file) = self.parent.source(&name) else {
+                continue;
+            };
+            if unused(&file) && self.parent.remove_file(&name, &file).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+#[cfg(unix)]
+fn writing(file: &File) {
+    use std::os::fd::AsRawFd;
+    // Best effort: where locks are unsupported, unused() keeps every file.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+}
+#[cfg(windows)]
+fn writing(_: &File) {}
+
+/// Only a file as create() makes it: this account's, private, one link.
+#[cfg(unix)]
+fn unused(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().is_ok_and(|metadata| {
+        metadata.is_file()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o077 == 0
+            && metadata.nlink() == 1
+    }) && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
+}
+#[cfg(windows)]
+fn unused(file: &File) -> bool {
+    file.metadata().is_ok_and(|metadata| metadata.is_file())
 }
 
 pub struct Output {

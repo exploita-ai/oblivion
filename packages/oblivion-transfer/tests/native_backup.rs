@@ -101,6 +101,49 @@ fn private_output_never_replaces_a_late_target_or_deletes_foreign_temporary_data
     );
 }
 
+#[test]
+fn a_new_export_removes_only_unfinished_files_that_no_export_still_writes() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tree = Tree::new();
+    let partial = |id: &str| tree.0.join(format!(".oblivion-export-{id}.partial"));
+    let stale = "1".repeat(32);
+    let shared = "2".repeat(32);
+    let other = "3".repeat(32);
+    for (id, mode) in [(&stale, 0o600), (&shared, 0o644)] {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(partial(id))
+            .unwrap()
+            .write_all(b"left by a stopped export")
+            .unwrap();
+        fs::set_permissions(
+            partial(id),
+            std::os::unix::fs::PermissionsExt::from_mode(mode),
+        )
+        .unwrap();
+    }
+    fs::write(tree.0.join("notes.partial"), b"unrelated").unwrap();
+    let running = Target::new(&tree.0.join("first.luks"))
+        .unwrap()
+        .create(ID)
+        .unwrap();
+    // The stale private file goes; another account's mode and other names stay.
+    assert!(!partial(&stale).exists());
+    assert!(partial(&shared).exists());
+    assert!(tree.0.join("notes.partial").exists());
+    // A running export holds its file: a second export leaves it alone.
+    let second = Target::new(&tree.0.join("second.luks"))
+        .unwrap()
+        .create(&other)
+        .unwrap();
+    assert!(partial(ID).exists());
+    drop(second);
+    drop(running);
+    assert!(!partial(ID).exists() && !partial(&other).exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn process_owned_backup_publication_supports_tmpfs_without_a_filesystem_uuid() {
