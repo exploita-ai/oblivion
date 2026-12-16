@@ -405,7 +405,11 @@ fn read_password(
         return Err("Password requires a terminal".into());
     }
     let mut hidden = saved;
-    hidden.c_lflag &= !(libc::ECHO | libc::ISIG);
+    // Key by key, not line by line: with the line buffered, Ctrl-C waited
+    // for Enter before it cancelled.
+    hidden.c_lflag &= !(libc::ECHO | libc::ISIG | libc::ICANON | libc::IEXTEN);
+    hidden.c_cc[libc::VMIN] = 1;
+    hidden.c_cc[libc::VTIME] = 0;
     if unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSAFLUSH, &hidden) } != 0 {
         return Err("Cannot hide password input".into());
     }
@@ -419,16 +423,9 @@ fn read_password(
             if let Some(activity) = activity.as_mut() {
                 activity.touch(Instant::now())
             }
-            if byte[0] == b'\n' || byte[0] == b'\r' {
+            if !password_key(&mut result, byte[0])? {
                 break;
             }
-            if byte[0] == 3 {
-                return Err("Password entry cancelled".into());
-            }
-            if result.len() >= 1024 {
-                return Err("Password too long".into());
-            }
-            result.push(byte[0]);
         }
         if result.is_empty() {
             return Err("Password is empty".into());
@@ -442,6 +439,27 @@ fn read_password(
     input?;
     Ok(result)
 }
+/// One key of a hidden password. False once Enter ends it. Ctrl-C, Ctrl-D
+/// and Ctrl-Z cancel, as on Windows; Backspace removes the last character,
+/// all of its bytes; Ctrl-U clears what was typed.
+fn password_key(password: &mut Vec<u8>, key: u8) -> control::Result<bool> {
+    match key {
+        b'\n' | b'\r' => return Ok(false),
+        3 | 4 | 26 => return Err("Password entry cancelled".into()),
+        8 | 127 => {
+            while let Some(byte) = password.pop() {
+                if byte & 0xc0 != 0x80 {
+                    break;
+                }
+            }
+        }
+        21 => password.clear(),
+        _ if password.len() >= 1024 => return Err("Password too long".into()),
+        _ => password.push(key),
+    }
+    Ok(true)
+}
+
 /// Where a command explains itself. The manager reads standard error through a
 /// pipe, so a text sent there can appear after the question it belongs to. When
 /// the manager has released the terminal, both go straight to it, in order.
@@ -589,6 +607,33 @@ fn size() -> agent::Size {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_keys_cancel_at_once_and_edit_whole_characters() {
+        let mut typed = Vec::new();
+        for key in "pässwörd".bytes() {
+            assert!(password_key(&mut typed, key).unwrap());
+        }
+        assert!(password_key(&mut typed, 127).unwrap());
+        assert!(password_key(&mut typed, 8).unwrap());
+        assert_eq!(typed, "pässwö".as_bytes());
+        assert!(password_key(&mut typed, 127).unwrap());
+        assert_eq!(typed, b"p\xc3\xa4ssw");
+        assert!(password_key(&mut typed, 21).unwrap());
+        assert!(typed.is_empty());
+        assert!(password_key(&mut typed, b'x').unwrap());
+        assert!(!password_key(&mut typed, b'\r').unwrap());
+        assert_eq!(typed, b"x");
+        for cancel in [3, 4, 26] {
+            assert_eq!(
+                password_key(&mut typed, cancel).unwrap_err().to_string(),
+                "Password entry cancelled"
+            );
+        }
+        let mut long = vec![b'a'; 1024];
+        assert!(password_key(&mut long, b'a').is_err());
+        assert!(password_key(&mut long, 127).unwrap());
+    }
 
     #[test]
     fn only_a_lost_agent_channel_with_verified_stale_release_reports_closure() {
