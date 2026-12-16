@@ -620,6 +620,20 @@ impl Directory {
         mark_delete(&file)
     }
 
+    /// Remove a file that no other handle writes. This open shares only
+    /// reading, so a handle open for writing elsewhere refuses it.
+    pub fn remove_unwritten_file(&self, name: &str) -> io::Result<()> {
+        let file = self.child(
+            name,
+            FILE_READ_ATTRIBUTES | DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_SHARE_READ,
+            false,
+        )?;
+        verify_source(&file)?;
+        mark_delete(&file)
+    }
     pub fn remove_file(&self, name: &str, expected: &File) -> io::Result<()> {
         let file = self.child(
             name,

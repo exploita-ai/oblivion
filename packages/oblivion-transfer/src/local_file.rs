@@ -131,18 +131,10 @@ impl Target {
             }
             Ok(())
         })?;
-        let mut removed = 0;
-        for name in names {
-            // On Windows a running export's open handle refuses this
-            // read-only, read-sharing open.
-            let Ok(file) = self.parent.source(&name) else {
-                continue;
-            };
-            if unused(&file) && self.parent.remove_file(&name, &file).is_ok() {
-                removed += 1;
-            }
-        }
-        Ok(removed)
+        Ok(names
+            .iter()
+            .filter(|name| remove_unused(&self.parent, name))
+            .count())
     }
 }
 
@@ -167,9 +159,17 @@ fn unused(file: &File) -> bool {
             && metadata.nlink() == 1
     }) && unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
 }
+#[cfg(unix)]
+fn remove_unused(parent: &Directory, name: &str) -> bool {
+    let Ok(file) = parent.source(name) else {
+        return false;
+    };
+    unused(&file) && parent.remove_file(name, &file).is_ok()
+}
+/// A running export's handle writes its file, which refuses this removal.
 #[cfg(windows)]
-fn unused(file: &File) -> bool {
-    file.metadata().is_ok_and(|metadata| metadata.is_file())
+fn remove_unused(parent: &Directory, name: &str) -> bool {
+    parent.remove_unwritten_file(name).is_ok()
 }
 
 pub struct Output {
