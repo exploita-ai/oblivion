@@ -2577,7 +2577,20 @@ fn stop_runtime(settings: &Settings) -> Result<()> {
     }
     let error = match crate::remote_control::request(&settings.control_socket, "lock", None, &[], None) {
         Ok(_) => match crate::remote_control::request(&settings.control_socket, "shutdown-runtime", None, &[], None) {
-            Ok(_) => return lifecycle::stopped(settings, &generation),
+            Ok(_) => {
+                lifecycle::stopped(settings, &generation)?;
+                // The supervisor still shuts the VM down and exits after its
+                // reply. Say stopped once it has: a status or start right after
+                // then finds it stopped, not "Runtime is stopping".
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while lifecycle::running(settings)? {
+                    if Instant::now() >= deadline {
+                        return Err("Oblivion is still stopping. Run oblivion status in a minute; if it still says stopping, run oblivion runtime recover.".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                return Ok(());
+            }
             Err(error) => error,
         },
         Err(error) => error,
