@@ -43,7 +43,7 @@ pub fn execute<C: Controller>(
 where
     C::Slot: Serialize,
 {
-    let current = read(controller)?;
+    let (current, locked) = read(controller)?;
     let current = if command.safe.is_some() || command.host.is_some() {
         let preferences = Preferences {
             version: 1,
@@ -61,7 +61,7 @@ where
             expected_session: None,
             secret: &serde_json::to_vec(&preferences)?,
         })?;
-        read(controller)?
+        read(controller)?.0
     } else {
         current
     };
@@ -90,6 +90,11 @@ where
         output,
         "Preferences: {}",
         match current.storage {
+            // The saved timers are in the encrypted archive: unread while it
+            // is locked, so the defaults shown may not be the person's own.
+            Storage::Defaults if locked => {
+                "Defaults while Oblivion is locked. Saved settings are in the encrypted archive and can be read only while Oblivion is unlocked: run oblivion unlock, then run this command again."
+            }
             Storage::Defaults => "Defaults",
             Storage::SavedEncrypted => "Saved encrypted",
             // Kept in memory while Oblivion is locked or in RAM-only mode, they
@@ -123,7 +128,12 @@ fn minutes(
     Ok(minutes)
 }
 
-fn read<C: Controller>(controller: &mut C) -> Result<View<C::Slot>> {
+/// The automatic-lock view, and whether the status says Oblivion is locked.
+fn read<C: Controller>(controller: &mut C) -> Result<(View<C::Slot>, bool)> {
+    #[derive(serde::Deserialize)]
+    struct Opened {
+        app_open: Option<bool>,
+    }
     let response = controller.request(Call {
         operation: Operation::Status,
         slot: None,
@@ -131,5 +141,8 @@ fn read<C: Controller>(controller: &mut C) -> Result<View<C::Slot>> {
         expected_session: None,
         secret: &[],
     })?;
-    Ok(View::decode_status(response.as_bytes())?)
+    let view = View::decode_status(response.as_bytes())?;
+    let locked = serde_json::from_str::<Opened>(&response)
+        .is_ok_and(|opened| opened.app_open == Some(false));
+    Ok((view, locked))
 }

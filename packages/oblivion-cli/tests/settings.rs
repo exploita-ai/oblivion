@@ -120,6 +120,29 @@ fn settings_read_only_defaults_and_ram_views_use_one_status_without_prompts() {
 }
 
 #[test]
+fn locked_defaults_say_that_saved_settings_need_an_unlock() {
+    for (open, label) in [
+        (
+            false,
+            "Preferences: Defaults while Oblivion is locked. Saved settings are in the encrypted archive and can be read only while Oblivion is unlocked: run oblivion unlock, then run this command again.\n",
+        ),
+        (true, "Preferences: Defaults\n"),
+    ] {
+        let body = json!({"app_open": open, "idle_lock": view("defaults", false, 15, 30)});
+        let mut runtime = Runtime::new(vec![response(Operation::Status, body.to_string())]);
+        let mut output = vec![];
+        settings::execute(
+            &mut runtime,
+            settings::parse(&args(&["idle"])).unwrap(),
+            &mut output,
+        )
+        .unwrap();
+        runtime.finished();
+        assert!(String::from_utf8(output).unwrap().contains(label), "{open}");
+    }
+}
+
+#[test]
 fn malformed_status_never_exposes_peer_parse_data_or_submits_an_update() {
     for value in [
         json!({"idle_lock":"PRIVATE_CANARY"}),

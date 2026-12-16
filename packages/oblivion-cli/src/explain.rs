@@ -89,7 +89,7 @@ pub fn explain(error: &str) -> String {
             "The protected connection timed out. The Safe stayed offline. If it uses a proxy, check its address, user name and password with oblivion network set."
         }
         "safe_closed_before_agent_exit" => {
-            "This Safe was closed or locked, so the agent in it stopped. The automatic lock is set with oblivion settings idle --safe-minutes MINUTES."
+            "This Safe was closed or locked, so the agent in it stopped. If you did not close or lock it, the automatic lock did: oblivion settings idle shows its timers."
         }
         "insufficient_ephemeral_storage" => {
             "The controller has insufficient RAM-only storage for another Safe. Close an unused RAM-only Safe and retry."
@@ -667,6 +667,12 @@ mod tests {
         assert!(
             import.contains("Nothing was imported. Delete a Safe"),
             "{import}"
+        );
+        // Closing a Safe by hand is not blamed on the automatic lock.
+        let stopped = explain("safe_closed_before_agent_exit");
+        assert!(
+            stopped.contains("If you did not close or lock it, the automatic lock did"),
+            "{stopped}"
         );
         let open = explain("safe_must_be_closed");
         assert!(
