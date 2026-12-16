@@ -1,0 +1,13 @@
+[Unit]
+Description=Memory pressure valve for this Safe
+ConditionKernelCommandLine=!oblivion.resize=1
+After=oblivion-zram.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/oblivion/guest/memory-valve.sh
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

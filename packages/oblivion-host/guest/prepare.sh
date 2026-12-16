@@ -8,13 +8,8 @@ rm -rf /vault/.oblivion-tmp
 install -d -m 1777 /vault/.oblivion-tmp
 mount --bind /vault/.oblivion-tmp /tmp
 systemd-tmpfiles --create --prefix=/tmp
-# The only swap is compressed memory (zram.sh). A build that needs more than
-# that would freeze every terminal; with this, the kernel ends the largest
-# process instead.
-if [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ]; then
-    printf 'y' > /sys/kernel/mm/lru_gen/enabled
-    printf '1000' > /sys/kernel/mm/lru_gen/min_ttl_ms
-fi
+# The only swap is compressed memory (zram.sh). memory-valve.sh ends the
+# largest process once it is almost full, before every terminal freezes.
 mkdir -p /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chown 1000:1000 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chmod 0700 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache

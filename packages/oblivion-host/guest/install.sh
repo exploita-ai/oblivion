@@ -21,6 +21,7 @@ cp /usr/lib/oblivion/guest/oblivion-share-export@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-share-import@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-resize.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-zram.service /etc/systemd/system/
+cp /usr/lib/oblivion/guest/oblivion-memory-valve.service /etc/systemd/system/
 mkdir -p /etc/systemd/system/vault.mount.d
 printf '[Unit]\nConditionKernelCommandLine=!oblivion.resize=1\n' > /etc/systemd/system/vault.mount.d/maintenance.conf
 mkdir -p /etc/oblivion
@@ -62,4 +63,4 @@ visudo -cf /etc/sudoers
 cp /usr/lib/oblivion/guest/apt-session.conf /etc/apt/apt.conf.d/90oblivion-session
 sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources
 update-initramfs -u -k all
-systemctl enable oblivion-vault.service oblivion-documents-ready.service oblivion-resize.service oblivion-session-network.service oblivion-zram.service
+systemctl enable oblivion-vault.service oblivion-documents-ready.service oblivion-resize.service oblivion-session-network.service oblivion-zram.service oblivion-memory-valve.service
