@@ -6,6 +6,7 @@ import { createSignal, Show } from "solid-js"
 import { testRender } from "@opentui/solid"
 import { InputRenderable } from "@opentui/core"
 import { NativeFiles } from "../src/native-files"
+import { SafeManager } from "../src/safe-manager"
 import { createFileTransfers } from "../src/native-file-transfers"
 import { nativePreview } from "../src/native-control"
 import type { FileCopyRequest, FileEvent, FileFinished, FileMappingEntry, NativeFileClient } from "../src/native-file-events"
@@ -322,6 +323,15 @@ test("an export the destination refused shows its cause and one outcome", async 
     await visible(app, "this computer does not allow it")
     expect(app.captureCharFrame()).toContain("Nothing was exported")
     expect(app.captureCharFrame()).not.toContain("Outcome unknown")
+    // A known outcome never also says the copy may have arrived, also after R.
+    expect(app.captureCharFrame()).not.toContain("may have reached")
+    const queries = state.queries.length
+    await app.mockInput.pressKey("r")
+    while (state.queries.length === queries) await Bun.sleep(5)
+    do { await Bun.sleep(5); await app.renderOnce() } while (app.captureCharFrame().includes("Checking copy outcome"))
+    expect(app.captureCharFrame()).toContain("this computer does not allow it")
+    expect(app.captureCharFrame()).toContain("Nothing was exported")
+    expect(app.captureCharFrame()).not.toContain("may have reached")
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
 })
 
@@ -512,4 +522,46 @@ test.each([[80, 24], [160, 50]])("collection review shows every backend alias an
     state.publish(); state.finish()
     await visible(app, "Copy completed and verified")
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
+})
+
+test.each([[80, 24], [120, 40]])("naming an export of 30 items keeps the name field and its actions on a %ix%i screen", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const files = Array.from({ length: 30 }, (_, index) => `f${index + 1}`)
+  const runtime = { ...fixture, async query(args: string[]) {
+    if (args[0] !== "files" || args[1] !== "list") return fixture.query(args)
+    const folder = args[4] === "--json" ? "" : args[4]
+    const entries = folder === "" ? [{ name: "workspace", path: "workspace", kind: "directory", bytes: 0 }]
+      : folder === "workspace" ? [{ name: "w44", path: "workspace/w44", kind: "directory", bytes: 0 }]
+      : files.map((name) => ({ name, path: `workspace/w44/${name}`, kind: "file", bytes: 65536 }))
+    return { path: folder, next_cursor: null, skipped: 0, entries }
+  } }
+  const app = await testRender(() => <SafeManager initial={initial} runtime={runtime} />, { width, height, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("F7")
+    await visible(app, "Explicit copies")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "workspace/")
+    await app.mockInput.pressEnter()
+    await visible(app, "w44/")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "/workspace/w44")
+    for (const _ of files) { await app.mockInput.pressArrow("down"); await app.mockInput.pressKey(" ") }
+    await visible(app, "Selected items (30)")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Name the collection")
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("30 selected items")
+    expect(frame).toContain("workspace/w44/f1")
+    expect(frame).toContain("and 28 more, listed on the next page")
+    expect(frame).not.toContain("workspace/w44/f30")
+    expect(frame).toContain("Export folder name")
+    expect(frame).toContain("Choose destination")
+    expect(frame).toContain("Tab next")
+    expect(frame).toContain("Lock Oblivion")
+  } finally { await app.dispose() }
 })

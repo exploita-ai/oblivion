@@ -107,3 +107,24 @@ test("closing work remains visibly pending and cannot receive activity or new ad
     expect(initial.general_open).toBe(true)
   } finally { await app.dispose() }
 })
+
+test("each automatic-lock list marks its saved value, also when another field has the focus", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 100, height: 40, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("F2")
+    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    // Safe timer 15 minutes (focused), Oblivion timer 30 minutes (not focused).
+    expect(app.captureCharFrame()).toMatch(/▪\s+15 minutes/)
+    expect(app.captureCharFrame()).toMatch(/▪\s+30 minutes/)
+    await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toMatch(/▪\s+30 minutes/)
+    expect(app.captureCharFrame()).not.toMatch(/▪\s+15 minutes/)
+  } finally { await app.dispose() }
+})

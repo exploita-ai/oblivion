@@ -21,7 +21,7 @@ export const backupStatus = z.object({ transactions: z.array(z.object({
 export function NativeBackups(props: {
   runtime: NativeRuntime; writable: boolean; opening?: string; blocked?: string
   safe?: { id: string; name: string; persistent: boolean; closed: boolean }
-  run: (args: string[]) => Promise<number>; back: () => void; initialDirectory?: string
+  run: (args: string[], explain?: (reason: string) => void) => Promise<number>; back: () => void; initialDirectory?: string
 }) {
   const [page, setPage] = createSignal<"menu" | "choose" | "name" | "review" | "records" | "record" | "discard" | "result">("menu")
   const [selected, setSelected] = createSignal(0)
@@ -35,7 +35,7 @@ export function NativeBackups(props: {
   const [loading, setLoading] = createSignal(false)
   const [working, setWorking] = createSignal(false)
   const [error, setError] = createSignal("")
-  const [result, setResult] = createSignal<{ operation: "export" | "import" | "finish" | "discard"; code: number }>()
+  const [result, setResult] = createSignal<{ operation: "export" | "import" | "finish" | "discard"; code: number; reason?: string }>()
   const records = createMemo(() => observed()?.opening === props.opening ? observed()?.records ?? [] : [])
   const current = createMemo(() => records().find((entry) => entry.transaction === transaction()))
   const exportTarget = createMemo(() => { const target = selection(); return target?.operation === "export" ? target : undefined })
@@ -50,14 +50,17 @@ export function NativeBackups(props: {
   let pending = false
   let stopped = false
 
-  async function refresh() {
+  // A periodic read runs quietly: the list keeps its keys while it reads.
+  async function refresh(quiet = false) {
     const opening = props.opening
     if (pending || working() || !props.writable || !opening) return
-    pending = true; setLoading(true)
-    const selectedId = page() === "records" ? records()[selected()]?.transaction : transaction()
+    pending = true
+    if (!quiet) setLoading(true)
     try {
       const next = backupStatus.parse(await props.runtime.query(["backup", "status", "--json"]))
       if (stopped || props.opening !== opening || !props.writable) return
+      // Keys still move the cursor during a quiet read: keep the row it is on now.
+      const selectedId = page() === "records" ? records()[selected()]?.transaction : transaction()
       setObserved({ opening, received: performance.now(), records: next.transactions })
       if (page() === "records") setSelected(Math.max(0, next.transactions.findIndex((entry) => entry.transaction === selectedId)))
       setError("")
@@ -76,8 +79,9 @@ export function NativeBackups(props: {
       : ["backup", operation, current()!.transaction]
     setWorking(true)
     try {
-      const code = await props.run(args)
-      if (!stopped && opening === props.opening) { setResult({ operation, code }); setPage("result") }
+      let reason: string | undefined
+      const code = await props.run(args, (text) => { reason = text })
+      if (!stopped && opening === props.opening) { setResult({ operation, code, reason }); setPage("result") }
     } catch { if (!stopped && opening === props.opening) { setResult({ operation, code: 1 }); setPage("result") } }
     finally { if (!stopped) { setWorking(false); await refresh() } }
   }
@@ -91,9 +95,16 @@ export function NativeBackups(props: {
     setPage("choose")
   }
 
+  // A restore that stopped at the password keeps its checked copy: what the
+  // person typed is the only thing to change.
+  const restoreKept = (outcome: { operation: string; reason?: string }) => outcome.operation !== "import" && outcome.operation !== "finish" ? undefined
+    : /\((?:family|volume)_unlock_failed\)$/.test(outcome.reason ?? "") ? "Wrong password"
+    : outcome.reason === "Password is empty" || outcome.reason === "Password entry cancelled" ? "No password entered"
+    : undefined
+
   function history() { setPage("records"); setSelected(Math.max(0, records().findIndex((entry) => entry.transaction === transaction()))); void refresh() }
   const label = (outcome: z.infer<typeof backupStatus>["transactions"][number]["outcome"]) => ({
-    prepared: "Prepared", copying: "Copy in progress", copied: "Ciphertext verified", committed: "Safe restored", "recovery-required": "Recovery required", cancelled: "Copy stopped",
+    prepared: "Prepared", copying: "Copy in progress", copied: "Copy checked", committed: "Safe restored", "recovery-required": "Recovery required", cancelled: "Copy stopped",
   })[outcome]
   const menu = () => [
     { name: "Create personal backup", description: props.safe ? `Complete encrypted volume of ${props.safe.name}, including saved logins and installed software. Keep its original Safe password.` : "Choose a persistent Safe first. This copies its complete encrypted volume, including saved logins.", action: "Choose destination", disabled: exportBlocked(), run: () => start("export") },
@@ -101,12 +112,12 @@ export function NativeBackups(props: {
     { name: "Transfer history and recovery", description: "Inspect verified copies, interrupted work and restored Safes. Finish a verified import after correcting its password, or discard incomplete data explicitly.", action: "Inspect transfers", run: history },
   ]
   const recordActions = () => [
-    { name: "Finish restore", description: "Use this verified ciphertext copy without uploading it again. Enter the original Safe password privately in the terminal.", disabled: !canFinish() ? current()?.outcome === "committed" ? "This Safe was already restored. Do not restore it again." : props.blocked || "Only an inactive, verified import from this unlocked opening can be finished." : undefined, action: "Enter original password", run: () => { void execute("finish") } },
-    { name: "Discard incomplete transfer", description: "Remove this transaction's unpublished data. Existing Safes and committed restores cannot be deleted by this action.", disabled: !canDiscard() ? current()?.outcome === "committed" ? "Committed restores are read-only." : "Refresh status and stop any active copy before discarding." : undefined, action: "Review discard", run: () => { if (canDiscard()) setPage("discard") } },
+    { name: "Finish restore", description: "Restore from the copy Oblivion already checked, without copying the backup file again. Enter the original Safe password in the terminal.", disabled: !canFinish() ? current()?.outcome === "committed" ? "This Safe was already restored. Do not restore it again." : props.blocked || "Only an inactive, verified import from this unlocked opening can be finished." : undefined, action: "Enter original password", run: () => { void execute("finish") } },
+    { name: "Discard incomplete transfer", description: "Remove the unfinished copy of this transfer. Existing Safes and restored Safes are not deleted by this action.", disabled: !canDiscard() ? current()?.outcome === "committed" ? "Committed restores are read-only." : "Refresh status and stop any active copy before discarding." : undefined, action: "Review discard", run: () => { if (canDiscard()) setPage("discard") } },
   ]
 
   onMount(() => {
-    const timer = setInterval(() => { if (["records", "record", "discard"].includes(page())) void refresh() }, 5000)
+    const timer = setInterval(() => { if (["records", "record", "discard"].includes(page())) void refresh(true) }, 5000)
     const clock = setInterval(() => setNow(performance.now()), 1000)
     onCleanup(() => { clearInterval(timer); clearInterval(clock) })
   })
@@ -146,10 +157,13 @@ export function NativeBackups(props: {
       <Show when={page() === "record"}><Menu title={current()?.outcome === "committed" ? "Restored · read-only" : "Personal backup transfer"} description={current()
         ? `Transaction · ${current()!.transaction}\n${fresh() ? label(current()!.outcome) : "Status unknown · refresh before acting"}${current()!.bytes ? ` · ${capacity(current()!.bytes!)}` : ""}${current()!.safe_id ? `\nSafe · ${current()!.safe_id}` : ""}`
         : "This transaction is no longer available in the current unlocked opening. Refresh the list."} items={recordActions()} selected={selected()} change={setSelected} focused choose={(index) => { const item = recordActions()[index]; if (item && !item.disabled) item.run() }} toolbar={[{ title: "Refresh", key: "R", run: () => { void refresh() } }]} back={history} /></Show>
-      <Show when={page() === "discard"}><FormView form={{ title: "Discard incomplete backup transfer?", description: `Transaction · ${transaction()}\nRemove this transaction's unpublished copy and recovery record.\nExisting Safes and committed restores are preserved. An external partial file is not deleted here.\nNext: confirm DISCARD privately in the terminal.`, fields: [], submit: "Continue to discard", run: async () => {} }} cancel={() => setPage("record")} submit={() => { void execute("discard") }} /></Show>
-      <Show when={page() === "result" && result()} keyed>{(outcome) => <FormView form={{ title: outcome.code === 0 ? outcome.operation === "export" ? "Personal backup saved" : outcome.operation === "discard" ? "Incomplete transfer discarded" : "Safe restored Offline" : "Check the transfer outcome", description: outcome.code === 0
-        ? outcome.operation === "export" ? `Destination · ${output()}\nThe CLI verified the copy and published the output file. Keep its original Safe password.` : outcome.operation === "discard" ? "Unpublished data was removed. Existing Safes were preserved." : "The original Safe was restored. Open Safes to review it before enabling network access."
-        : "The command was interrupted, cancelled or did not complete. Inspect transfer history before retrying. A missing reply or exit code 130 does not prove that a restore was unpublished.", fields: [], submit: "Inspect transfer history", run: async () => {} }} cancel={() => { setSelected(0); setPage("menu") }} submit={history} />}</Show>
+      <Show when={page() === "discard"}><FormView form={{ title: "Discard incomplete backup transfer?", description: `Transaction · ${transaction()}\nRemove the unfinished copy of this transfer and its recovery record.\nExisting Safes and committed restores are preserved. An external partial file is not deleted here.\nNext: confirm DISCARD privately in the terminal.`, fields: [], submit: "Continue to discard", run: async () => {} }} cancel={() => setPage("record")} submit={() => { void execute("discard") }} /></Show>
+      <Show when={page() === "result" && result()} keyed>{(outcome) => <FormView form={{ title: outcome.code === 0 ? outcome.operation === "export" ? "Personal backup saved" : outcome.operation === "discard" ? "Incomplete transfer discarded" : "Safe restored Offline"
+        : restoreKept(outcome) ? restoreKept(outcome)! : "Check the transfer outcome", description: outcome.code === 0
+        ? outcome.operation === "export" ? `Destination · ${output()}\nOblivion checked the copy and saved the backup file. Keep its original Safe password.` : outcome.operation === "discard" ? "The unfinished copy was removed. Existing Safes were kept." : "The original Safe was restored. Open Safes to review it before enabling network access."
+        : restoreKept(outcome) ? "Nothing was restored. The copy is kept: choose Finish restore to try again."
+        : `The ${outcome.operation === "export" ? "backup" : outcome.operation === "discard" ? "discard" : "restore"} stopped before Oblivion confirmed its outcome. Check Transfer history before you retry.`,
+        fields: [], submit: "Inspect transfer history", run: async () => {} }} cancel={() => { setSelected(0); setPage("menu") }} submit={history} />}</Show>
     </Show>
     <Show when={error() && ["records", "record", "discard"].includes(page())}><text flexShrink={0} fg={theme.feedback.warning}>{error()}</text></Show>
     <Show when={loading() || working()}><BusyModal text={working() ? "Preparing personal backup operation" : "Reading backup transfers"} /></Show>

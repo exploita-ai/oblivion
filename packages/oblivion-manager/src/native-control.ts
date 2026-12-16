@@ -4,6 +4,7 @@ import type { FileOutcome } from "./native-file-transfers"
 import type { FileEvent, NativeFileClient, RunningFileCopy } from "./native-file-events"
 import type { NativeUsbClient } from "./native-usb"
 import type { AgentEvent } from "./native-agent"
+import { launcherError } from "./launcher-error"
 
 const opening = z.object({ slot: z.number().int().min(0).max(31), safe_id: z.string().regex(/^[a-f0-9]{32}$/), nonce: z.string().regex(/^[a-f0-9]{32}$/) })
 export const nativeActivity = z.object({ host: z.string().regex(/^[a-f0-9]{32}$/), safe: opening.nullable() })
@@ -156,12 +157,19 @@ export function stoppedStatus(last: NativeStatus): NativeStatus {
   }
 }
 
+/** A launcher query that failed. Its reason is the launcher's last
+ * "Oblivion: …" line, when it printed one. */
+export class LauncherFailure extends Error {
+  constructor(readonly reason?: string) { super("The Oblivion runtime is unavailable. Press R to retry.") }
+}
+
 export async function readNativeJson(launcher: string, args: string[], timeout = 10_000) {
   const child = Bun.spawn([launcher], {
-    env: launcherEnvironment(args), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout,
+    env: launcherEnvironment(args), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout,
   })
+  const reason = launcherError(child.stderr).catch(() => undefined)
   const output = await new Response(child.stdout).text()
-  if (await child.exited !== 0) throw new Error("The Oblivion runtime is unavailable. Press R to retry.")
+  if (await child.exited !== 0) throw new LauncherFailure(await reason)
   return JSON.parse(output) as unknown
 }
 
@@ -262,8 +270,14 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
         if (!current.idle_lock.host || current.app_mode !== "persistent") throw new Error("Unlock the preview storage first.")
         if (args[2] === "status") return { host_opening: current.idle_lock.host.nonce, transactions: passwordChanges }
         const id = args[3]
-        if (args[2] !== "preview" || !current.sessions.includes(id) || current.open_sessions.some((entry) => entry.id === id)) throw new Error("Choose a closed preview Safe.")
-        return { host_opening: current.idle_lock.host.nonce, family_id: id, members: [{ safe_id: id, title: current.session_titles[id] }], sha256: "f".repeat(64) }
+        if (args[2] !== "preview" || !current.sessions.includes(id)) throw new Error("Choose a preview Safe.")
+        // Like the controller: a Safe shares the password of the Safe that created it, and all of them must be closed.
+        const parents = new Map(current.safe_parents.map((entry) => [entry.id, entry.parent]))
+        const root = (value: string): string => current.sessions.includes(parents.get(value) ?? "") ? root(parents.get(value)!) : value
+        const family = current.sessions.filter((member) => root(member) === root(id))
+        const open = family.filter((member) => current.open_sessions.some((entry) => entry.id === member)).map((member) => `"${current.session_titles[member]}"`)
+        if (open.length) throw new LauncherFailure(`A Safe that shares this password is open. Close the Safes that share it, then retry. Open now: ${open.join(", ")}. Nothing was changed. (safe_must_be_closed)`)
+        return { host_opening: current.idle_lock.host.nonce, family_id: root(id), members: family.map((member) => ({ safe_id: member, title: current.session_titles[member] })), sha256: "f".repeat(64) }
       }
       if (args[0] === "safe" && args[1] === "task") {
         const origin = current.agent_safes.find((record) => record.id === args[3])

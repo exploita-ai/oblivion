@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { testRender } from "@opentui/solid"
+import { ManualClock } from "@opentui/core/testing"
 import { SafeManager } from "../src/safe-manager"
 import { leaveManager, nativePreview, readNativeStatus, RuntimeStopped } from "../src/native-control"
 
@@ -363,8 +364,37 @@ test("renaming a Safe says what is wrong with the name and keeps the form open",
     await app.mockInput.pressEnter()
     await app.renderOnce()
     // A name in use is refused in the form, which stays open.
-    expect(app.captureCharFrame()).toContain("Another Safe already has this name.")
+    expect(app.captureCharFrame()).toContain("A Safe with this name already exists.")
     expect(app.captureCharFrame()).toContain("Rename Safe")
+    expect(commands.filter((args) => args[1] === "rename")).toEqual([])
+  } finally { await app.dispose() }
+})
+
+test("a name refused from the Rename action keeps the field usable and names the next problem", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => { commands.push(args); return fixture.run(args, report, explain) } }} />, { width: 100, height: 30, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Rename Safe")
+    for (let index = 0; index < 12; index++) await app.mockInput.pressBackspace()
+    // Enter on the Rename action, not on the field.
+    await app.mockInput.pressTab()
+    await app.mockInput.pressEnter()
+    await shown(app, "! Enter a name.")
+    expect(app.captureCharFrame()).toContain("› Safe name")
+    await app.mockInput.typeText("Development")
+    await app.mockInput.pressEnter()
+    await shown(app, "! A Safe with this name already exists. Choose another name.")
+    await app.mockInput.pressTab()
+    await app.mockInput.pressEnter()
+    await shown(app, "! A Safe with this name already exists. Choose another name.")
+    expect(app.captureCharFrame()).toContain("Development")
     expect(commands.filter((args) => args[1] === "rename")).toEqual([])
   } finally { await app.dispose() }
 })
@@ -388,7 +418,182 @@ test("increasing storage to a size that is not larger is refused in the form", a
     await app.mockInput.typeText("3072")
     await app.mockInput.pressEnter()
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("This Safe already holds 3072 MiB. Enter more than 3072 MiB.")
+    expect(app.captureCharFrame()).toContain("Choose more than 3072 MiB: a Safe can only grow.")
     expect(commands.filter((args) => args[1] === "grow")).toEqual([])
+  } finally { await app.dispose() }
+})
+
+async function shown(app: Awaited<ReturnType<typeof testRender>>, text: string) {
+  const deadline = performance.now() + 2000
+  while (performance.now() < deadline) {
+    await app.renderOnce()
+    if (app.captureCharFrame().replace(/\s+/g, " ").includes(text)) return
+    await Bun.sleep(5)
+  }
+  throw new Error(`Missing ${text}\n${app.captureCharFrame()}`)
+}
+
+test("an invalid size refused from the actions row keeps the size field focused and usable", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => { commands.push(args); return fixture.run(args, report, explain) } }} />, { width: 100, height: 30, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "New total capacity (MiB)")
+    for (let index = 0; index < 6; index++) await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("abc")
+    await app.mockInput.pressEnter()
+    await shown(app, "Enter a capacity of at least 512 MiB.")
+    // From the actions row, Enter refuses the size again and returns to the field.
+    await app.mockInput.pressTab({ shift: true })
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Enter a capacity of at least 512 MiB.")
+    expect(app.captureCharFrame()).toContain("› New total capacity (MiB)")
+    await app.mockInput.pressEnter()
+    for (let index = 0; index < 3; index++) await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("8192")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands.filter((args) => args[1] === "grow")).toEqual([["safe", "grow", initial.sessions[0], "8192"]])
+  } finally { await app.dispose() }
+})
+
+test("a Safe page whose Safe was deleted elsewhere says so and never moves to another Safe", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const clock = new ManualClock()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width: 80, height: 24, clock, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Rename Safe")
+    // Deleted from another terminal; the next status read finds it gone.
+    await fixture.run(["safe", "delete", initial.sessions[0]])
+    clock.advance(5000)
+    await shown(app, "Safe 01234567 is not available")
+    await shown(app, "This Safe is no longer in the archive. It was deleted or replaced from another window.")
+    expect(app.captureCharFrame()).not.toContain("Development")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands).toEqual([])
+  } finally { await app.dispose() }
+})
+
+test("a lock that fails keeps the manager open and says that Oblivion could not lock", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  await fixture.run(["safe", "open", "0123456789abcdef0123456789abcdef"])
+  const initial = await fixture.status()
+  const reason = "Oblivion is running, but its controller VM has not answered for two minutes, so this command did nothing: Oblivion was not locked, and Safes that were open may still be open. Run oblivion runtime stop, then oblivion runtime recover, and try again. (runtime_not_answering)"
+  const commands: string[][] = []
+  let frozen = false
+  let left = false
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture,
+    status: async () => { if (frozen) throw new Error("The Oblivion runtime is unavailable."); return fixture.status() },
+    run: async (args, _report, explain) => { commands.push(args); frozen = true; explain?.(reason); return 1 },
+    exit: () => { left = true } }} />, { width: 100, height: 30, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEscape()
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Oblivion could not lock. Oblivion is running, but its controller VM has not answered for two minutes")
+    expect(app.captureCharFrame().replace(/\s+/g, " ")).toContain("Run oblivion runtime stop, then oblivion runtime recover, and try again.")
+    expect(commands).toEqual([["lock"]])
+    expect(left).toBe(false)
+    expect(app.captureCharFrame()).toContain("Lock and exit")
+  } finally { await app.dispose() }
+})
+
+test("a result line goes when the person moves to another page", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("F2")
+    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Apply automatic lock")
+    await app.mockInput.pressTab()
+    await app.mockInput.pressTab()
+    await app.mockInput.pressEnter()
+    await shown(app, "Automatic lock updated.")
+    await app.mockInput.pressEscape()
+    await shown(app, "Settings")
+    expect(app.captureCharFrame()).not.toContain("Automatic lock updated.")
+    await app.mockInput.pressKey("F1")
+    await shown(app, "Your Safes")
+    expect(app.captureCharFrame()).not.toContain("Automatic lock updated.")
+  } finally { await app.dispose() }
+})
+
+test("closing a Safe keeps the cursor on it, and L says when there is nothing to close", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  await fixture.run(["safe", "open", "abcdef0123456789abcdef0123456789"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Lock Safe")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressKey("l")
+    await shown(app, "Safe closed and locked.")
+    // Still on Development, the second Safe.
+    expect(app.captureCharFrame()).toContain("abcdef01 ·")
+    await app.mockInput.pressKey("l")
+    await shown(app, "This Safe is already closed and locked.")
+    // L works on the Safes list only, so other pages do not offer it.
+    await app.mockInput.pressKey("F2")
+    await shown(app, "Settings")
+    expect(app.captureCharFrame()).not.toContain("Lock Safe")
+  } finally { await app.dispose() }
+})
+
+test("a Safe closed by the automatic lock is named under the list", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  await fixture.run(["safe", "open", "0123456789abcdef0123456789abcdef"])
+  const opened = await fixture.status()
+  const initial = { ...opened, idle_lock: { ...opened.idle_lock, safes: opened.idle_lock.safes.map((entry) => ({ ...entry, remaining_seconds: 3 })) } }
+  await fixture.run(["close", "0123456789abcdef0123456789abcdef"])
+  const clock = new ManualClock()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 80, height: 24, clock, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    clock.advance(5000)
+    await shown(app, "The automatic lock closed Research.")
+  } finally { await app.dispose() }
+})
+
+test.each([[60, 20], [80, 24]])("a small terminal keeps header words apart and says when Safes are out of view at %ix%i", async (width, height) => {
+  const ids = Array.from({ length: 6 }, (_, index) => String(index + 1).repeat(32))
+  const fixture = nativePreview(() => {}, { sessions: ids, session_titles: Object.fromEntries(ids.map((id, index) => [id, `Safe number ${index + 1}`])), session_sizes: {} })
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await shown(app, "1 of 6 · ↑↓ for more")
+    const header = app.captureCharFrame().split("\n")[0]!
+    expect(header).toContain("Safes F1")
+    expect(header).toContain("System F3")
+    expect(header).not.toMatch(/OBLIVIONSafes|F3\S/)
+    // The cursor position follows the arrow keys.
+    await app.mockInput.pressArrow("down")
+    await shown(app, "2 of 6 · ↑↓ for more")
   } finally { await app.dispose() }
 })

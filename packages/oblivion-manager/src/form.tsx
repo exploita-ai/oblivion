@@ -53,8 +53,11 @@ export function FormView(props: { form: Form; cancel: () => void; submit: (value
   }
 
   function submit() {
-    const invalid = props.form.fields.find((field) => field.validate?.(values()[field.id], values()))
-    if (invalid) { setError(invalid.validate!(values()[invalid.id], values())!); setFocused(props.form.fields.indexOf(invalid)); return }
+    // A form passed as an inline object is built again on each read of
+    // props.form, so the invalid field is found by position, not identity.
+    const fields = props.form.fields
+    const index = fields.findIndex((field) => field.validate?.(values()[field.id], values()))
+    if (index >= 0) { setError(fields[index]!.validate!(values()[fields[index]!.id], values())!); setFocused(index); return }
     setError("")
     props.submit(values())
   }
@@ -104,7 +107,7 @@ export function FormView(props: { form: Form; cancel: () => void; submit: (value
                   <text fg={theme.formfield.focused}>{"*".repeat(Math.min(56, Array.from(values()[field.id] ?? "").length))}{focused() === index() ? "_" : ""}</text>
                 </Show>
               }>{(choices) => <SelectList theme={palette} height={Math.min(3, choices().length)} focused={focused() === index()}
-                items={choices().map((choice) => ({ title: choice.label }))}
+                items={choices().map((choice) => ({ title: choice.label, current: choice.value === values()[field.id] }))}
                 selected={Math.max(0, choices().findIndex((choice) => choice.value === values()[field.id]))}
                 onFocus={() => setFocused(index())}
                 onChange={(selected) => setValues((before) => ({ ...before, [field.id]: choices()[selected].value }))} />}</Show>

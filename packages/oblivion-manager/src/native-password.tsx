@@ -5,7 +5,7 @@ import { BusyModal } from "./busy-modal"
 import { FormView } from "./form"
 import { Menu } from "./menu"
 import { theme } from "./theme"
-import type { NativeRuntime } from "./native-control"
+import { LauncherFailure, type NativeRuntime } from "./native-control"
 
 const identity = z.string().regex(/^[a-f0-9]{32}$/)
 const members = z.array(z.object({ safe_id: identity, title: z.string().refine((value) => !!value.trim() && value.trim() === value && Buffer.byteLength(value) <= 256 && Array.from(value).length <= 80 && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value)) }).strict()).min(1).max(256)
@@ -17,12 +17,16 @@ type Confirmation = { kind: "change"; plan: z.infer<typeof planSchema> } | { kin
 
 export function NativePassword(props: {
   safe?: { id: string; name: string; persistent: boolean; closed: boolean }
+  /** The Safes that share the selected Safe's password by their creation
+   * records, itself included. Named when one of them is open. */
+  related?: { safe_id: string; title: string }[]
   opening?: string
   openIds: string[]
   writable: boolean
   blocked?: string
   runtime: NativeRuntime
-  run: (args: string[]) => Promise<number>
+  /** Runs a command in the terminal; explain receives the CLI's own reason. */
+  run: (args: string[], explain?: (reason: string) => void) => Promise<number>
   back: () => void
 }) {
   const [plan, setPlan] = createSignal<z.infer<typeof planSchema>>()
@@ -38,12 +42,24 @@ export function NativePassword(props: {
   const [now, setNow] = createSignal(performance.now())
   const [error, setError] = createSignal("")
   const [notice, setNotice] = createSignal("")
+  // The controller refused the review because a Safe that shares this
+  // password is open. The reason is the launcher's own sentence.
+  const [refused, setRefused] = createSignal<{ reason?: string }>()
   const generation = createMemo(() => props.opening ? `${props.opening}/${props.safe?.id ?? ""}` : undefined)
   const current = () => status()?.transactions.find((entry) => entry.transaction === transaction())
   const fresh = () => !!status() && status()!.host_opening === props.opening && !error() && now() - received() <= 10_000
   const pendingEntry = () => status()?.transactions.find((entry) => entry.outcome === "pending" && entry.members.some((member) => member.safe_id === props.safe?.id))
   const pendingFamily = () => !!pendingEntry()
-  let pending = false
+  const related = () => props.related ?? (props.safe ? [{ safe_id: props.safe.id, title: props.safe.name }] : [])
+  // While a Safe that shares this password is open, no review can be read.
+  const familyOpen = () => !!props.safe?.persistent && !pendingFamily() && (!props.safe.closed || !!refused())
+  const closeFirst = () => {
+    const names = related().filter((member) => props.openIds.includes(member.safe_id)).map((member) => member.title)
+    if (names.length) return `Close ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} first: Safes that share this password must be closed to change it.`
+    return refused()?.reason ?? "A Safe that shares this password is open. Close it first: Safes that share this password must be closed to change it."
+  }
+  let reading: Promise<void> | undefined
+  let waiting = 0
   let stopped = false
 
   function barrier(affected?: z.infer<typeof members>) {
@@ -55,8 +71,8 @@ export function NativePassword(props: {
   }
 
   const changeBlocked = () => barrier(plan()?.members) ?? (!props.safe?.persistent ? "Choose a persistent Safe. RAM-only Safes have no saved password."
-    : !props.safe.closed ? "Close this Safe, and the ones that share its password, first."
     : pendingFamily() ? "A password change for this Safe did not finish. Open Recovery to complete or undo it."
+    : familyOpen() ? closeFirst()
     : !fresh() || !plan() ? "Refresh this page before continuing."
     : undefined)
   const recoveryBlocked = () => barrier(current()?.members) ?? (!fresh() ? "Refresh this page before continuing."
@@ -68,21 +84,34 @@ export function NativePassword(props: {
     if (!expected) throw new Error("No current opening")
     const value = statusSchema.parse(await props.runtime.query(["safe", "password", "status", "--json"]))
     if (expected !== generation() || value.host_opening !== props.opening) throw new Error("Opening changed")
-    const next = includePlan && props.safe?.persistent && props.safe.closed && props.writable && !value.transactions.some((entry) => entry.outcome === "pending" && entry.members.some((member) => member.safe_id === props.safe?.id))
-      ? planSchema.parse(await props.runtime.query(["safe", "password", "preview", props.safe.id, "--json"])) : undefined
+    const review = includePlan && props.safe?.persistent && props.safe.closed && props.writable && !value.transactions.some((entry) => entry.outcome === "pending" && entry.members.some((member) => member.safe_id === props.safe?.id))
+      ? await props.runtime.query(["safe", "password", "preview", props.safe.id, "--json"]).then((answer) => ({ plan: planSchema.parse(answer), refused: undefined }), (failure: unknown) => {
+        // The launcher's reason can be cut short; an open related Safe is the same refusal.
+        if (failure instanceof LauncherFailure && (failure.reason?.endsWith("(safe_must_be_closed)") || related().some((member) => props.openIds.includes(member.safe_id))))
+          return { plan: undefined, refused: { reason: failure.reason?.endsWith("(safe_must_be_closed)") ? failure.reason : undefined } }
+        throw failure
+      }) : undefined
+    const next = review?.plan
     if (expected !== generation() || next && (next.host_opening !== props.opening || !next.members.some((member) => member.safe_id === props.safe?.id))) throw new Error("Family review changed")
-    return { status: value, plan: next }
+    return { status: value, plan: next, refused: review?.refused }
   }
 
   async function refresh(includePlan = page() === "family") {
+    if (working() || !generation()) return undefined
+    // What a key acts on must be read after the key: wait for a periodic
+    // read still running, then read again.
+    waiting++
+    while (reading) await reading
+    waiting--
     const expected = generation()
-    if (pending || working() || !expected) return undefined
-    pending = true
+    const done = Promise.withResolvers<void>()
+    reading = done.promise
     try {
+      if (stopped || working() || !expected) return undefined
       const value = await read(includePlan)
       if (stopped || expected !== generation()) return undefined
       setStatus(value.status)
-      if (includePlan) setPlan(value.plan)
+      if (includePlan) { setPlan(value.plan); setRefused(value.refused) }
       setReceived(performance.now())
       setError("")
       setSelected((before) => Math.min(before, Math.max(0, items().length - 1)))
@@ -91,12 +120,18 @@ export function NativePassword(props: {
       if (!stopped && expected === generation()) {
         setPlan(undefined)
         setStatus(undefined)
+        setRefused(undefined)
         setConfirmation(undefined)
         if (page() === "confirm") setPage("family")
-        setError("Password information is unavailable or changed. Close these Safes and refresh, or open Recovery.")
+        setError("Password information could not be read. Press R to try again, or T for Recovery.")
       }
       return undefined
-    } finally { pending = false; if (!stopped) setLoading(false) }
+    } finally {
+      reading = undefined
+      done.resolve()
+      // A key that waits for this read keeps its progress window open.
+      if (!stopped && !waiting) setLoading(false)
+    }
   }
 
   async function prepare(kind: Confirmation["kind"]) {
@@ -138,21 +173,29 @@ export function NativePassword(props: {
       return
     }
     const expected = generation()
+    const before = JSON.stringify(status()?.transactions ?? [])
     setWorking(true)
     setConfirmation(undefined)
     setPage("recovery")
     setSelected(0)
     setArea("list")
+    let code: number | undefined
+    let reason: string | undefined
     try {
-      const code = await props.run(reviewed.kind === "change" ? ["safe", "password", props.safe!.id, "--confirmed-plan", reviewed.plan.sha256]
-        : ["safe", "password", "recover", reviewed.entry.transaction, reviewed.kind === "complete" ? "--complete" : "--rollback"])
-      if (!stopped && expected === generation()) setNotice(code === 0 ? "Done. The result is listed here."
-        : "The change was interrupted or not completed. Check its result here before trying again.")
+      code = await props.run(reviewed.kind === "change" ? ["safe", "password", props.safe!.id, "--confirmed-plan", reviewed.plan.sha256]
+        : ["safe", "password", "recover", reviewed.entry.transaction, reviewed.kind === "complete" ? "--complete" : "--rollback"], (text) => { reason = text })
     } catch {
       if (!stopped && expected === generation()) setNotice("The result was lost. Check it here: nothing is repeated automatically.")
     } finally {
       if (!stopped) { setWorking(false); await refresh(false) }
     }
+    if (stopped || expected !== generation() || code === undefined) return
+    // 130 is a declined confirmation or Ctrl+C. When the records read after it
+    // are the ones read before it, nothing was changed.
+    const unchanged = code === 130 && fresh() && JSON.stringify(status()?.transactions ?? []) === before
+    setNotice(code === 0 ? "Done. The result is listed here."
+      : unchanged ? "Cancelled. Nothing was changed."
+      : `${reason ?? "The change was interrupted or not completed."} Check its result here before trying again.`)
   }
 
   function recovery() {
@@ -176,7 +219,8 @@ export function NativePassword(props: {
   const label = (outcome: z.infer<typeof entrySchema>["outcome"]) => outcome === "pending" ? "Not finished" : outcome === "complete" ? "Completed" : "Undone"
   const confirmationCount = () => { const value = confirmation(); return value?.kind === "change" ? value.plan.members.length : value?.entry.members.length ?? 0 }
   // While a change is unfinished there is no new plan: show the Safes in that change.
-  const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? pendingEntry()?.members ?? []
+  // While a Safe that shares the password is open, show the Safes its creation records link.
+  const shownMembers = () => page() === "members" ? current()?.members ?? [] : plan()?.members ?? pendingEntry()?.members ?? (familyOpen() ? related() : [])
   const items = () => page() === "recovery" ? (status()?.transactions ?? []).map((entry) => ({
     name: `Password change ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `For ${entry.members.map((member) => member.title).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
     run: () => { setTransaction(entry.transaction); setPage("members"); setSelected(0); setArea("list") },
@@ -194,14 +238,14 @@ export function NativePassword(props: {
 
   createEffect(() => {
     const expected = generation()
-    setPlan(undefined); setStatus(undefined); setConfirmation(undefined); setTransaction(undefined)
+    setPlan(undefined); setStatus(undefined); setRefused(undefined); setConfirmation(undefined); setTransaction(undefined)
     setPage("family"); setSelected(0); setNotice("")
     if (!expected) { setLoading(false); setError("Unlock Oblivion before changing passwords."); return }
     setError(""); setLoading(true)
     untrack(() => { void refresh(true) })
   })
   onMount(() => {
-    const timer = setInterval(() => { void refresh() }, 5000)
+    const timer = setInterval(() => { if (!reading) void refresh() }, 5000)
     const clock = setInterval(() => setNow(performance.now()), 1000)
     onCleanup(() => { clearInterval(timer); clearInterval(clock) })
   })
@@ -210,10 +254,12 @@ export function NativePassword(props: {
     if (key.defaultPrevented || working() || loading() || page() === "confirm") return
     if (key.name === "escape") { key.preventDefault(); back(); return }
     if (key.name === "tab") { key.preventDefault(); setArea((value) => value === "list" ? "actions" : "list"); return }
-    if (key.name === "r") { key.preventDefault(); void refresh(); return }
-    if (key.name === "t" && page() === "family") { key.preventDefault(); recovery(); return }
-    if (key.name === "c" && page() !== "recovery") { key.preventDefault(); void prepare(page() === "members" ? "complete" : "change"); return }
-    if (key.name === "b" && page() === "members") { key.preventDefault(); void prepare("rollback") }
+    // A terminal can report Shift+C as "C": letters work in either case.
+    const letter = key.ctrl || key.meta ? undefined : key.name.toLowerCase()
+    if (letter === "r") { key.preventDefault(); if (!reading) void refresh(); return }
+    if (letter === "t" && page() === "family") { key.preventDefault(); recovery(); return }
+    if (letter === "c" && page() !== "recovery") { key.preventDefault(); void prepare(page() === "members" ? "complete" : "change"); return }
+    if (letter === "b" && page() === "members") { key.preventDefault(); void prepare("rollback") }
   })
 
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
@@ -222,6 +268,7 @@ export function NativePassword(props: {
         : page() === "members" ? `Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
         : `${props.safe?.name ?? "Choose a persistent Safe"} · ${pendingEntry() ? `A password change for the Safes listed here (${shownMembers().length}) did not finish. Open Recovery (T) to complete or undo it.`
           : plan() ? `The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`
+          : familyOpen() ? "The new password applies to this Safe and the ones created from it. All of them must be closed to change it."
           : "The new password applies to this Safe and the ones created from it. Backups you exported keep their old password."}`}
       items={items()} selected={selected()} change={setSelected} focused={area() === "list"} disabled={working() || loading()}
       choose={(index) => items()[index]?.run()} toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}

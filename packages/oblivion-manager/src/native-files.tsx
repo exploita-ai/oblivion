@@ -43,8 +43,9 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
   const [inventoryBusy, setInventoryBusy] = createSignal(false)
   const [inventoryNeedsOpen, setInventoryNeedsOpen] = createSignal(false)
   const [observed, setObserved] = createSignal<FileOutcome>()
-  // An export the CLI reported as not done: its operation ID.
-  const [nothingExported, setNothingExported] = createSignal<string>()
+  // An export the CLI reported as not done: its operation ID and the CLI's
+  // sentence, which the outcome page keeps after a refresh.
+  const [nothingExported, setNothingExported] = createSignal<{ id: string; reason: string }>()
   const [confirmation, setConfirmation] = createSignal<FileOutcome>()
   const [working, setWorking] = createSignal(false)
   const [copyStage, setCopyStage] = createSignal<"preparing" | "review" | "copying" | "finalizing" | "cancelling" | "reconciling">()
@@ -172,7 +173,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
       // The CLI's own advice names its --name option; here the name is typed in the form.
       if (finished?.outcome !== "completed") reason = result.reason?.replace(" with --name", "")
       // The CLI looked at the destination: an export it reports as not done is not unknown.
-      if (entry.kind === "export" && finished?.outcome !== "completed" && reason?.includes("Nothing was exported")) setNothingExported(entry.id)
+      if (entry.kind === "export" && finished?.outcome !== "completed" && reason?.includes("Nothing was exported")) setNothingExported({ id: entry.id, reason })
       usbUnconfirmed = fromUsb && (!finished || finished.outcome === "interrupted")
       if (!approval.requested && finished && finished.outcome !== "completed") beforeApproval = finished.outcome
       if (entry.kind === "export" && finished?.outcome === "completed" && finished.receipt) {
@@ -197,7 +198,7 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
     }
     setPage(current() ? "outcome" : "records")
     await refresh()
-    if (!stopped && epoch === copyEpoch && reason) setNotice(reason)
+    if (!stopped && epoch === copyEpoch && reason && !notExported()) setNotice(reason)
     if (!stopped && epoch === copyEpoch && usbUnconfirmed) setNotice("The USB transfer was interrupted. Check the recorded outcome and runtime before removing the device.")
   }
 
@@ -417,8 +418,10 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
     : observed()?.state === "ready" ? "Verified copy · publication unconfirmed"
     : observed()?.state === "incomplete" ? "Copy incomplete · inspect staging"
     : observed()?.state === "discarded" ? "Private staging discarded"
-    : current() && current()!.id === nothingExported() ? "Nothing was exported"
+    : notExported() ? "Nothing was exported"
     : "Outcome unknown · inspect before another copy"
+  // The CLI said this export wrote nothing, and no record says otherwise.
+  const notExported = () => current()?.id === nothingExported()?.id && (!observed() || observed()?.state === "unknown") ? nothingExported()!.reason : undefined
   const description = () => { const entry = current(); const device = page() === "transfer" ? usb()?.device : undefined; return entry ? `${entry.kind === "import" ? "Import" : "Export"} · ${props.name}${device ? ` · USB ${device.name}` : ""}\nOperation ${entry.id}` : "Choose a recorded operation." }
   function mappedDestination(mapping: FileMappingEntry) {
     if (mapping.covered_by !== null) return `Included in selection ${mapping.covered_by + 1}`
@@ -522,12 +525,13 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
     <Show when={page() === "outcome"}><PageHeader title="Copy outcome" description={description()} />
       <scrollbox flexGrow={1} minHeight={0}><box flexDirection="column" gap={1}>
         <text fg={observed()?.state === "published" ? theme.feedback.success : theme.feedback.warning}>{label()}</text>
+        <Show when={notExported()}>{(reason) => <text fg={theme.text.base}>{reason()}</text>}</Show>
         <Show when={details()}>{(entry) => <text fg={theme.text.muted}>{`From · ${entry().sources.join("\n")}`}</text>}</Show>
         <text fg={theme.text.muted}>{`Name · ${current()?.name}\nTo · ${current()?.kind === "export" && !current()?.usbExport ? path.join(current()!.destination, current()!.name) : current()?.destination}`}</text>
         <Show when={observed()?.receipt}>{(receipt) => <text fg={theme.text.muted}>{`Manifest entries · ${receipt().entries} · ${receipt().bytes.toLocaleString("en-US")} B\nSHA-256 ${receipt().manifest_sha256}`}</text>}</Show>
         <Show when={observed()?.state === "published"}><text fg={theme.text.muted}>{current()?.usbExport ? "USB receipt from this manager run. The device's current contents have not been rechecked." : current()?.exported ? "Receipt from this manager run. The destination keeps no Oblivion record. Later changes to its files are not checked." : "Recorded publication receipt. Later changes to destination files are not checked."}</text></Show>
         <Show when={observed()?.source_opening && observed()?.source_opening !== observed()?.opening}><text fg={theme.feedback.info}>This copy belongs to an earlier opening. Its status was checked against the current Safe opening.</text></Show>
-        <Show when={!observed() || observed()?.state === "unknown"}><text fg={theme.text.muted}>{current()?.usbExport ? "The copy may have reached the USB. Check removal status and the operation folder before trying again." : "The copy may have reached its destination. Check recorded status and the destination before creating another operation."}</text></Show>
+        <Show when={(!observed() || observed()?.state === "unknown") && !notExported()}><text fg={theme.text.muted}>{current()?.usbExport ? "The copy may have reached the USB. Check removal status and the operation folder before trying again." : "The copy may have reached its destination. Check recorded status and the destination before creating another operation."}</text></Show>
         <Show when={props.blocked}><text fg={theme.feedback.warning}>{props.blocked}</text></Show>
       </box></scrollbox>
       <ActionBar focused disabled={working()} actions={[
@@ -549,7 +553,9 @@ export function NativeFiles(props: { safe: string; name: string; opening?: strin
     }} /></Show>
     <Show when={page() === "guest"}><GuestChooser safe={props.safe} runtime={props.runtime} back={back} selection={{ paths: sources(), change: setSources, continue: continueSelection }} /></Show>
     <Show when={page() === "usb-source" && !working() && usbImport()} keyed>{(media) => <GuestChooser safe={props.safe} runtime={props.runtime} media={media} back={back} selection={{ paths: sources(), change: setSources, continue: () => { void endUsb(true) } }} />}</Show>
-    <Show when={page() === "name"}><FormView form={{ title: sources().length > 1 ? "Name the collection" : "Name the imported copy", description: `${sources().length > 1 ? "One folder will contain all selected items. Destination names and overlaps are reviewed next.\n" : ""}${usbImport() ? `USB ${usbImport()?.device.name}` : operation() === "import" ? "Source on this computer" : "Source in the Safe"} · ${sources().join("\n")}`, fields: [{ id: "name", label: operation() === "import" ? "Workspace name" : "Export folder name", value: name(), validate: (value) => !value || unsafePathText.test(value) || value.includes("/") || value.includes("\\") || value === "." || value === ".." || Buffer.byteLength(value) > 255 ? "Choose a single file or folder name."
+    <Show when={page() === "name"}><FormView form={{ title: sources().length > 1 ? "Name the collection" : "Name the imported copy", description: `${sources().length > 1 ? "One folder will hold all selected items. You review their names next.\n" : ""}${usbImport() ? `USB ${usbImport()?.device.name}` : operation() === "import" ? "Source on this computer" : "Source in the Safe"} · ${sources().length > 3
+      // A long selection would push the name field off the screen. The next page lists every item.
+      ? `${sources().length} selected items\n${sources().slice(0, 2).join("\n")}\nand ${sources().length - 2} more, listed on the next page` : sources().join("\n")}`, fields: [{ id: "name", label: operation() === "import" ? "Workspace name" : "Export folder name", value: name(), validate: (value) => !value || unsafePathText.test(value) || value.includes("/") || value.includes("\\") || value === "." || value === ".." || Buffer.byteLength(value) > 255 ? "Choose a single file or folder name."
       : operation() === "import" && taken().has(value) ? `${value} is already in this Safe's workspace. Choose another name.` : undefined }], submit: operation() === "import" ? "Review copy" : "Choose destination", run: async () => {} }} cancel={back} submit={(values) => { setName(values.name); if (operation() === "export") { setPage("destination"); return }; void beginCopy() }} /></Show>
     <Show when={page() === "transfer"}><PageHeader title={copyStage() === "review" ? operation() === "import" ? "Confirm import" : "Confirm export" : copyStage() === "copying" ? "Copying files" : copyStage() === "finalizing" ? "Finalizing copy" : copyStage() === "cancelling" ? "Cancelling copy" : "Preparing copy"} description={description()} />
       <Show when={copyStage() === "copying" || copyStage() === "finalizing"}><text flexShrink={0} fg={theme.feedback.info}>{`${copied().toLocaleString("en-US")} B / ${copyReview()?.summary.bytes.toLocaleString("en-US") ?? "?"} B transferred`}</text></Show>

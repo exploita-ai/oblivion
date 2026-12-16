@@ -222,7 +222,7 @@ test("status failure and a new host opening remove authority instead of using ca
     await visible(app, "Family member 00")
     state.setValid(false)
     await app.mockInput.pressKey("c")
-    await visible(app, "Password information is unavailable")
+    await visible(app, "Password information could not be read")
     expect(app.captureCharFrame()).not.toContain("Family member 00")
     expect(state.commands).toHaveLength(0)
     state.setValid(true)
@@ -231,7 +231,7 @@ test("status failure and a new host opening remove authority instead of using ca
     await app.mockInput.pressKey("c")
     await visible(app, "Change this password?")
     state.setOpening("e".repeat(32))
-    await visible(app, "Password information is unavailable")
+    await visible(app, "Password information could not be read")
     await app.mockInput.pressEnter()
     expect(app.captureCharFrame()).not.toContain("Continue in the terminal")
     expect(state.commands).toHaveLength(0)
@@ -255,5 +255,79 @@ test("exit130 and a lost change response require authoritative pending recovery,
     await visible(app, "Family member 00")
     expect(state.commands).toHaveLength(1)
     expect(state.queries.at(-1)).toEqual(["safe", "password", "status", "--json"])
+  } finally { await app.dispose() }
+})
+
+test("C waits for a read already running, then opens the review instead of doing nothing", async () => {
+  const state = fixture(2)
+  let gate: PromiseWithResolvers<void> | undefined
+  const runtime = { ...state.runtime, query: async (args: string[]) => { if (gate) await gate.promise; return state.runtime.query(args) } }
+  const app = await testRender(() => <NativePassword safe={{ id: state.members[0].safe_id, name: "Research", persistent: true, closed: true }} opening={state.opening()} openIds={state.openIds()} writable={state.writable()} runtime={runtime} run={state.run} back={() => {}} />, { width: 100, height: 30, kittyKeyboard: true })
+  try {
+    await visible(app, "listed here (2)")
+    // A slow read (as on Windows) is still running when C is pressed.
+    gate = Promise.withResolvers<void>()
+    const held = gate
+    await app.mockInput.pressKey("r")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Reading password information")
+    gate = undefined
+    held.resolve()
+    await visible(app, "Change this password?")
+    expect(app.captureCharFrame()).toContain("Continue in the terminal")
+  } finally { await app.dispose() }
+})
+
+test("a Safe that shares the password and is open is named, and C says to close it first", async () => {
+  const root = "1".repeat(32)
+  const child = "2".repeat(32)
+  const fixture = nativePreview(() => {}, { sessions: [root, child], safe_parents: [{ id: child, parent: root }], session_titles: { [root]: "qa-m-fam", [child]: "qa-m-fam-g2" }, session_sizes: {} })
+  await fixture.run(["unlock"])
+  await fixture.run(["safe", "open", child])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => { commands.push(args); return fixture.run(args, report, explain) } }} />, { width: 100, height: 32, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "Close qa-m-fam-g2 first: Safes that share this password must be closed to change it.")
+    expect(app.captureCharFrame()).toContain("Open · must close")
+    expect(app.captureCharFrame()).not.toContain("Password information could not be read")
+    await app.mockInput.pressKey("c")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("Change this password?")
+    expect(commands).toEqual([])
+  } finally { await app.dispose() }
+})
+
+test("c and C both open the review, and a declined CHANGE says nothing was changed", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => {
+    commands.push(args)
+    // The terminal asked to type CHANGE and the person pressed Enter.
+    return args[1] === "password" ? 130 : fixture.run(args, report, explain)
+  } }} />, { width: 100, height: 32, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "listed here (1)")
+    await app.mockInput.pressKey("C", { shift: true })
+    await visible(app, "Change this password?")
+    await app.mockInput.pressEscape()
+    await visible(app, "listed here (1)")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Change this password?")
+    await app.mockInput.pressEnter()
+    await visible(app, "Cancelled. Nothing was changed.")
+    expect(commands.filter((args) => args[1] === "password")).toHaveLength(1)
+    expect(app.captureCharFrame()).not.toContain("status 130")
+    expect(app.captureCharFrame()).not.toContain("interrupted")
   } finally { await app.dispose() }
 })

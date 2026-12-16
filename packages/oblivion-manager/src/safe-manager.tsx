@@ -28,6 +28,9 @@ const agents = [
 ] as const
 
 const notRunning = "Oblivion is not running. Choose an option to start it again."
+// Pages opened for one Safe. They keep that Safe by its ID: when it leaves the
+// catalog they say so, and never move to another Safe.
+const targetPages = ["inspect", "task", "network", "files", "rename", "grow", "password", "backups"]
 
 export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeStatus; initialReceived?: number; initialError?: string; preview?: boolean; overlay?: NativeOverlay; liveStorage?: "persistent" | "ephemeral" }) {
   const size = useTerminalDimensions()
@@ -52,6 +55,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   const [safeName, setSafeName] = createSignal<string>()
   const [ephemeral, setEphemeral] = createSignal(false)
   const [quitAfterLock, setQuitAfterLock] = createSignal(false)
+  // Why the last lock asked for on the lock page did not happen.
+  const [lockFailure, setLockFailure] = createSignal<string>()
   const active = () => state()?.open_sessions.filter((safe) => safe.id) ?? []
   createEffect(() => { if (state()?.app_open === false) fileTransfers.clear() })
   const safeRows = createMemo(() => {
@@ -83,23 +88,27 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     : value.trim() !== value ? "Remove the spaces at the start or the end of the name."
     : Array.from(value).length > 80 || Buffer.byteLength(value) > 256 ? "Use at most 80 characters."
     : /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Remove control and text-direction characters from the name."
-    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title.normalize("NFC") === value.normalize("NFC")) ? "Another Safe already has this name. Choose another name."
+    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title.normalize("NFC") === value.normalize("NFC")) ? "A Safe with this name already exists. Choose another name."
     : undefined
   // A size that is not larger is refused here, before the password is asked.
   const growProblem = (value: string) => {
     const current = safe() ? state()?.session_sizes?.[safe()!] : undefined
     const mib = current === undefined ? undefined : Math.floor(current / 1024 ** 2)
     return !/^\d+$/.test(value) || Number(value) < 512 ? "Enter a capacity of at least 512 MiB."
-      : mib !== undefined && Number(value) <= mib ? `This Safe already holds ${mib} MiB. Enter more than ${mib} MiB.`
+      : mib !== undefined && Number(value) <= mib ? `Choose more than ${mib} MiB: a Safe can only grow.`
       : undefined
   }
   const selectedOpen = () => active().find((opened) => opened.id === safe())
+  const gone = () => state()?.app_mode === "persistent" ? "This Safe is no longer in the archive. It was deleted or replaced from another window."
+    : "This Safe is gone. A RAM-only Safe is discarded when it closes."
+  // The Safe of this page left the catalog after the page opened.
+  const vanished = () => !props.overlay && !!state()?.app_open && !!context() && targetPages.includes(page()) && !safeIds().includes(context()!)
   const hostClosing = () => state()?.idle_lock.host?.closing ?? false
   const safeClosing = (id: string | undefined) => state()?.idle_lock.safes.some((entry) => entry.opening.safe_id === id && entry.closing) ?? false
   const agentRecord = (id: string | undefined) => state()?.agent_safes.find((entry) => entry.id === id)
   const openingBlocked = (id: string) => !state()?.app_open ? "Unlock Oblivion before opening this Safe."
     : error() ? "Runtime status is unavailable. Press R to refresh before opening."
-    : !state()?.sessions.includes(id) && !agentRecord(id) && !active().some((entry) => entry.id === id) ? "This Safe is no longer present. Return to Safes."
+    : !state()?.sessions.includes(id) && !agentRecord(id) && !active().some((entry) => entry.id === id) ? gone()
     : hostClosing() || safeClosing(id) ? "This Safe is closing and locking."
     : state()?.family_password_pending.includes(id) ? "Complete or roll back this family's pending password change in Settings before opening this Safe."
     : state()?.recovery_required || active().some((entry) => entry.id === id && entry.recovery_required) || agentRecord(id)?.state === "recovery-required" ? "Recovery is required before this Safe can open."
@@ -124,7 +133,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   }
   usePaste(() => activity())
 
-  async function refresh() {
+  async function refresh(afterCommand = false) {
     if (refreshInFlight || attached()) return
     refreshInFlight = true
     awaitingInitialRetry = false
@@ -132,13 +141,19 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     try {
       const next = await props.runtime.status()
       if (stopped) return
+      const closedByTimer = automaticallyClosed(state(), next)
       setState(next)
       setHostReceived(performance.now())
       setError("")
       if (notice() === notRunning) setNotice("")
-      setSelected((before) => page() === "safes" && beforeId ? Math.max(0, safeIds().indexOf(beforeId)) : Math.min(before, Math.max(0, items().length - 1)))
-      if (!props.overlay && next.app_open && context() && !safeIds().includes(context()!)) setContext(undefined)
-      if (!context() && next.sessions[0]) setContext(next.sessions[0])
+      // After a command of this manager, its own result line stays.
+      if (closedByTimer && !afterCommand) setNotice(closedByTimer)
+      // The cursor stays on the same Safe. When that Safe is gone, it stays
+      // at the same place in the list, on the Safe that followed it.
+      const kept = page() === "safes" && beforeId ? safeIds().indexOf(beforeId) : -1
+      setSelected((before) => kept >= 0 ? kept : Math.min(before, Math.max(0, items().length - 1)))
+      if (!props.overlay && next.app_open && context() && !safeIds().includes(context()!) && !targetPages.includes(page())) setContext(undefined)
+      if (!context() && page() === "safes" && next.sessions[0]) setContext(next.sessions[0])
       const id = safe()
       if (page() !== "network" && id && next.open_sessions.some((opened) => opened.id === id)) {
         try {
@@ -167,8 +182,23 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     }
   }
 
-  async function execute(args: string[], message?: string, returnToSafes = true): Promise<number> {
+  // What the automatic lock closed between two status reads. A Safe or the
+  // archive whose timer was about to end, or was already closing, and is now
+  // closed was closed by it.
+  function automaticallyClosed(before: NativeStatus | undefined, next: NativeStatus) {
+    if (!before?.app_open) return undefined
+    const ending = (entry: { remaining_seconds: number | null; closing: boolean }) => entry.closing || entry.remaining_seconds !== null && entry.remaining_seconds <= 10
+    if (before.idle_lock.host && ending(before.idle_lock.host) && !next.app_open) return "The automatic lock closed every Safe and locked Oblivion."
+    const names = before.idle_lock.safes.filter((entry) => ending(entry) && !next.open_sessions.some((opened) => opened.id === entry.opening.safe_id))
+      .map((entry) => before.session_titles[entry.opening.safe_id] ?? `Safe ${entry.opening.safe_id.slice(0, 8)}`)
+    if (!names.length) return undefined
+    return `The automatic lock closed ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]}.`
+  }
+
+  async function execute(args: string[], message?: string, returnToSafes = true, explain?: (reason: string) => void): Promise<number> {
     if (attached() || busy()) return 1
+    // The Safe this command names. Back on the list, the cursor stays on it.
+    const acted = args.find((value) => safeIds().includes(value))
     setAttached(true)
     setObserved(undefined)
     setError("")
@@ -180,8 +210,9 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       const code = await props.runtime.run(args, args[0] === "run" ? (event) => {
         if (event === "safe-closed-before-exit") closedBeforeExit = true
         else setAgentStartup(event)
-      } : undefined, (text) => { reason = text })
-      if (code !== 0) setNotice(closedBeforeExit ? "The Safe closed, so its agent stopped. Not closed by you? See Settings (F2)."
+      } : undefined, (text) => { reason = text; explain?.(text) })
+      // The password page reports its own outcome, with the CLI's reason.
+      if (code !== 0 && !(args[0] === "safe" && args[1] === "password")) setNotice(closedBeforeExit ? "The Safe closed, so its agent stopped. Not closed by you? See Settings (F2)."
         : agentStartup() === "gateway-failed" ? "The protected connection could not start. The Safe stayed offline."
         : agentStartup() === "gateway-timeout" ? "The protected connection timed out. The Safe stayed offline."
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
@@ -196,8 +227,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     } finally {
       setAgentStartup(undefined)
       setAttached(false)
-      if (returnToSafes && !props.overlay) { setPage("safes"); setSelected(0) }
-      await refresh()
+      if (returnToSafes && !props.overlay) { setPage("safes"); setSelected(acted ? Math.max(0, safeIds().indexOf(acted)) : 0) }
+      await refresh(true)
     }
   }
 
@@ -205,6 +236,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     if (attached() || busy()) return
     if (selectedId()) setContext(selectedId())
     if (["network", "files", "rename", "grow"].includes(next) && !safe()) return
+    // A result line belongs to the page that showed it.
+    if (next !== page()) setNotice("")
     setPage(next)
     setSelected(next === "safes" ? Math.max(0, safeIds().indexOf(context() ?? "")) : 0)
     setArea("list")
@@ -215,6 +248,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     setTarget(id)
     setSafeName(name)
     setEphemeral(temporary)
+    setNotice("")
     setSelected(0)
     setArea("list")
     setPage("agents")
@@ -222,7 +256,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
 
   function inspect(id: string) {
     if (attached() || busy()) return
-    setContext(id); setPage("inspect"); setArea("list"); setSelected(0)
+    setContext(id); setNotice(""); setPage("inspect"); setArea("list"); setSelected(0)
   }
 
   async function reviewTask(id: string) {
@@ -290,6 +324,16 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     return Array.from(seen)
   }
 
+  // The Safes that share a password: the first Safe of its line of creation
+  // and every Safe created from that one, directly or through others.
+  function passwordRelatives(id: string) {
+    const parents = new Map(state()?.safe_parents.map((entry) => [entry.id, entry.parent]))
+    const line = [id]
+    while (parents.has(line.at(-1)!) && !line.includes(parents.get(line.at(-1)!)!)) line.push(parents.get(line.at(-1)!)!)
+    return branchMembers(line.at(-1)!).filter((member) => state()?.sessions.includes(member))
+      .map((member) => ({ safe_id: member, title: state()?.session_titles[member] ?? `Safe ${member.slice(0, 8)}` }))
+  }
+
   function shareAll() {
     if (attached() || busy() || state()?.app_mode !== "persistent" || state()?.recovery_required || hostClosing() || !state()?.sessions.length) return
     if (active().length) { setNotice("Close the included Safes before Share all."); return }
@@ -342,9 +386,18 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     }
   }
 
+  function closeSelected() {
+    const id = selectedId()
+    if (!id) return
+    if (!active().some((safe) => safe.id === id)) { setNotice("This Safe is already closed and locked."); return }
+    if (hostClosing() || safeClosing(id)) return
+    void execute(["close", id], "Safe closed and locked.")
+  }
+
   function lock(quit = false) {
     if (!state()?.app_open) { if (quit) void leave(); return }
     setQuitAfterLock(quit)
+    setLockFailure(undefined)
     setPage("lock")
     setSelected(0)
     setArea("list")
@@ -374,7 +427,13 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       return [
         { name: "Keep working", description: "Return to your Safes.", run: () => { setPage("safes"); setSelected(0) } },
         { name: quitAfterLock() ? "Lock and exit" : "Lock Oblivion", description: `${count ? `${closing}, also those started in other terminals. Then lock` : "Lock"} encrypted storage${quitAfterLock() ? " and leave the manager" : ""}.`, run: () => {
-          void execute(["lock"]).then(() => { if (quitAfterLock() && !state()?.app_open) void leave() })
+          // A failed lock keeps this page and the manager open, and says why.
+          let reason: string | undefined
+          void execute(["lock"], undefined, false, (text) => { reason = text }).then((code) => {
+            if (code !== 0) { setNotice(""); setLockFailure(`Oblivion could not lock. ${reason ?? "Check the runtime before you exit: Safes that were open may still be open."}`); return }
+            setPage("safes"); setSelected(0)
+            if (quitAfterLock()) void leave()
+          })
         } },
       ]
     }
@@ -382,6 +441,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       name: agent.name,
       description: agent.description,
       action: "New conversation",
+      disabled: target() ? openingBlocked(target()!) : undefined,
       run: () => { void execute(["run", ...(target() ? ["--safe", target()!] : safeName() ? ["--name", safeName()!] : []), ...(ephemeral() ? ["--ephemeral"] : []), agent.id]) },
     }))
     if (!state()?.app_open) return [
@@ -440,6 +500,9 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   useKeyboard((key) => {
     if (key.name !== "unknown" && !/^\x1b\[(?:[?>]?[0-9;]*[cnyRt]|[IO]|\?[0-9;]*u)$/.test(key.sequence ?? "")) activity()
     if (key.defaultPrevented || attached()) return
+    // A result line is about the action before it. Moving on with Enter, Esc
+    // or a page key clears it, so it never stays under an unrelated page.
+    if (notice() && !busy() && ["return", "escape", "f1", "f2", "f3", "f7", "f9"].includes(key.name)) setNotice("")
     if (props.overlay) {
       if (["escape", "f7", "f9"].includes(key.name) || key.ctrl && key.name === "q") { key.preventDefault(); void leave(); return }
       if (["f1", "f2", "f3"].includes(key.name)) { key.preventDefault(); return }
@@ -458,25 +521,23 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       return
     }
     if (["name", "files", "network", "rename", "grow", "idle", "storage", "share", "imports", "backups", "password", "task"].includes(page())) return
-    if (key.name === "r" && ["safes", "inspect"].includes(page())) { key.preventDefault(); void refresh(); return }
+    // A terminal can report Shift+N as "N": letters work in either case.
+    const letter = key.ctrl || key.meta ? undefined : key.name.toLowerCase()
+    if (letter === "r" && ["safes", "inspect"].includes(page())) { key.preventDefault(); void refresh(); return }
     if (key.name === "tab" && toolbar().length) { key.preventDefault(); setArea((value) => value === "list" ? "actions" : "list"); return }
-    if (page() === "agents" && key.name === "c" && target()) { key.preventDefault(); continueLatest(); return }
+    if (page() === "agents" && letter === "c" && target()) { key.preventDefault(); continueLatest(); return }
     if (page() === "safes" && state()?.app_open) {
-      if (key.name === "n") { key.preventDefault(); newSafe(); return }
-      if (key.name === "w") { key.preventDefault(); workspace(); return }
-      if (key.name === "d" && selectedId()) { key.preventDefault(); inspect(selectedId()!); return }
-      if (key.name === "s") { key.preventDefault(); share("export"); return }
-      if (key.name === "i") { key.preventDefault(); share("import"); return }
-      if (key.name === "l") {
-        key.preventDefault()
-        const id = selectedId()
-        if (id && active().some((safe) => safe.id === id)) void execute(["close", id], "Safe closed and locked.")
-      }
+      if (letter === "n") { key.preventDefault(); newSafe(); return }
+      if (letter === "w") { key.preventDefault(); workspace(); return }
+      if (letter === "d" && selectedId()) { key.preventDefault(); inspect(selectedId()!); return }
+      if (letter === "s") { key.preventDefault(); share("export"); return }
+      if (letter === "i") { key.preventDefault(); share("import"); return }
+      if (letter === "l") { key.preventDefault(); closeSelected() }
     }
   })
 
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={theme.background.base} onMouse={() => activity()}>
-    <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={1} border={["bottom"]} borderColor={theme.border.base}>
+    <box flexShrink={0} flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={1} border={["bottom"]} borderColor={theme.border.base}>
       <text fg={theme.text.brand}><b>OBLIVION</b></text>
       <Show when={!props.overlay} fallback={<text fg={theme.text.base}>{safeTitle()} / {props.overlay?.page === "files" ? "Files" : "Network"}</text>}><box flexDirection="row" gap={2}><For each={[
         { title: "Safes", id: "safes" as const, key: "F1" },
@@ -484,7 +545,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         { title: "System", id: "system" as const, key: "F3" },
       ]}>{(item) => <ActionItem theme={palette} modern flush variant={(page() === item.id || item.id === "settings" && ["network", "rename", "grow", "idle", "imports", "backups", "password"].includes(page()) || item.id === "safes" && ["name", "agents", "files", "share", "inspect", "task"].includes(page())) ? "primary" : "secondary"}
         action={{ title: item.title, key: item.key, disabled: attached() || busy() || item.id === "settings" && !state()?.app_open, onTrigger: () => section(item.id) }} />}</For></box></Show>
-      <text fg={theme.text.muted}>{props.overlay ? "Safe panel" : props.preview ? "Preview" : state()?.app_open ? state()?.app_mode === "ram-only" ? "Ephemeral mode" : state()?.app_mode === "read-only" ? "Read-only archive" : `${active().length} active Safe(s)` : "Privacy layer"}</text>
+      {/* A narrow terminal keeps the page keys apart and leaves out this label. */}
+      <Show when={size().width >= 76}><text fg={theme.text.muted}>{props.overlay ? "Safe panel" : props.preview ? "Preview" : state()?.app_open ? state()?.app_mode === "ram-only" ? "Ephemeral mode" : state()?.app_mode === "read-only" ? "Read-only archive" : `${active().length} active Safe(s)` : "Privacy layer"}</text></Show>
     </box>
     <box flexGrow={1} minHeight={0} flexDirection="column" paddingLeft={spacious() ? 5 : 2} paddingRight={spacious() ? 5 : 2} paddingTop={spacious() ? 2 : 1} paddingBottom={1}>
       <Show when={page() === "system"}><NativeSystem state={state()} live={props.liveStorage ? props.runtime : undefined} /></Show>
@@ -493,12 +555,13 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       <Show when={page() === "imports"}><NativeImports runtime={props.runtime} writable={state()?.app_mode === "persistent" && !hostClosing()} run={(args) => execute(args, undefined, false)} back={() => section("settings")} /></Show>
       <Show when={page() === "password"}><NativePassword runtime={props.runtime} writable={state()?.app_mode === "persistent" && !hostClosing()} opening={state()?.idle_lock.host?.nonce}
         blocked={error() ? "Runtime status is unavailable. Refresh before changing a password." : state()?.recovery_required ? "Complete verified teardown and recovery first." : undefined}
-        safe={safe() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !selectedOpen() } : undefined}
-        openIds={active().flatMap((entry) => entry.id ? [entry.id] : [])} run={(args) => execute(args, undefined, false)} back={() => section("settings")} /></Show>
+        safe={safe() && !vanished() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !selectedOpen() } : undefined}
+        related={safe() && !vanished() ? passwordRelatives(safe()!) : undefined}
+        openIds={active().flatMap((entry) => entry.id ? [entry.id] : [])} run={(args, explain) => execute(args, undefined, false, explain)} back={() => section("settings")} /></Show>
       <Show when={page() === "backups"}><NativeBackups runtime={props.runtime} writable={state()?.app_mode === "persistent" && !hostClosing()} opening={state()?.idle_lock.host?.nonce}
         blocked={state()?.recovery_required ? "Complete storage recovery before creating or restoring a backup." : undefined}
-        safe={safe() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !active().some((entry) => entry.id === safe()) } : undefined}
-        run={(args) => execute(args, undefined, false)} back={() => section("settings")} /></Show>
+        safe={safe() && !vanished() ? { id: safe()!, name: safeTitle(), persistent: state()?.sessions.includes(safe()!) ?? false, closed: !active().some((entry) => entry.id === safe()) } : undefined}
+        run={(args, explain) => execute(args, undefined, false, explain)} back={() => section("settings")} /></Show>
       <Show when={page() === "share" && sharing()} keyed>{(selection) => <NativeShare
         opening={state()?.idle_lock.host?.nonce}
         selection={selection.operation === "import" ? selection : selection.scope === "all" ? { ...selection, count: state()?.sessions.length ?? 0, closed: !active().length }
@@ -510,13 +573,16 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         void execute(["settings", "idle", "--safe-minutes", String(safe), "--host-minutes", String(host)], "Automatic lock updated.", false)
       }} /></Show>
       <Show when={props.overlay && state() && !selectedOpen()}><text fg={theme.feedback.warning}>This Safe is no longer open. Return to the agent terminal to continue.</text></Show>
-      <Show when={page() === "network" && (!props.overlay || selectedOpen()) && safe()} keyed>{(id) => <NativeNetwork safe={id} name={safeTitle()} open={active().some((opened) => opened.id === id)} host={state()} runtime={props.runtime} run={async (args) => await execute(args, undefined, false) === 0} observed={setObserved} back={() => props.overlay ? void leave() : section("settings")} />}</Show>
-      <Show when={page() === "files" && (!props.overlay || selectedOpen()) && safe()} keyed>{(id) => <NativeFiles safe={id} name={safeTitle()} transfers={fileTransfers} opening={state()?.idle_lock.safes.find((safe) => safe.opening.safe_id === id)?.opening.nonce}
+      <Show when={page() === "network" && (!props.overlay || selectedOpen()) && !vanished() && safe()} keyed>{(id) => <NativeNetwork safe={id} name={safeTitle()} open={active().some((opened) => opened.id === id)} host={state()} runtime={props.runtime} run={async (args) => await execute(args, undefined, false) === 0} observed={setObserved} back={() => props.overlay ? void leave() : section("settings")} />}</Show>
+      <Show when={page() === "files" && (!props.overlay || selectedOpen()) && !vanished() && safe()} keyed>{(id) => <NativeFiles safe={id} name={safeTitle()} transfers={fileTransfers} opening={state()?.idle_lock.safes.find((safe) => safe.opening.safe_id === id)?.opening.nonce}
         blocked={hostClosing() || safeClosing(id) ? "This Safe is closing and locking." : error() || undefined} runtime={props.runtime} run={async (args) => {
           const alreadyOpen = args[0] === "safe" && args[1] === "open" && (props.overlay || selectedOpen())
           return await execute(alreadyOpen ? [...args, "--already-open"] : args, undefined, false) === 0
         }} back={() => props.overlay ? void leave() : section("safes")} />}</Show>
-      <Show when={page() === "rename" || page() === "grow"}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? renameProblem(value) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
+      <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? renameProblem(value) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
+      <Show when={vanished() && ["network", "files", "rename", "grow"].includes(page())}><FormView form={{ title: `Safe ${context()!.slice(0, 8)} is not available`, description: `${gone()}\nNothing on this page can act on another Safe.`, fields: [], submit: "Back to Safes", run: async () => {} }}
+        cancel={() => section("safes")} submit={() => section("safes")} /></Show>
+      <Show when={vanished() && ["password", "backups"].includes(page())}><text flexShrink={0} fg={theme.feedback.warning}>{gone()}</text></Show>
       <Show when={["safes", "settings", "name", "agents", "lock"].includes(page())}>
       <Show when={page() === "name"} fallback={<Menu title={page() === "settings" ? "Settings" : page() === "lock" ? "Close and lock" : page() === "agents" ? "Choose an agent" : state()?.app_open ? items().length > 1 ? `Your Safes (${items().length})` : "Your Safes" : "Welcome to Oblivion"}
         description={page() === "settings" ? `${safeTitle()} · Automatic lock applies to every Safe.` : page() === "agents" ? target() ? `${state()?.session_titles[target()!] ?? target()!.slice(0, 8)} · Shared files, independent agent conversations\nEnter starts a new conversation. C continues the highlighted agent's latest saved conversation.` : ephemeral() ? "Create a Safe that exists only in RAM. Its contents are discarded when closed." : `${safeName() ?? "New Safe"} · Own password, encrypted files, online through Tor.` : page() === "lock" ? "A lock closes every Safe, wherever its agent was started." : state()?.app_open ? "Choose a Safe to continue, or create a separate environment." : props.liveStorage ? `${props.liveStorage === "ephemeral" ? "RAM-only Live run. Persistent storage is not attached." : "Persistent Live run. Encrypted data stays on the selected boot device."} ${canChooseLiveStorage() ? "Use Change storage mode below to choose again." : "Close active work and complete recovery before changing modes."}` : "Encrypted Safes for your coding agents, online through Tor. Choose how to keep your work."}
@@ -531,15 +597,14 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       <Show when={state()?.recovery_required}><text flexShrink={0} fg={theme.feedback.warning}>Recovery is required. Close and lock Oblivion before opening more Safes.</text></Show>
       <Show when={state()?.idle_lock.host?.closing || state()?.idle_lock.safes.some((entry) => entry.closing)}><text flexShrink={0} fg={theme.feedback.warning}>Closing inactive work. Waiting for verified teardown.</text></Show>
       <Show when={state()?.idle_lock.last_error}><text flexShrink={0} fg={theme.feedback.warning}>Automatic lock requires recovery: {state()?.idle_lock.last_error}</text></Show>
+      <Show when={page() === "lock" && lockFailure()}><text flexShrink={0} fg={theme.feedback.warning}>{lockFailure()}</text></Show>
       <Show when={error() || notice()}><text flexShrink={0} fg={error() ? theme.feedback.error : theme.feedback.info}>{error() || notice()}</text></Show>
     </box>
     <box flexShrink={0} flexDirection="row" flexWrap="wrap" columnGap={2} justifyContent="space-between" paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={spacious() ? 1 : 0} border={["top"]} borderColor={theme.border.base}>
       <NativeNetworkIndicator observation={observed()} safe={safe()} host={state()} hostReceived={hostReceived()} />
       <ActionBar actions={props.overlay ? [{ title: "Back to agent", key: "Esc", run: () => { void leave() } }] : state()?.app_open ? [
-        { title: "Lock Safe", key: "L", disabled: !selectedOpen() || hostClosing() || safeClosing(safe()), run: () => {
-          const id = selectedOpen()?.id
-          if (id) void execute(["close", id], "Safe closed and locked.")
-        } },
+        // L works on the Safes list only: other pages use letters themselves.
+        ...(page() === "safes" ? [{ title: "Lock Safe", key: "L", disabled: !selectedOpen() || hostClosing() || safeClosing(safe()), run: closeSelected }] : []),
         { title: "Lock Oblivion", key: "Ctrl+Q", run: () => lock() },
       ] : [{ title: "Exit", key: "Esc", run: () => { void leave() } }]} disabled={attached() || busy()} />
     </box>

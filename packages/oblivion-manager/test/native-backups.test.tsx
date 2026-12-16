@@ -98,7 +98,9 @@ test("restore selects a file and treats interruption as unknown until actual tra
     await app.mockInput.pressEnter()
     await visible(app, "Check the transfer outcome")
     expect(commands).toEqual([["backup", "import", path.join(directory, "selected.luks")]])
-    expect(app.captureCharFrame()).toContain("does not prove")
+    expect(app.captureCharFrame().replace(/\s+/g, " ")).toContain("The restore stopped before Oblivion confirmed its outcome. Check Transfer history before you retry.")
+    expect(app.captureCharFrame()).not.toContain("exit code")
+    expect(app.captureCharFrame()).not.toContain("unpublished")
     await app.mockInput.pressEnter()
     await visible(app, "Safe restored")
     await app.mockInput.pressEnter()
@@ -121,7 +123,7 @@ test("a verified import can finish with its exact transaction and private CLI pa
   try {
     await app.renderOnce()
     await transfers(app)
-    await visible(app, "Ciphertext verified")
+    await visible(app, "Copy checked")
     await app.mockInput.pressEnter()
     await visible(app, "Finish restore")
     await app.mockInput.pressEnter()
@@ -193,4 +195,63 @@ test("backup status accepts copied malformed-volume sizes for recovery but rejec
   expect(backupStatus.safeParse({ transactions: [{ ...record, password: "never-render-this" }] }).success).toBe(false)
   expect(backupStatus.safeParse({ transactions: [{ ...record, outcome: "committed" }] }).success).toBe(false)
   expect(backupStatus.safeParse({ transactions: [{ ...record, active: true }] }).success).toBe(false)
+})
+
+test("a wrong password on Finish restore says so and keeps the copy for another try", async () => {
+  const fixture = nativePreview(() => {})
+  const commands: string[][] = []
+  const runtime = { ...fixture, query: async () => ({ transactions: [record] }) }
+  const app = await testRender(() => <NativeBackups runtime={runtime} writable opening={opening}
+    run={async (args, explain) => { commands.push(args); explain?.("Wrong password, or a damaged encrypted volume. Nothing was opened. (family_unlock_failed)"); return 1 }} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await transfers(app)
+    await visible(app, "Copy checked")
+    await app.mockInput.pressEnter()
+    await visible(app, "Restore from the copy Oblivion already checked")
+    expect(app.captureCharFrame().replace(/\s+/g, " ")).toContain("Restore from the copy Oblivion already checked, without copying the backup file again.")
+    expect(app.captureCharFrame()).not.toContain("ciphertext")
+    await app.mockInput.pressEnter()
+    await visible(app, "Wrong password")
+    const frame = app.captureCharFrame().replace(/\s+/g, " ")
+    expect(frame).toContain("Nothing was restored. The copy is kept: choose Finish restore to try again.")
+    expect(frame).not.toContain("stopped before Oblivion confirmed")
+    expect(frame).not.toContain("exit code")
+    expect(commands).toEqual([["backup", "finish", transaction]])
+  } finally { await app.dispose() }
+})
+
+test("the transfer list keeps its keys while it reads again in the background", async () => {
+  const fixture = nativePreview(() => {})
+  const second = { ...record, transaction: "c".repeat(32), slot: 3 }
+  let gate: PromiseWithResolvers<void> | undefined
+  let reads = 0
+  const runtime = { ...fixture, query: async () => { reads++; if (gate) await gate.promise; return { transactions: [record, second] } } }
+  const originalSetInterval = globalThis.setInterval
+  const ticks: (() => void)[] = []
+  globalThis.setInterval = ((handler: () => void, timeout?: number) => { if (timeout === 5000) ticks.push(handler); return originalSetInterval(() => {}, 1 << 30) }) as typeof setInterval
+  const app = await testRender(() => <NativeBackups runtime={runtime} writable opening={opening} run={async () => 0} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
+  globalThis.setInterval = originalSetInterval
+  try {
+    await app.renderOnce()
+    await transfers(app)
+    await visible(app, "Personal backup transfers")
+    const before = reads
+    gate = Promise.withResolvers<void>()
+    for (const tick of ticks) tick()
+    expect(reads).toBe(before + 1)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).not.toContain("Reading backup transfers")
+    await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toMatch(/┃\s+Restore cccccccc/)
+    gate.resolve()
+    gate = undefined
+    await Bun.sleep(5)
+    await app.renderOnce()
+    // The cursor stays on the row it moved to.
+    expect(app.captureCharFrame()).toMatch(/┃\s+Restore cccccccc/)
+    await app.mockInput.pressEnter()
+    await visible(app, "c".repeat(32))
+  } finally { await app.dispose() }
 })
