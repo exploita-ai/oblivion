@@ -915,3 +915,33 @@ fn backups_outside_a_normal_unlock_say_how_to_reach_them() {
         assert_eq!(error.to_string(), message, "{mode}");
     }
 }
+
+#[test]
+fn a_backup_that_cannot_be_finished_says_why_and_what_to_do() {
+    for (outcome, active, message) in [
+        (
+            "recovery-required",
+            false,
+            format!(
+                "Only a verified copy from this unlocked Oblivion opening can be finished. Remove this one with oblivion backup discard {TRANSACTION}, then run oblivion backup import FILE again."
+            ),
+        ),
+        ("committed", false, "This backup was already restored.".into()),
+        (
+            "copying",
+            true,
+            "This backup is still being copied. Wait for it to finish, then run the command again."
+                .into(),
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![state("persistent"), status(outcome, active)]);
+        let error = invoke(&mut runtime, &["finish", TRANSACTION]).unwrap_err();
+        assert_eq!(error.to_string(), message, "{outcome}");
+        assert!(
+            !runtime
+                .sent
+                .iter()
+                .any(|call| call.operation == Operation::BackupImportFinish)
+        );
+    }
+}

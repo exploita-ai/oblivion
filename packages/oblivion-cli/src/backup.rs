@@ -292,6 +292,24 @@ fn input(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('-') && !value.contains('\0')
 }
 
+/// Why `backup finish` cannot use this transaction, and what to do instead.
+/// Only a verified copy from the current unlocked opening can be finished.
+fn unfinishable<S>(entry: &oblivion_wire::backup::Entry<S>) -> String {
+    let transaction = &entry.transaction;
+    if entry.kind != Kind::Import {
+        format!("Only a backup import can be finished, and {transaction} is an export.")
+    } else if entry.active {
+        "This backup is still being copied. Wait for it to finish, then run the command again."
+            .into()
+    } else if entry.outcome == Outcome::Committed {
+        "This backup was already restored.".into()
+    } else {
+        format!(
+            "Only a verified copy from this unlocked Oblivion opening can be finished. Remove this one with oblivion backup discard {transaction}, then run oblivion backup import FILE again."
+        )
+    }
+}
+
 /// Default is the controller's maintenance slot. Global reads must not inherit
 /// the calling Safe's slot; all transaction mutations use their recorded slot.
 pub fn writable_state<C: Controller>(controller: &mut C) -> Result<State<C::Slot>>
@@ -355,10 +373,7 @@ where
                 .find(|entry| entry.transaction == transaction)
                 .ok_or("Backup transaction not found")?;
             if entry.kind != Kind::Import || entry.outcome != Outcome::Copied || entry.active {
-                return Err(
-                    "Only a verified copy from this unlocked Oblivion opening can be finished"
-                        .into(),
-                );
+                return Err(unfinishable(entry).into());
             }
             let result = finish_import(runtime, &transaction, entry.slot, diagnostics).and_then(
                 |finished| {
