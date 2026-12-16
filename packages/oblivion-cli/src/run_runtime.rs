@@ -379,7 +379,10 @@ pub fn execute<R: Runtime>(
         if created {
             let rename = oblivion_wire::session_title::Rename {
                 id: id.clone(),
-                title: options.name.take().unwrap_or_else(|| format!("Safe {}", &id[..8])),
+                title: options.name.take().map_or_else(
+                    || format!("Safe {}", &id[..8]),
+                    |name| crate::controller::saved_name(&name),
+                ),
             };
             safe_call(runtime, slot, &id, Operation::RenameSession, &serde_json::to_vec(&rename)?)?;
             runtime.notice(Notice::SafeCreated { id: &id, title: &rename.title })?;

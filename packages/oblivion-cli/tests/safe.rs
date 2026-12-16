@@ -308,6 +308,47 @@ fn temporary_titles_require_and_fence_an_active_safe_and_collisions_are_rejected
 }
 
 #[test]
+fn safe_names_match_in_either_unicode_spelling_and_are_saved_in_one() {
+    // M-121: macOS and some keyboards write "ò" as "o" plus a combining
+    // accent. That spelling names the same Safe and cannot copy its name.
+    let composed = "Nòte di ricérca";
+    let decomposed = "No\u{300}te di rice\u{301}rca";
+    assert_ne!(composed, decomposed);
+    let mut value = closed();
+    value["sessions"] = json!([ID, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]);
+    value["session_titles"]["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"] = json!(composed);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    assert_eq!(
+        safe::execute(
+            &mut runtime,
+            command(&["rename", "GB", decomposed]),
+            &mut Vec::new()
+        )
+        .unwrap_err()
+        .to_string(),
+        "A Safe with this name already exists"
+    );
+    runtime.finished();
+    // A new name typed in the decomposed spelling is saved composed.
+    let mut runtime = Runtime::new(vec![
+        status(&closed()),
+        status(&closed()),
+        response(Operation::RenameSession, ""),
+    ]);
+    safe::execute(
+        &mut runtime,
+        command(&["rename", "GB", decomposed]),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    runtime.finished();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&runtime.sent[2].body).unwrap(),
+        json!({"id":ID,"title":composed})
+    );
+}
+
+#[test]
 fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_request() {
     let mut value = closed();
     value["open_sessions"] =

@@ -83,7 +83,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     : value.trim() !== value ? "Remove the spaces at the start or the end of the name."
     : Array.from(value).length > 80 || Buffer.byteLength(value) > 256 ? "Use at most 80 characters."
     : /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Remove control and text-direction characters from the name."
-    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title === value) ? "Another Safe already has this name. Choose another name."
+    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title.normalize("NFC") === value.normalize("NFC")) ? "Another Safe already has this name. Choose another name."
     : undefined
   // A size that is not larger is refused here, before the password is asked.
   const growProblem = (value: string) => {

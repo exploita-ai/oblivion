@@ -146,6 +146,7 @@ pub fn execute<R: run::Runtime>(
             result
         }
         Action::Rename { title, .. } => {
+            let title = crate::controller::saved_name(&title);
             if state.find_safe(&title)?.is_some_and(|other| other != id) {
                 return Err("A Safe with this name already exists".into());
             }

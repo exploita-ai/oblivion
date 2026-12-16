@@ -4,6 +4,19 @@ use oblivion_wire::control::Operation;
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use unicode_normalization::UnicodeNormalization;
+
+/// Safe names compared as a person reads them. macOS file names and some
+/// keyboards write "è" as "e" plus a combining mark (NFD), others as one
+/// character (NFC): both spellings name the same Safe.
+pub fn same_name(left: &str, right: &str) -> bool {
+    left == right || left.nfc().eq(right.nfc())
+}
+
+/// A new Safe name as it is saved: one spelling (NFC) for each name.
+pub fn saved_name(name: &str) -> String {
+    name.nfc().collect()
+}
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -110,7 +123,7 @@ impl<S> State<S> {
                     || self
                         .session_titles
                         .get(*id)
-                        .is_some_and(|title| title == name)
+                        .is_some_and(|title| same_name(title, name))
             })
             .collect::<BTreeSet<_>>();
         match ids.len() {
