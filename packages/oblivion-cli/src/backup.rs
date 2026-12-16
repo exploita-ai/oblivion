@@ -144,14 +144,20 @@ where
             )?;
             // The controller refuses a backup that does not fit before it
             // records a transaction, so such a refusal leaves nothing behind.
-            let response = runtime.request(Call {
+            let response = match runtime.request(Call {
                 operation: Operation::BackupImportBegin,
                 slot: Some(slot),
                 session: None,
                 expected_session: None,
                 secret: &serde_json::to_vec(&backup::Import { bytes })
                     .map_err(|_| "invalid_backup_request")?,
-            })?;
+            }) {
+                Err(error) if error.to_string() == "insufficient_restore_space" => {
+                    unfinished_imports(runtime, "", diagnostics)?;
+                    return Err(error);
+                }
+                response => response?,
+            };
             let prepared: backup::Imported =
                 serde_json::from_str(&response).map_err(|_| "invalid_backup_preparation")?;
             if !valid_id(&prepared.transaction) {

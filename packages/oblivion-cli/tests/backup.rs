@@ -709,11 +709,26 @@ fn a_restore_that_does_not_fit_is_refused_before_any_transaction_exists() {
     runtime
         .responses
         .push_back(Err("insufficient_restore_space"));
-    assert_eq!(
-        copy(&mut runtime, false).unwrap_err().to_string(),
-        "insufficient_restore_space"
-    );
-    assert_eq!(runtime.sent.len(), 2);
+    // An earlier restore stopped at its password may be what fills the
+    // archive: it is named with the commands that release its room.
+    let unfinished = "e".repeat(32);
+    runtime.responses.push_back(Ok(json!({"transactions":[
+        {"transaction":unfinished,"slot":1,"kind":"import","safe_id":null,
+         "bytes":2147483648u64,"outcome":"copied","active":false}]})
+    .to_string()));
+    let (error, diagnostics) = {
+        let mut diagnostics = vec![];
+        let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
+        let error = backup::run(&mut runtime, command, &mut vec![], &mut diagnostics)
+            .unwrap_err()
+            .to_string();
+        (error, String::from_utf8(diagnostics).unwrap())
+    };
+    assert_eq!(error, "insufficient_restore_space");
+    assert!(diagnostics.contains(&format!("oblivion backup finish {unfinished}")));
+    assert!(diagnostics.contains(&format!("oblivion backup discard {unfinished}")));
+    assert_eq!(runtime.sent.len(), 3);
+    assert_eq!(runtime.sent[2].operation, Operation::BackupStatus);
     assert_eq!(runtime.sent[1].operation, Operation::BackupImportBegin);
     assert_eq!(runtime.sent[1].slot, Some(3));
     assert_eq!(
