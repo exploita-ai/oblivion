@@ -218,10 +218,19 @@ class Plan:
         requested = self.request["chat_ids"]
         if requested == []:
             return
-        histories = {entry["id"]: entry for entry in native_histories(self.vault)}
+        chats, unreadable = native_histories(self.vault)
+        histories = {entry["id"]: entry for entry in chats}
         available = set(histories)
-        selected = sorted(available if requested is None else set(requested))
         explicitly_excluded = set(self.request["exclude_chats"])
+        # A conversation that cannot be read is left out and named in review
+        # with the reason; only choosing it with --chat stops the Share.
+        for entry in unreadable:
+            if requested is not None and entry["id"] in requested:
+                raise ValueError(entry["error"])
+            if requested is None and entry["id"] not in explicitly_excluded:
+                self.warn("unreadable_chat_excluded", chat_id=entry["id"], included=False, agent=entry["agent"],
+                          title=review_title(entry["title"]), error=entry["error"])
+        selected = sorted(available if requested is None else set(requested))
         selected = [value for value in selected if value not in explicitly_excluded]
         if not set(selected) <= available or len(selected) > MAX_CHATS:
             raise ValueError("invalid_share_chat_selection")

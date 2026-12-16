@@ -42,7 +42,7 @@ class NativePortableTests(unittest.TestCase):
             pending = list((destination / "state/oblivion/native-imports/opencode2").glob("*.json"))
             self.assertEqual(len(pending), 1)
             self.assertEqual(json.loads(pending[0].read_text())["messages"][0]["text"], "Native OpenCode question")
-            self.assertEqual({entry["id"] for entry in native_histories(destination)}, {codex_ref, claude_ref, opencode_ref})
+            self.assertEqual({entry["id"] for entry in native_histories(destination)[0]}, {codex_ref, claude_ref, opencode_ref})
             with self.assertRaisesRegex(ValueError, "native_history_destination_exists"):
                 import_histories(archive, destination)
 
@@ -107,22 +107,27 @@ class NativePortableTests(unittest.TestCase):
             self.assertFalse((destination / "home/.claude").exists())
             self.assertFalse((destination / "state/oblivion/native-imports").exists())
 
-    def test_unknown_versions_partial_transcripts_and_symlinks_fail_without_output(self):
+    def test_unknown_versions_partial_transcripts_and_symlinks_are_left_out_and_fail_when_chosen(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             source = vault(root / "source")
-            _, path, rows = codex(source)
+            selected, path, rows = codex(source)
+            kept = claude(source)[0]
             rows[0]["payload"]["cli_version"] = "unknown"
             path.write_text("".join(encode(row) + "\n" for row in rows))
             with self.assertRaisesRegex(ValueError, "unsupported_codex_format"):
                 export_histories(source, None, root / "invalid.jsonl")
             self.assertFalse((root / "invalid.jsonl").exists())
             path.write_text('{"type":"session_meta"}')
-            with self.assertRaisesRegex(ValueError, "incomplete"):
-                native_histories(source)
+            chats, unreadable = native_histories(source)
+            self.assertEqual([chat["id"] for chat in chats], [kept])
+            self.assertEqual([(entry["id"], entry["error"]) for entry in unreadable], [(selected, "native_history_incomplete_or_limit")])
             path.unlink(); path.symlink_to(root / "missing")
-            with self.assertRaises(OSError):
-                native_histories(source)
+            self.assertEqual([(entry["id"], entry["error"]) for entry in native_histories(source)[1]], [(selected, "native_history_unreadable")])
+            with self.assertRaisesRegex(ValueError, "^native_history_unreadable$"):
+                export_histories(source, [selected], root / "invalid.jsonl")
+            self.assertFalse((root / "invalid.jsonl").exists())
+            self.assertEqual(export_histories(source, [kept], root / "kept.jsonl")["chats"], 1)
 
     def test_archive_tampering_cannot_publish_profiles_or_escape_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,23 +8,8 @@ import tempfile
 import unittest
 import uuid
 
-from native_fixture import vault
+from native_fixture import CODEX_SCHEMA, vault
 from oblivion_history import codex_index
-
-SCHEMA = """
-CREATE TABLE _sqlx_migrations(version INTEGER,success INTEGER);
-INSERT INTO _sqlx_migrations VALUES(58,1);
-CREATE TABLE threads(
- id TEXT PRIMARY KEY,rollout_path TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,
- created_at_ms INTEGER,updated_at_ms INTEGER,recency_at INTEGER NOT NULL,recency_at_ms INTEGER NOT NULL,
- source TEXT NOT NULL,model_provider TEXT NOT NULL,cwd TEXT NOT NULL,title TEXT NOT NULL,cli_version TEXT,
- history_mode TEXT NOT NULL,name TEXT,preview TEXT NOT NULL,first_user_message TEXT NOT NULL,tokens_used INTEGER,
- archived INTEGER,archived_at INTEGER,originator TEXT,thread_source TEXT,agent_nickname TEXT,agent_role TEXT,
- agent_path TEXT,sandbox_policy TEXT NOT NULL,approval_mode TEXT NOT NULL,creator_account_id TEXT);
-CREATE TABLE thread_attachments(id TEXT PRIMARY KEY,thread_id TEXT,attachment_type TEXT,identity_key TEXT,payload TEXT,created_at INTEGER);
-CREATE TABLE auth(token TEXT);
-"""
-
 
 def row(identity=None):
     identity = identity or str(uuid.uuid4())
@@ -44,7 +29,7 @@ def seed(root, value):
     path = root / "home/.codex/state_5.sqlite"
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
-    connection.executescript(SCHEMA)
+    connection.executescript(CODEX_SCHEMA)
     native = {**value, "rollout_path": "/vault/home/.codex/" + value["rollout_path"],
               "sandbox_policy": "danger-full-access", "approval_mode": "never", "creator_account_id": "SOURCE-ACCOUNT-CANARY"}
     connection.execute("INSERT INTO threads(" + ",".join(native) + ") VALUES(" + ",".join("?" for _ in native) + ")", tuple(native.values()))
@@ -62,7 +47,7 @@ class NativeCodexIndex(unittest.TestCase):
             root = vault(tmp)
             thread = row()
             attachment = seed(root, thread)
-            self.assertEqual(codex_index.read(root)[thread["id"]], thread)
+            self.assertEqual(codex_index.read(root), ({thread["id"]: thread}, {}))
             values = codex_index.collect(root, [thread["id"]])
             self.assertEqual(values, [{"type": "codex-index", "version": 1, "thread": thread, "attachments": [attachment]}])
             serialized = json.dumps(values)
@@ -77,7 +62,7 @@ class NativeCodexIndex(unittest.TestCase):
             value = {"type": "codex-index", "version": 1, "thread": thread, "attachments": []}
             codex_index.restore(root, [value])
             self.assertFalse(codex_index.database(root).exists())
-            self.assertEqual(codex_index.read(root), {thread["id"]: thread})
+            self.assertEqual(codex_index.read(root), ({thread["id"]: thread}, {}))
             self.assertEqual(codex_index.collect(root, [thread["id"]]), [value])
             with self.assertRaises(FileExistsError):
                 codex_index.restore(root, [value])
@@ -102,7 +87,7 @@ class NativeCodexIndex(unittest.TestCase):
                 "request=json.loads(sys.stdin.readline())\n"
                 "assert request['method'] == 'initialize'\n"
                 "db=sqlite3.connect(" + repr(str(codex_index.database(target))) + ")\n"
-                "db.executescript(" + repr(SCHEMA) + ")\n"
+                "db.executescript(" + repr(CODEX_SCHEMA) + ")\n"
                 "db.execute(\"INSERT INTO auth VALUES('RECIPIENT-CREDENTIAL-CANARY')\")\n"
                 "db.commit(); db.close()\n"
                 "print(json.dumps({'id':1,'result':{}}),flush=True)\n"

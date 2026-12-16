@@ -273,6 +273,117 @@ fn native_dependency_warnings_require_included_conversation_context_and_never_al
 }
 
 #[test]
+fn a_conversation_that_cannot_be_read_is_named_as_left_out_with_its_reason() {
+    let mut unreadable = fixture();
+    unreadable["warnings"][0] = json!({"reason":"unreadable_chat_excluded","chat_id":"11111111-1111-4111-8111-111111111111","included":false,"agent":"codex","title":"say hi","error":"unsupported_codex_record"});
+    let (review, manifest) = validate(unreadable.clone()).unwrap();
+    let mut output = Vec::new();
+    show_review(&mut output, "GB", &review, &manifest).unwrap();
+    assert!(String::from_utf8(output).unwrap().contains(
+        "  Codex conversation \"say hi\" (11111111-1111-4111-8111-111111111111) cannot be shared and is left out (unsupported_codex_record).\n"
+    ));
+    let mut untitled = unreadable.clone();
+    untitled["warnings"][0]["title"] = json!(null);
+    let (review, manifest) = validate(untitled).unwrap();
+    let mut output = Vec::new();
+    show_review(&mut output, "GB", &review, &manifest).unwrap();
+    assert!(
+        String::from_utf8(output).unwrap().contains(
+            "  Codex conversation (11111111-1111-4111-8111-111111111111) cannot be shared"
+        )
+    );
+    for invalid in [
+        json!({"included":true}),
+        json!({"default_excluded":true}),
+        json!({"agent":null}),
+        json!({"error":null}),
+        json!({"error":"PRIVATE_PEER_CANARY"}),
+        json!({"title":"\u{1b}[2J"}),
+        json!({"chat_id":null,"path":"workspace/note"}),
+    ] {
+        let mut changed = unreadable.clone();
+        changed["warnings"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        let error = validate(changed).err().unwrap();
+        assert_eq!(error.to_string(), "invalid_share_warning");
+        assert!(!format!("{error:?}").contains("CANARY"));
+    }
+    let mut unknown = unreadable.clone();
+    unknown["warnings"][0]["agent"] = json!("unknown-agent");
+    assert!(serde_json::from_value::<Review>(unknown).is_err());
+    // The reason belongs only to a conversation that cannot be read.
+    for extra in [
+        json!({"agent":"codex"}),
+        json!({"title":"say hi"}),
+        json!({"error":"unsupported_codex_record"}),
+    ] {
+        let mut changed = fixture();
+        changed["warnings"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert_eq!(
+            validate(changed).err().unwrap().to_string(),
+            "invalid_share_warning"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn review_accepts_the_real_guest_plan_that_leaves_out_an_unreadable_codex_conversation() {
+    let root = std::env::temp_dir().join(format!(
+        "oblivion-share-unreadable-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let output = std::process::Command::new("python3").args(["-I", "-B", "-c", r#"
+import json,pathlib,sys
+repo,vault=map(pathlib.Path,sys.argv[1:])
+sys.path[:0]=[str(repo/'guest'),str(repo.parent/'oblivion-history')]
+from share_plan import Plan
+vault=vault.resolve()
+for name in ('workspace','imports','home','state'): (vault/name).mkdir()
+(vault/'workspace'/'notes.txt').write_text('public synthetic fixture')
+sessions=vault/'home'/'.codex'/'sessions'/'2026'/'12'/'16'
+sessions.mkdir(parents=True)
+(sessions/'rollout-2026-12-16T18-31-39-01a27fe8-e814-7992-b760-39f53fdf7043.jsonl').write_text('{"type":"session_meta"}')
+request={'version':1,'operation':'plan','request_id':'1'*32,'paths':['workspace','imports'],'chat_ids':None,
+'exclude_paths':[],'exclude_chats':[],'include_sensitive_paths':[],'include_sensitive_chats':[]}
+plan=Plan(vault,request)
+try: print(json.dumps(plan.public,ensure_ascii=False))
+finally: plan.close()
+"#]).arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("oblivion-host")).arg(&root).output().unwrap();
+    // The plan was printed and closed; nothing below reads the vault.
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut review: Review = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest = validate_review(&mut review, &"1".repeat(32)).unwrap();
+    assert!(review.chats.is_empty());
+    let mut shown = Vec::new();
+    show_review(&mut shown, "GB", &review, &manifest).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(shown.contains("\"workspace/notes.txt\""), "{shown}");
+    assert!(
+        shown.contains("  Codex conversation (")
+            && shown.contains(
+                ") cannot be shared and is left out (native_history_incomplete_or_limit).\n"
+            ),
+        "{shown}"
+    );
+}
+
+#[test]
 fn metadata_uses_the_same_validated_slot_and_rejects_unknown_credentials_or_agent_types() {
     let value = json!({"opening":{"slot":3,"safe_id":"a".repeat(32),"nonce":"b".repeat(32)},"title":"GB","created_by_agent":false,"requested_agent":null,"parent_not_included":false,"policy":"open-internet","required_proxy":null});
     let metadata: SourceMetadata<oblivion_wire::slot::Slot> =

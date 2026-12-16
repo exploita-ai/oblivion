@@ -22,7 +22,10 @@ MAX_LINE = 16 * 1024 * 1024
 MAX_BYTES = 256 * 1024 * 1024
 MAX_RECORDS = 100000
 NAMESPACE = uuid.UUID("47a8d7ec-9838-4eac-b2fc-10f4c853822d")
-CODEX_TYPES = {"session_meta", "response_item", "turn_context", "event_msg", "compacted", "compaction"}
+CODEX_TYPES = {"session_meta", "response_item", "turn_context", "event_msg", "compacted", "compaction",
+               # Written by the same version for every turn (also `codex exec`):
+               # its context snapshot, and the usage of each completed response.
+               "world_state", "token_usage_record"}
 OPENCODE_TYPES = {"agent-switched", "model-switched", "location-switched", "user", "synthetic", "system", "skill", "shell", "assistant", "compaction"}
 CLAUDE_TYPES = {"user", "assistant", "system", "progress", "summary", "custom-title", "agent-name", "agent-color", "file-history-snapshot", "queue-operation", "last-prompt", "pr-link", "saved_hook_context", "attribution-snapshot",
                 # Written by the same version for every request, also with --print.
@@ -134,14 +137,23 @@ def chat(agent, value, cwd, title, payload, vault):
 
 
 def native_histories(vault):
-    """Read only allowed transcript locations; login/config/database blobs stay out."""
+    """Read only allowed transcript locations; login/config/database blobs stay out.
+
+    Returns the readable conversations and, apart, those that cannot be read
+    with the reason (see `unreadable`). One conversation that cannot be read
+    never hides the others.
+    """
     vault = Path(vault)
     selected = []
+    left_out = {}
     total = 0
     count = 0
 
     def retain(entry):
         nonlocal total, count
+        if "error" in entry:
+            left_out.setdefault(entry["id"], entry)
+            return
         total += sum(len(encode(row).encode()) for row in entry["records"])
         count += len(entry["records"])
         if total > MAX_BYTES or count > MAX_RECORDS or len(selected) >= MAX_CHATS:
@@ -151,7 +163,12 @@ def native_histories(vault):
     titles = {}
     index = vault / "home/.codex/session_index.jsonl"
     if index.exists():
-        for row in records(index):
+        # Names only: an index that cannot be read leaves conversations untitled.
+        try:
+            rows = records(index)
+        except (ValueError, OSError):
+            rows = []
+        for row in rows:
             if isinstance(row.get("id"), str) and isinstance(row.get("thread_name"), str):
                 titles[row["id"]] = row["thread_name"]
     from .codex_native import collect
@@ -159,7 +176,7 @@ def native_histories(vault):
         retain(entry)
     from .claude_native import snapshot
     for path in files(vault / "home/.claude/projects", r"[0-9a-f-]{36}\.jsonl"):
-        retain(snapshot(vault, path))
+        retain(readable("claude", path.stem, "", lambda: snapshot(vault, path)))
     database = vault / "state/opencode/opencode.db"
     if database.exists():
         with open_file(database):
@@ -173,48 +190,78 @@ def native_histories(vault):
             connection.execute("BEGIN")
             for row in connection.execute("SELECT * FROM session_v2 ORDER BY id LIMIT ?", (MAX_CHATS + 1,)):
                 value = dict(row)
-                if value["version"] != VERSIONS["opencode2"]:
-                    raise ValueError("unsupported_opencode_format")
-                messages = []
-                unsettled = 0
-                for message in connection.execute("SELECT id,type,data FROM session_message WHERE session_id=? ORDER BY seq LIMIT ?", (value["id"], MAX_RECORDS + 1)):
-                    data = json.loads(message["data"])
-                    if not isinstance(data, dict) or "id" in data or "type" in data:
-                        raise ValueError("invalid_opencode_message")
-                    native = {"id": message["id"], "type": message["type"], **data}
-                    if not settled(native):
-                        unsettled += 1
-                        continue
-                    messages.append(native)
-                info = {"id": value["id"], "projectID": "global", "title": value["title"] or "",
-                        "cost": value["cost"], "tokens": {"input": value["tokens_input"], "output": value["tokens_output"], "reasoning": value["tokens_reasoning"], "cache": {"read": value["tokens_cache_read"], "write": value["tokens_cache_write"]}},
-                        "time": {"created": value["time_created"], "updated": value["time_updated"]},
-                        "location": {"directory": value["directory"]}}
-                for source, target in (("parent_id", "parentID"), ("agent", "agent"), ("idle_outcome", "outcome")):
-                    if value.get(source) is not None:
-                        info[target] = value[source]
-                if value.get("model"):
-                    info["model"] = json.loads(value["model"])
-                for source, target in (("time_idle", "idle"), ("time_viewed", "viewed"), ("time_archived", "archived")):
-                    if value.get(source) is not None:
-                        info["time"][target] = value[source]
-                entry = chat("opencode2", value["id"], value["directory"], value["title"], [{"info": info}, *messages], vault)
-                if unsettled:
-                    entry["omitted"]["opencode_unsettled_messages"] = unsettled
-                if value.get("fork_session_id"):
-                    entry["omitted"]["opencode_fork_provenance"] = 1
-                retain(entry)
+                retain(readable("opencode2", value["id"], value["title"], lambda: opencode_session(connection, value, vault)))
         finally:
             connection.close()
     for path in files(vault / "state/oblivion/native-imports/opencode2", r"ses_[a-zA-Z0-9]+\.json"):
-        with open_file(path) as source:
-            value = validate_opencode(json.loads(source.read(MAX_BYTES + 1)), path.stem)
-        if any(entry["agent"] == "opencode2" and entry["native_id"] == path.stem for entry in selected):
+        if any(entry["agent"] == "opencode2" and entry["native_id"] == path.stem for entry in [*selected, *left_out.values()]):
             continue
-        retain(chat("opencode2", path.stem, value["info"]["location"]["directory"], value["info"]["title"], [{"info": value["info"]}, *value["messages"]], vault))
+        retain(readable("opencode2", path.stem, "", lambda: opencode_transfer(path, vault)))
     if len(selected) > MAX_CHATS or len({row["id"] for row in selected}) != len(selected):
         raise ValueError("native_chat_limit_or_duplicate")
-    return sorted(selected, key=lambda row: row["id"])
+    # A readable conversation is not also named as left out, e.g. because of
+    # a broken spare copy of one of its files.
+    shared = {row["id"] for row in selected}
+    return sorted(selected, key=lambda row: row["id"]), sorted((entry for entry in left_out.values() if entry["id"] not in shared), key=lambda row: row["id"])
+
+
+def readable(agent, native, title, read):
+    """The conversation `read` returns, or why it cannot be read."""
+    try:
+        return read()
+    except (ValueError, OSError, sqlite3.Error) as error:
+        return unreadable(agent, native, title, error)
+
+
+def unreadable(agent, native, title, error):
+    """A conversation left out of a Share, named for review with the reason.
+
+    Its reference is derived like a readable one's, also from a file name that
+    is not a native ID, so a person can recognize it; it cannot be selected.
+    """
+    reason = str(error) if isinstance(error, ValueError) and re.fullmatch(r"[a-z_]{1,80}", str(error)) else "native_history_unreadable"
+    return {"id": str(uuid.uuid5(NAMESPACE, agent + ":" + str(native))), "agent": agent, "native_id": native,
+            "title": title if isinstance(title, str) else "", "error": reason}
+
+
+def opencode_session(connection, value, vault):
+    if value["version"] != VERSIONS["opencode2"]:
+        raise ValueError("unsupported_opencode_format")
+    messages = []
+    unsettled = 0
+    for message in connection.execute("SELECT id,type,data FROM session_message WHERE session_id=? ORDER BY seq LIMIT ?", (value["id"], MAX_RECORDS + 1)):
+        data = json.loads(message["data"])
+        if not isinstance(data, dict) or "id" in data or "type" in data:
+            raise ValueError("invalid_opencode_message")
+        native = {"id": message["id"], "type": message["type"], **data}
+        if not settled(native):
+            unsettled += 1
+            continue
+        messages.append(native)
+    info = {"id": value["id"], "projectID": "global", "title": value["title"] or "",
+            "cost": value["cost"], "tokens": {"input": value["tokens_input"], "output": value["tokens_output"], "reasoning": value["tokens_reasoning"], "cache": {"read": value["tokens_cache_read"], "write": value["tokens_cache_write"]}},
+            "time": {"created": value["time_created"], "updated": value["time_updated"]},
+            "location": {"directory": value["directory"]}}
+    for source, target in (("parent_id", "parentID"), ("agent", "agent"), ("idle_outcome", "outcome")):
+        if value.get(source) is not None:
+            info[target] = value[source]
+    if value.get("model"):
+        info["model"] = json.loads(value["model"])
+    for source, target in (("time_idle", "idle"), ("time_viewed", "viewed"), ("time_archived", "archived")):
+        if value.get(source) is not None:
+            info["time"][target] = value[source]
+    entry = chat("opencode2", value["id"], value["directory"], value["title"], [{"info": info}, *messages], vault)
+    if unsettled:
+        entry["omitted"]["opencode_unsettled_messages"] = unsettled
+    if value.get("fork_session_id"):
+        entry["omitted"]["opencode_fork_provenance"] = 1
+    return entry
+
+
+def opencode_transfer(path, vault):
+    with open_file(path) as source:
+        value = validate_opencode(json.loads(source.read(MAX_BYTES + 1)), path.stem)
+    return chat("opencode2", path.stem, value["info"]["location"]["directory"], value["info"]["title"], [{"info": value["info"]}, *value["messages"]], vault)
 
 
 def export_histories(vault, chat_ids, destination):
@@ -222,7 +269,11 @@ def export_histories(vault, chat_ids, destination):
         raise ValueError("invalid_native_chat_selection")
     for value in chat_ids or []:
         identifier(value)
-    available = native_histories(vault)
+    available, left_out = native_histories(vault)
+    # A chosen conversation that cannot be read fails the export with its reason.
+    for entry in left_out:
+        if chat_ids is None or entry["id"] in chat_ids:
+            raise ValueError(entry["error"])
     selected = [row for row in available if chat_ids is None or row["id"] in chat_ids]
     if chat_ids is not None and len(selected) != len(chat_ids):
         raise ValueError("native_chat_missing")

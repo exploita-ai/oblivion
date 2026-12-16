@@ -8,7 +8,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from native_fixture import claude, codex, opencode
+from native_fixture import claude, codex, codex_exec, codex_state, opencode
 from oblivion_history.portable import encode
 
 spec = importlib.util.spec_from_file_location("share_plan", Path(__file__).resolve().parents[2] / "oblivion-host/guest/share_plan.py")
@@ -121,6 +121,47 @@ class SharePlanTests(unittest.TestCase):
             review = {key: value for key, value in plan.public.items() if key != "plan_sha256"}
             self.assertEqual(plan.plan_sha256, hashlib.sha256(module.encode(review)).hexdigest())
             plan.close()
+
+    def test_codex_exec_turn_is_shared_and_a_moved_rollout_is_named_not_fatal(self):
+        # W-237: one `codex exec` turn, then its rollout moved into workspace.
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = self.vault(Path(tmp))
+            chat, rollout, _ = codex_exec(vault, completed=False)
+            codex_state(vault, [rollout])
+            plan = module.Plan(vault, self.request(chat_ids=None))
+            self.assertEqual(plan.public["chats"], [{"id": chat, "agent": "codex", "title": "say hi"}])
+            self.assertNotIn("unreadable_chat_excluded", json.dumps(plan.public["warnings"]))
+            plan.close()
+            rollout.rename(vault / "workspace/qa-hold.jsonl")
+            plan = module.Plan(vault, self.request(chat_ids=None))
+            self.assertEqual(plan.public["chats"], [])
+            self.assertIn({"reason": "unreadable_chat_excluded", "chat_id": chat, "included": False, "agent": "codex",
+                           "title": "say hi", "error": "codex_selected_rollout_missing"}, plan.public["warnings"])
+            self.assertIn("workspace/qa-hold.jsonl", {entry["path"] for entry in plan.public["manifest"]})
+            plan.close()
+
+    def test_a_conversation_that_cannot_be_read_is_left_out_and_named_in_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = self.vault(Path(tmp))
+            kept = claude(vault)[0]
+            broken, rollout, rows = codex(vault)
+            with rollout.open("a") as output:
+                output.write(encode({"ordinal": len(rows), "type": "future_record", "payload": {}}) + "\n")
+            warning = {"reason": "unreadable_chat_excluded", "chat_id": broken, "included": False, "agent": "codex",
+                       "title": None, "error": "unsupported_codex_record"}
+            plan = module.Plan(vault, self.request(chat_ids=None))
+            self.assertEqual([chat["id"] for chat in plan.public["chats"]], [kept])
+            self.assertIn(warning, plan.public["warnings"])
+            plan.close()
+            # Left out on purpose: nothing more to say about it.
+            plan = module.Plan(vault, self.request(chat_ids=None, exclude_chats=[broken]))
+            self.assertNotIn(warning, plan.public["warnings"])
+            plan.close()
+            chosen = self.request(chat_ids=[broken])
+            with self.assertRaisesRegex(ValueError, "^unsupported_codex_record$"):
+                module.Plan(vault, chosen)
+            self.assertFalse((vault / "state/.oblivion-share" / chosen["request_id"]).exists())
+            self.assertTrue(rollout.is_file())
 
     def test_review_title_omits_controls_bidi_and_oversize_utf8(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -7,14 +7,20 @@ catalog, background watcher, prompt hook, projection, conversation converter or
 cross-agent deletion endpoint.
 
 The current versions are Codex 0.159.2, Claude Code 2.1.302 and OpenCode 2.0.1.
-Unknown versions and incomplete transcripts fail explicitly. There are no beta
-readers or migration aliases.
+A conversation in an unknown version, an incomplete transcript, or one whose
+selected native file or index row cannot be read is left out of the export and
+returned apart with its reason, which Share review shows; choosing it explicitly
+fails with that reason. One such conversation never hides the others. There are
+no beta readers or migration aliases.
 
 Codex exports require an explicit `history_mode`. The pinned 0.159.2 client
 serializes that field and defines both `legacy` and `paginated` as native modes;
 the adapter preserves either value without conversion. These upstream enum
 values do not enable old Oblivion archives or a missing-field compatibility
 reader. See the pinned [history-mode enum and session metadata](https://github.com/openai/codex/blob/rust-v0.159.2/codex-rs/protocol/src/protocol.rs).
+Every 0.159.2 turn, also with `codex exec`, writes a `world_state` context
+snapshot, and each completed response a `token_usage_record`; both are kept as
+written.
 
 `oblivion_history.portable` reads only Codex rollout transcripts and native title
 index, Claude project transcripts, and the OpenCode `session_v2` /
@@ -43,7 +49,8 @@ profiles in a new unpublished Safe. It refuses existing profiles. Codex and
 Claude receive their own transcripts directly, with native Claude subagent/tool
 sidecars and referenced file-history backups. Local attachment dependencies must
 be explicitly selected in Files; missing, external or provider-only file
-references fail clearly rather than producing a broken import. OpenCode receives native
+references leave that conversation out, named in review, rather than producing
+a broken import. OpenCode receives native
 `SessionTransfer.Data` files in encrypted pending storage. On an explicit
 OpenCode start, `prepare.py` invokes the immutable official native importer,
 parents before children. Codex similarly completes its positive native index

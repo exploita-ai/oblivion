@@ -37,9 +37,12 @@ Native forks and reverts can depend on saved prefixes from other conversations.
 Share includes required native history dependencies and identifies that inclusion
 in review. It preserves physical transcript bytes instead of rewriting signed
 reasoning, tool records or byte offsets. Required document paths must also be
-selected for export; missing attachments or unsupported records stop the
-operation instead of producing an incomplete conversation. Credential files
-remain excluded; messages and documents themselves can still contain secrets.
+selected for export. A conversation that Oblivion cannot read in full, such as
+one with unsupported records, a missing or external attachment, or a saved file
+that was moved, is left out instead of producing an incomplete conversation.
+Review names it with the reason; choosing it with `--chat` stops the export.
+Credential files remain excluded; messages and documents themselves can still
+contain secrets.
 
 The detailed terminal review lists included paths and conversations for each
 Safe. Conversations show their agent, Share reference and native title when it

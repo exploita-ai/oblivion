@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -49,7 +50,8 @@ def parsed(data):
 def physical_id(path):
     from .portable import identifier
 
-    if not re.fullmatch(r"(?:sessions|archived_sessions)/(?:[^/]+/){0,6}rollout-[^/]+\.jsonl", path):
+    # A native rollout name ends in its physical UUID.
+    if not re.fullmatch(r"(?:sessions|archived_sessions)/(?:[^/]+/){0,6}rollout-[^/]*[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.jsonl", path):
         raise ValueError("invalid_codex_artifact_path")
     return identifier(Path(path).stem[-36:])
 
@@ -117,77 +119,110 @@ def source_bytes(path):
 
 
 def collect(vault, titles):
+    """Yield each logical thread, or why it cannot be read (portable.unreadable).
+
+    A rollout or native index row that cannot be read leaves out only the
+    conversations that need it.
+    """
     from . import portable
     from . import codex_index
 
     vault = Path(vault)
     physical = {}
+    broken = {}
     groups = {}
     total = 0
     for name in ("sessions", "archived_sessions"):
         for path in portable.files(vault / "home/.codex" / name, r"rollout-[^/]+\.jsonl(?:\.zst)?"):
             relative = path.relative_to(vault / "home/.codex").as_posix().removesuffix(".zst")
-            identity = physical_id(relative)
-            if identity in physical:
+            try:
+                identity = physical_id(relative)
                 # The native reader prefers a materialized plain file to its cold copy.
-                if str(path).endswith(".zst") and physical[identity]["path"] == relative:
+                if identity in physical and str(path).endswith(".zst") and physical[identity]["path"] == relative:
                     continue
-                raise ValueError("duplicate_codex_rollout")
-            data, mtime = source_bytes(path)
+                if identity in physical:
+                    raise ValueError("duplicate_codex_rollout")
+                data, mtime = source_bytes(path)
+                _, meta = parsed(data)
+            except (ValueError, OSError) as error:
+                broken[relative] = error
+                continue
             total += len(data)
             if total > portable.MAX_BYTES:
                 raise ValueError("native_history_limit")
-            rows, meta = parsed(data)
             physical[identity] = {"path": relative, "data": data, "mtime_ns": mtime, "meta": meta}
             groups.setdefault(meta["id"], []).append(identity)
-    index = codex_index.read(vault)
-    if set(index) - set(groups):
-        raise ValueError("codex_selected_rollout_missing")
-    for identity, generations in groups.items():
-        if identity in index:
-            active = next((key for key in generations if physical[key]["path"] == index[identity]["rollout_path"]), None)
-            if active is None:
-                raise ValueError("codex_selected_rollout_missing")
-            roots = [active]
-        else:
-            if len(generations) != 1:
-                raise ValueError("codex_selected_rollout_index_missing")
-            roots = generations
-        wanted = {key: len(physical[key]["data"]) for key in roots}
-        queue = list(roots)
-        visited = set()
-        while queue:
-            current = queue.pop()
-            if current in visited:
-                continue
-            visited.add(current)
-            base = physical[current]["meta"].get("history_base")
-            if base is None:
-                continue
-            dependency = base["thread_id"]
-            if dependency not in physical:
-                raise ValueError("codex_history_dependency_missing")
-            wanted[dependency] = max(wanted.get(dependency, 0), base["end_byte_offset"])
-            queue.append(dependency)
-        payload = []
-        for key, size in sorted(wanted.items()):
-            entry = physical[key]
-            if size > len(entry["data"]):
-                raise ValueError("invalid_codex_history_position")
-            payload.extend(file_records(entry["path"], entry["data"][:size], entry["mtime_ns"]))
-        validate(files(payload), identity)
-        payload = [*codex_index.collect(vault, [identity]), *payload]
-        current = physical[roots[0]]
-        meta = current["meta"]
+    try:
+        index, invalid = codex_index.read(vault)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        # Without its native index no generation is known to be current.
+        index, invalid = {}, dict.fromkeys(groups, error)
+    for identity, selected in sorted(index.items()):
+        if identity not in groups:
+            # The selected rollout was moved, deleted or cannot be read.
+            yield portable.unreadable("codex", identity, selected["title"] or titles.get(identity, ""),
+                                      broken.get(selected["rollout_path"], ValueError("codex_selected_rollout_missing")))
+    for identity, error in sorted(invalid.items()):
+        yield portable.unreadable("codex", identity, titles.get(identity, ""), error)
+    for identity, generations in sorted(groups.items()):
+        if identity in invalid:
+            continue
         title = index.get(identity, {}).get("title") or titles.get(identity, "")
-        entry = portable.chat("codex", identity, meta["cwd"], title, payload, "/vault")
-        dependencies = set(wanted) - set(roots)
-        if dependencies:
-            entry["required_prefixes"] = len(dependencies)
-            # history_base points to physical files; exclusion uses their
-            # logical conversation IDs, which survive native reverts.
-            entry["required_chat_ids"] = sorted({
-                portable.reference("codex", physical[key]["meta"]["id"])
-                for key in dependencies if physical[key]["meta"]["id"] != identity
-            })
-        yield entry
+        yield portable.readable("codex", identity, title, lambda: thread(vault, identity, generations, physical, broken, index.get(identity), title))
+    named = {entry["path"] for entry in physical.values()} | {selected["rollout_path"] for selected in index.values()}
+    for relative, error in sorted(broken.items()):
+        if relative not in named:
+            yield portable.unreadable("codex", Path(relative).stem[-36:], "", error)
+
+
+def thread(vault, identity, generations, physical, broken, selected, title):
+    """One logical thread: the generation its native index selects, with the
+    immutable prefixes it inherits."""
+    from . import portable
+    from . import codex_index
+
+    if selected is not None:
+        active = next((key for key in generations if physical[key]["path"] == selected["rollout_path"]), None)
+        if active is None:
+            raise broken.get(selected["rollout_path"], ValueError("codex_selected_rollout_missing"))
+        roots = [active]
+    else:
+        if len(generations) != 1:
+            raise ValueError("codex_selected_rollout_index_missing")
+        roots = generations
+    wanted = {key: len(physical[key]["data"]) for key in roots}
+    queue = list(roots)
+    visited = set()
+    while queue:
+        current = queue.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        base = physical[current]["meta"].get("history_base")
+        if base is None:
+            continue
+        dependency = base["thread_id"]
+        if dependency not in physical:
+            raise ValueError("codex_history_dependency_missing")
+        wanted[dependency] = max(wanted.get(dependency, 0), base["end_byte_offset"])
+        queue.append(dependency)
+    payload = []
+    for key, size in sorted(wanted.items()):
+        entry = physical[key]
+        if size > len(entry["data"]):
+            raise ValueError("invalid_codex_history_position")
+        payload.extend(file_records(entry["path"], entry["data"][:size], entry["mtime_ns"]))
+    validate(files(payload), identity)
+    payload = [*codex_index.collect(vault, [identity]), *payload]
+    meta = physical[roots[0]]["meta"]
+    entry = portable.chat("codex", identity, meta["cwd"], title, payload, "/vault")
+    dependencies = set(wanted) - set(roots)
+    if dependencies:
+        entry["required_prefixes"] = len(dependencies)
+        # history_base points to physical files; exclusion uses their
+        # logical conversation IDs, which survive native reverts.
+        entry["required_chat_ids"] = sorted({
+            portable.reference("codex", physical[key]["meta"]["id"])
+            for key in dependencies if physical[key]["meta"]["id"] != identity
+        })
+    return entry

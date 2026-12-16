@@ -99,6 +99,27 @@ class ShareChannelTests(unittest.TestCase):
             self.assertNotEqual(child.wait(timeout=15), 0)
             self.assertFalse((vault / "state/.oblivion-share" / request["request_id"]).exists())
 
+    def test_a_conversation_that_cannot_be_read_is_reviewed_and_refused_only_when_chosen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, chat = self.vault(Path(tmp))
+            rollout = next((vault / "home/.codex/sessions").rglob("*.jsonl"))
+            rollout.write_bytes(rollout.read_bytes() + b'{"type":"future_record","payload":{}}\n')
+            client, child = self.start(vault)
+            request = {**self.request(chat), "chat_ids": None}
+            frame(client, request)
+            plan = read_frame(client)
+            self.assertEqual(plan["chats"], [])
+            self.assertEqual([warning["error"] for warning in plan["warnings"] if warning.get("chat_id") == chat], ["unsupported_codex_record"])
+            frame(client, {"version": 1, "operation": "cancel", "request_id": request["request_id"]})
+            self.assertTrue(read_frame(client)["cancelled"])
+            self.assertEqual(child.wait(timeout=15), 0)
+            client, child = self.start(vault)
+            request = self.request(chat)
+            frame(client, request)
+            self.assertEqual(read_frame(client), {"version": 1, "request_id": request["request_id"], "ok": False, "error": "unsupported_codex_record"})
+            self.assertNotEqual(child.wait(timeout=15), 0)
+            self.assertFalse((vault / "state/.oblivion-share" / request["request_id"]).exists())
+
     def test_disconnect_after_plan_also_cleans_private_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault, chat = self.vault(Path(tmp))

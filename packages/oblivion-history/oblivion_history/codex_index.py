@@ -97,30 +97,40 @@ def validate(value):
 
 
 def read(vault):
+    """The current thread rows, and apart why a row cannot be read, by thread ID.
+
+    A row that cannot be read leaves out only its own conversation.
+    """
     staged = pending(vault)
     if staged:
-        return {value["thread"]["id"]: value["thread"] for value in staged}
+        return {value["thread"]["id"]: value["thread"] for value in staged}, {}
     if not database(vault).exists():
-        return {}
+        return {}, {}
     result = {}
+    invalid = {}
     target = connection(vault)
     try:
         target.execute("BEGIN")
         for item in target.execute("SELECT " + ",".join(COLUMNS) + " FROM threads ORDER BY id LIMIT ?", (MAX_THREADS + 1,)):
             value = dict(item)
-            path = Path(value["rollout_path"])
             try:
-                relative = path.relative_to("/vault/home/.codex").as_posix()
-            except ValueError:
-                relative = path.relative_to(Path(vault) / "home/.codex").as_posix()
-            value["rollout_path"] = relative.removesuffix(".zst")
-            validate_thread(value)
+                path = Path(value["rollout_path"])
+                try:
+                    relative = path.relative_to("/vault/home/.codex").as_posix()
+                except ValueError:
+                    relative = path.relative_to(Path(vault) / "home/.codex").as_posix()
+                value["rollout_path"] = relative.removesuffix(".zst")
+                validate_thread(value)
+            except (ValueError, TypeError) as error:
+                if isinstance(value["id"], str):
+                    invalid[value["id"]] = error
+                continue
             result[value["id"]] = value
-            if len(result) > MAX_THREADS:
+            if len(result) + len(invalid) > MAX_THREADS:
                 raise ValueError("native_chat_limit")
     finally:
         target.close()
-    return result
+    return result, invalid
 
 
 def collect(vault, selected_native_ids):
@@ -128,7 +138,7 @@ def collect(vault, selected_native_ids):
     staged = pending(vault)
     if staged:
         return [row for row in staged if row["thread"]["id"] in wanted]
-    available = read(vault)
+    available, _ = read(vault)
     if not wanted or not available:
         return []
     target = connection(vault)

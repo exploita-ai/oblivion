@@ -80,28 +80,41 @@ pub(super) fn validate_reply(reply: Reply, request: &str) -> Result<(Review, Man
             {
                 return Err("A path chosen with --path is not in this Safe. Run oblivion files list --safe SAFE to see its files, then choose an existing path under workspace or imports. Nothing was shared.".into());
             }
+            if reply.version == 1
+                && !reply.ok
+                && reply.request_id.as_deref() == Some(request)
+                && code(&reply.error)
+            {
+                return Err(format!(
+                    "The Safe could not prepare this Share selection ({})",
+                    reply.error
+                )
+                .into());
+            }
             Err("The Safe could not prepare this Share selection".into())
         }
     }
 }
 
-/// The agents' own conversation files are read as they are. One that the
-/// pinned agent version does not write, or that is still being written, stops
-/// the whole Share; files alone can still be shared.
-fn unreadable_conversation(error: &str) -> bool {
-    error.len() <= 80
+/// A guest reason that can be shown as it is.
+fn code(error: &str) -> bool {
+    !error.is_empty()
+        && error.len() <= 80
         && error
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-        && (error.starts_with("unsupported_") && error.ends_with("_format")
-            || error.starts_with("native_history_")
-            || error.starts_with("invalid_native_")
-            || matches!(
-                error,
-                "invalid_claude_identity"
-                    | "invalid_claude_artifact_path"
-                    | "invalid_opencode_message"
-            ))
+}
+
+/// The agents' own conversation files are read as they are. A conversation
+/// that cannot be read is left out and named in review; it stops the whole
+/// Share only when chosen with --chat, or when an agent's saved conversations
+/// cannot be listed at all. Files alone can still be shared.
+fn unreadable_conversation(error: &str) -> bool {
+    code(error)
+        && !error.starts_with("share_")
+        && ["native", "codex", "claude", "opencode"]
+            .iter()
+            .any(|source| error.contains(source))
 }
 
 #[derive(Deserialize)]
@@ -155,6 +168,11 @@ pub struct Warning {
     pub chat_id: Option<String>,
     pub included: bool,
     pub default_excluded: Option<bool>,
+    /// Only for a conversation left out because it cannot be read: whose it
+    /// is, its title when it can be shown, and why.
+    pub agent: Option<Agent>,
+    pub title: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +275,21 @@ pub fn show_review(
         writeln!(output, "  Omitted {kind}: {count}")?;
     }
     for warning in &review.warnings {
+        if let (Some(agent), Some(chat), Some(error)) =
+            (&warning.agent, &warning.chat_id, &warning.error)
+        {
+            writeln!(
+                output,
+                "  {} conversation {}({chat}) cannot be shared and is left out ({error}).",
+                agent.label(),
+                warning
+                    .title
+                    .as_ref()
+                    .map(|title| format!("{title:?} "))
+                    .unwrap_or_default(),
+            )?;
+            continue;
+        }
         writeln!(
             output,
             "  {}: {:?} · {}",
@@ -368,12 +401,15 @@ pub fn validate_review(review: &mut Review, request: &str) -> io::Result<Manifes
     {
         return Err(io::Error::other("invalid_share_review"));
     }
-    for chat in &review.chats {
-        validate_chat(&chat.id)?;
-        if chat.title.as_ref().is_some_and(|title| {
+    let unsafe_title = |title: &Option<String>| {
+        title.as_ref().is_some_and(|title| {
             title.trim().is_empty() || title.len() > 256 || title.chars().any(|character|
                 character.is_control() || matches!(character, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        }) {
+        })
+    };
+    for chat in &review.chats {
+        validate_chat(&chat.id)?;
+        if unsafe_title(&chat.title) {
             return Err(io::Error::other("invalid_share_chat_title"));
         }
     }
@@ -396,12 +432,23 @@ pub fn validate_review(review: &mut Review, request: &str) -> io::Result<Manifes
                 | "potential_secret"
                 | "partial_content_scan"
                 | "native_history_dependency_included"
+                | "unreadable_chat_excluded"
         ) || warning.path.is_some() == warning.chat_id.is_some()
             || warning.default_excluded.is_some_and(|value| !value)
             || warning.reason == "native_history_dependency_included"
                 && (warning.chat_id.is_none()
                     || !warning.included
                     || warning.default_excluded.is_some())
+            || if warning.reason == "unreadable_chat_excluded" {
+                warning.chat_id.is_none()
+                    || warning.included
+                    || warning.default_excluded.is_some()
+                    || warning.agent.is_none()
+                    || !warning.error.as_deref().is_some_and(code)
+                    || unsafe_title(&warning.title)
+            } else {
+                warning.agent.is_some() || warning.title.is_some() || warning.error.is_some()
+            }
         {
             return Err(io::Error::other("invalid_share_warning"));
         }
@@ -445,8 +492,29 @@ mod tests {
             "{error}"
         );
         assert!(rejected(&request, "native_history_incomplete_or_limit").contains("--no-chats"));
+        // W-237: a Codex conversation chosen with --chat that cannot be read.
+        for error in [
+            "unsupported_codex_record",
+            "codex_selected_rollout_missing",
+            "invalid_codex_native_index",
+            "unsupported_opencode_format",
+        ] {
+            assert!(
+                rejected(&request, error)
+                    .ends_with(&format!("--no-chats, to share only files. ({error})")),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            rejected(&request, "invalid_share_chat_selection"),
+            "The Safe could not prepare this Share selection (invalid_share_chat_selection)"
+        );
         assert_eq!(
             rejected(&request, "share_stage_unavailable"),
+            "The Safe could not prepare this Share selection (share_stage_unavailable)"
+        );
+        assert_eq!(
+            rejected(&request, "Forged\\u001b[2J"),
             "The Safe could not prepare this Share selection"
         );
         assert!(
