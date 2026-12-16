@@ -172,6 +172,14 @@ fn status_tells_a_person_what_is_open_and_what_to_do_next() {
         String::from_utf8(output).unwrap()
     };
     assert_eq!(said(state()), "Oblivion is open.\nOpen Safes: GB\n");
+    // W-301: an interrupted grow is said, by the Safe's name.
+    let mut value = state();
+    let id = value["sessions"][0].clone();
+    value["pending_growth"] = json!([id]);
+    assert_eq!(
+        said(value),
+        "Oblivion is open.\nOpen Safes: GB\nMaking Safe \"GB\" larger did not finish. Its unfinished copy takes space in the archive until you lock Oblivion and unlock it again.\n"
+    );
     let mut value = state();
     value["open_sessions"] = json!([]);
     value["app_mode"] = json!("ram-only");

@@ -236,6 +236,8 @@ class ShareChannelTests(unittest.TestCase):
             self.assertFalse((vault / "home/.claude").exists())
             self.assertFalse((vault / "home/.oblivion-history").exists())
             self.assertFalse((vault / "state/.oblivion-share" / request_id).exists())
+            # W-305: a Share from this Safe stages here as its own user.
+            self.assertFalse((vault / "state/.oblivion-share").exists())
 
 
 if __name__ == "__main__":

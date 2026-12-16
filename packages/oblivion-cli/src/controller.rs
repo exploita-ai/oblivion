@@ -62,6 +62,35 @@ pub struct State<S> {
     /// Bytes of each saved Safe, reported while the archive is writable.
     #[serde(default)]
     pub session_sizes: BTreeMap<String, u64>,
+    /// Safes with an unfinished larger copy left by an interrupted grow.
+    #[serde(default)]
+    pub pending_growth: Vec<String>,
+    /// The size of a new Safe.
+    #[serde(default)]
+    pub session_bytes: u64,
+}
+
+impl<S> State<S> {
+    /// Refuse a new Safe the archive has no room for, before any password
+    /// is asked, with the figures (W-304). The controller checks again.
+    pub fn require_room_for_new_safe(&self) -> Result<()> {
+        let (Some(available), true) = (self.available_bytes, self.session_bytes > 0) else {
+            return Ok(());
+        };
+        let needed = self
+            .session_bytes
+            .saturating_add(oblivion_wire::volume::RESERVE_BYTES);
+        if available >= needed {
+            return Ok(());
+        }
+        let mib = oblivion_wire::volume::MIB;
+        Err(format!(
+            "A new Safe needs {} MiB free in the encrypted archive and {} MiB are free. Nothing was created. Delete a Safe you no longer need, then try again. (insufficient_space)",
+            needed / mib,
+            available / mib
+        )
+        .into())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -326,6 +355,14 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
     }
     if state.recovery_required {
         writeln!(output, "A Safe did not close correctly. Run oblivion lock.")?;
+    }
+    // W-301: an interrupted grow leaves a copy that takes archive space.
+    for id in &state.pending_growth {
+        writeln!(
+            output,
+            "Making Safe {} larger did not finish. Its unfinished copy takes space in the archive until you lock Oblivion and unlock it again.",
+            state.shown_name(id)
+        )?;
     }
     Ok(())
 }

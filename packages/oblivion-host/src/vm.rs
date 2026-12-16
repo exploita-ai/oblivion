@@ -222,6 +222,15 @@ impl Config {
             .map_err(|_| Error("session_resize_failed"))?;
         let device = u64::from_be_bytes(result[..8].try_into().unwrap());
         let filesystem = u64::from_be_bytes(result[8..].try_into().unwrap());
+        // resize.py reports which step failed in place of the sizes.
+        if device == 0 {
+            return Err(Error(match filesystem {
+                1 | 3 => "session_filesystem_check_failed",
+                2 => "session_filesystem_resize_failed",
+                4 => "session_resize_incomplete",
+                _ => "session_resize_failed",
+            }));
+        }
         require(
             oblivion_host::volume::resized(target, device, filesystem),
             "session_resize_failed",

@@ -2948,7 +2948,13 @@ impl Config {
             close_maintenance_session()?;
             resized
         })();
-        result?;
+        if let Err(error) = result {
+            // Nothing replaced the original: remove the copy now, so a retry
+            // needs no lock and unlock (W-301). If the maintenance Safe is
+            // still open, unlocking removes it, as before.
+            let _ = discard_pending(&candidate);
+            return Err(error);
+        }
         trusted_file(&candidate)?
             .sync_all()
             .map_err(|_| Error("sync_failed"))?;

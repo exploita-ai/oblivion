@@ -96,8 +96,9 @@ impl HostnameRequest {
 pub const NO_IPV4: &str = "This proxy name has no IPv4 address, and Oblivion reaches SOCKS5 proxies over IPv4. Nothing was changed. Give a proxy name or address that has an IPv4 address.";
 /// A proxy name leads only to addresses a name may not use.
 pub const NO_PUBLIC_IPV4: &str = "This proxy name leads only to a private, local or reserved address, and a proxy name must lead to a public one. Nothing was changed. For a proxy on your local network, give its address as a number, as in socks5h://192.168.1.20:1080.";
-/// The lookup of a proxy name failed.
-pub const NOT_FOUND: &str = "Could not look up this proxy name. Nothing was changed. Check the name and this computer's connection, or give the proxy's IPv4 address as a number.";
+/// The lookup of a proxy name failed. A computer without IPv6 may answer
+/// so for a name that has only IPv6 addresses, too (W-206).
+pub const NOT_FOUND: &str = "Could not find an IPv4 address for this proxy name. Nothing was changed. Check the name and this computer's connection: a name with only IPv6 addresses cannot be used. Or give the proxy's IPv4 address as a number.";
 
 /// The public IPv4 address a proxy name leads to. Which addresses a name may
 /// use is Destination's rule; this only says why none was found.

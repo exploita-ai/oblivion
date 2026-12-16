@@ -435,6 +435,7 @@ pub fn execute<R: Runtime>(
         (open_existing_for(runtime, &state, slot, &id, true)?, id)
     } else {
         let (operation, secret) = if created {
+            state.require_room_for_new_safe()?;
             (
                 Operation::CreatePrepareAgent,
                 runtime.new_password("New Safe password")?,

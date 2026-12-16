@@ -74,8 +74,12 @@ pub fn execute<R: run::Runtime>(
     output: &mut impl Write,
 ) -> Result<i32> {
     let state = controller::status(runtime)?;
-    if !state.app_open || state.recovery_required {
-        return Err("Unlock Oblivion and complete recovery before reviewing a saved task".into());
+    // W-303: say only what is needed: unlocking, or a recovery.
+    if !state.app_open {
+        return Err(state.closed().into());
+    }
+    if state.recovery_required {
+        return Err("A Safe did not close correctly. Run oblivion lock, then unlock Oblivion and review the task again.".into());
     }
     let id = state.safe(&command.name)?;
     if !valid_id(&id) {

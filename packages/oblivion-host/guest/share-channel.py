@@ -253,6 +253,12 @@ def receive(fd, vault, request_id=None, copy=COPY):
     transaction = inbox / request_id
     (transaction / "receipt.json").unlink()
     transaction.rmdir()
+    # This import ran as root. A Share from this Safe stages here as its own
+    # user and refuses a folder it does not own (W-305).
+    try:
+        inbox.rmdir()
+    except OSError:
+        pass
     os.sync()
     frame(fd, receipt)
 

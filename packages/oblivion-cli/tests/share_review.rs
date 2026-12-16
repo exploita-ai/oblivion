@@ -127,7 +127,9 @@ fn reviewed_output_is_portable_and_escapes_terminal_controls_in_untrusted_titles
         output.contains("  May contain a password or key: \"workspace/caffè.txt\" · excluded\n")
     );
     assert!(!output.contains("potential_secret"));
-    assert!(output.contains("Omitted credentials: 1"));
+    // W-302: what is left out is said in words, not by an internal name.
+    assert!(output.contains("  Left out: 1 sign-in file (never shared)\n"), "{output}");
+    assert!(!output.contains("Omitted"));
     assert!(output.contains("only partly searched for secrets: 1."));
     assert!(
         show_review(

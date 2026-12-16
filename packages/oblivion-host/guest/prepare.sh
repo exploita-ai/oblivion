@@ -10,6 +10,10 @@ mount --bind /vault/.oblivion-tmp /tmp
 systemd-tmpfiles --create --prefix=/tmp
 # The only swap is compressed memory (zram.sh). memory-valve.sh ends the
 # largest process once it is almost full, before every terminal freezes.
+# An import runs as root and a Share as the Safe's user: an empty staging
+# folder left by either belongs to neither (W-305). One that holds an
+# unfinished transfer stays for its own cleanup.
+rmdir /vault/state/.oblivion-share 2>/dev/null || true
 mkdir -p /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chown 1000:1000 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache
 chmod 0700 /vault/home /vault/workspace /vault/state /vault/config /tmp/oblivion-cache

@@ -836,3 +836,25 @@ fn an_agent_started_offline_is_not_sent_to_network_set() {
     );
     runtime.finished();
 }
+
+#[test]
+fn a_new_safe_without_room_is_refused_before_its_password() {
+    // W-304: the password was asked twice, then only "no room" was said.
+    let mut full = state("persistent");
+    full["available_bytes"] = json!(1412_u64 * 1024 * 1024);
+    full["session_bytes"] = json!(2048_u64 * 1024 * 1024);
+    let mut runtime = Runtime::new(vec![status(&full), status(&full)]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--name", "qa", "--policy", "offline", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        "A new Safe needs 2112 MiB free in the encrypted archive and 1412 MiB are free. Nothing was created. Delete a Safe you no longer need, then try again. (insufficient_space)"
+    );
+    assert!(!runtime.events.iter().any(|event| event.starts_with("new-password")));
+    assert!(runtime.sent.iter().all(|sent| sent.operation != Operation::CreatePrepareAgent));
+}

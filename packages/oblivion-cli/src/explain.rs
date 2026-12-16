@@ -127,7 +127,16 @@ pub fn explain(error: &str) -> String {
         | "insufficient_ephemeral_memory" => {
             "There is not enough memory to open another Safe. Close one you are not using and retry."
         }
-        "insufficient_space" => "The encrypted archive has no room for this Safe.",
+        "insufficient_space" => {
+            "The encrypted archive has no room for this Safe. Nothing was created. Delete a Safe you no longer need, then try again."
+        }
+        // W-301: the maintenance guest could not check or enlarge the copy.
+        "session_resize_failed"
+        | "session_filesystem_check_failed"
+        | "session_filesystem_resize_failed"
+        | "session_resize_incomplete" => {
+            "Oblivion could not make this Safe larger. The Safe is unchanged and its unfinished copy was removed. Try again; if it fails again, report the code below."
+        }
         "session_growth_only" => {
             "A Safe can only grow. Choose more MiB than it has now. Nothing was changed."
         }
@@ -809,6 +818,19 @@ mod tests {
             "{text}"
         );
         assert!(oblivion_wire::session_title::validate("a\u{202e}b").is_err());
+    }
+
+    #[test]
+    fn a_failed_resize_says_the_safe_is_unchanged() {
+        for code in [
+            "session_resize_failed",
+            "session_filesystem_check_failed",
+            "session_filesystem_resize_failed",
+            "session_resize_incomplete",
+        ] {
+            assert!(explain(code).contains("The Safe is unchanged"), "{code}");
+            assert!(explain(code).ends_with(&format!("({code})")), "{code}");
+        }
     }
 
     #[test]

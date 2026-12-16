@@ -272,7 +272,7 @@ pub fn show_review(
         )?;
     }
     for (kind, count) in &review.omitted {
-        writeln!(output, "  Omitted {kind}: {count}")?;
+        writeln!(output, "  Left out: {}", omitted(kind, *count))?;
     }
     for warning in &review.warnings {
         if let (Some(agent), Some(chat), Some(error)) =
@@ -468,6 +468,36 @@ pub fn validate_review(review: &mut Review, request: &str) -> io::Result<Manifes
         return Err(io::Error::other("share_review_changed"));
     }
     Ok(manifest)
+}
+
+/// What a Share leaves out, in words, never the Safe's internal name (W-302).
+fn omitted(kind: &str, count: u64) -> String {
+    let (one, many, why) = match kind {
+        "source_profile_configuration" => (
+            "agent's settings",
+            "agents' settings",
+            " (sign-ins and provider settings are never shared)",
+        ),
+        "credentials" => ("sign-in file", "sign-in files", " (never shared)"),
+        "symbolic_links" => ("symbolic link", "symbolic links", " (links are never shared)"),
+        "opencode_unsettled_messages" => (
+            "OpenCode message that had not finished",
+            "OpenCode messages that had not finished",
+            "",
+        ),
+        "opencode_fork_provenance" => (
+            "OpenCode note of the conversation it was copied from",
+            "OpenCode notes of the conversations they were copied from",
+            "",
+        ),
+        "opencode_unselected_parent" => (
+            "OpenCode conversation it was copied from, not selected",
+            "OpenCode conversations they were copied from, not selected",
+            "",
+        ),
+        _ => ("other item", "other items", ""),
+    };
+    format!("{count} {}{why}", if count == 1 { one } else { many })
 }
 
 #[cfg(test)]
