@@ -113,6 +113,13 @@ pub fn run() -> Result<i32> {
             }
         }
         command => {
+            if matches!(command, Command::Manager) {
+                use std::io::IsTerminal;
+                command::manager_terminal(
+                    std::io::stdin().is_terminal(),
+                    std::io::stdout().is_terminal(),
+                )?;
+            }
             let stop = Arc::new(AtomicBool::new(false));
             let lease = broker::acquire(source_id()?, Arc::clone(&stop), Instant::now() + STARTUP)?;
             let layout = lease.layout().clone();

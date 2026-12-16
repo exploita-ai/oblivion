@@ -17,6 +17,15 @@ fn parse(values: &[&str]) -> Result<Command<(), ()>> {
 #[test]
 fn entrypoints_and_runtime_grammar_are_shared_without_platform_effects() {
     assert!(matches!(parse(&[]).unwrap(), Command::Manager));
+    assert!(oblivion_cli::command::manager_terminal(true, true).is_ok());
+    for (input, output) in [(false, true), (true, false), (false, false)] {
+        assert_eq!(
+            oblivion_cli::command::manager_terminal(input, output)
+                .unwrap_err()
+                .to_string(),
+            oblivion_cli::command::MANAGER_NEEDS_TERMINAL
+        );
+    }
     assert!(matches!(parse(&["help"]).unwrap(), Command::Help));
     assert!(matches!(parse(&["--help"]).unwrap(), Command::Help));
     assert!(matches!(parse(&["-h"]).unwrap(), Command::Help));

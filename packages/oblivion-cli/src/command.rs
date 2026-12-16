@@ -35,6 +35,19 @@ pub const RUNTIME_STARTED: &str = "Oblivion is running.";
 pub const RUNTIME_STOPPED: &str = "Oblivion stopped.";
 pub const RUNTIME_RECOVERED: &str = "Recovery finished. Run oblivion to start again.";
 
+/// The manager draws a full-screen interface and reads keys. With a pipe or a
+/// file on either side it would draw into it and wait forever, so it refuses
+/// before it starts the runtime.
+pub const MANAGER_NEEDS_TERMINAL: &str = "The Oblivion manager needs an interactive terminal. In a script, use commands such as oblivion unlock, oblivion safes or oblivion run. See oblivion --help.";
+
+pub fn manager_terminal(input: bool, output: bool) -> Result<()> {
+    if input && output {
+        Ok(())
+    } else {
+        Err(MANAGER_NEEDS_TERMINAL.into())
+    }
+}
+
 /// The command line, or the `ARGUMENTS` list when the command line is empty.
 /// Call it before the process starts a thread: it removes the variable, so
 /// that no child inherits the list.

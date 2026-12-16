@@ -216,7 +216,14 @@ fn run(
         oblivion_host::desktop_bundle::prepare_environment()?;
         oblivion_host::native_runtime::request_live_storage(command.live_storage())?;
         match &command {
-            command::Command::Manager => oblivion_host::native_runtime::prepare_manager()?,
+            command::Command::Manager => {
+                use std::io::IsTerminal;
+                command::manager_terminal(
+                    std::io::stdin().is_terminal(),
+                    std::io::stdout().is_terminal(),
+                )?;
+                oblivion_host::native_runtime::prepare_manager()?
+            }
             command::Command::Controller(
                 status @ (controller::Command::Status | controller::Command::StatusJson),
             ) => {
