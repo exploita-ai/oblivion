@@ -56,7 +56,7 @@ fn shared_command_parser_owns_exact_status_safes_and_close_syntax() {
     }
     assert_eq!(
         Command::parse(&args(&["close"])).unwrap_err().to_string(),
-        "Name one Safe: oblivion close NAME. See its name with oblivion safes"
+        "Use oblivion close NAME, with one Safe's name from oblivion safes"
     );
     for values in [
         vec![],

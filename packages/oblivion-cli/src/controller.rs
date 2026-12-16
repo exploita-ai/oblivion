@@ -168,9 +168,9 @@ impl Command {
                 name: args[1].clone(),
             })),
             Some("status") => Err("Use oblivion status, or oblivion status --json".into()),
-            Some("safes") => Err("oblivion safes takes no options. Use oblivion safes".into()),
+            Some("safes") => Err("Use oblivion safes, without options".into()),
             Some("close") => {
-                Err("Name one Safe: oblivion close NAME. See its name with oblivion safes".into())
+                Err("Use oblivion close NAME, with one Safe's name from oblivion safes".into())
             }
             _ => Ok(None),
         }
