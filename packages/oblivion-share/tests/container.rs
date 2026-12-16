@@ -193,21 +193,31 @@ fn encrypted_share_authenticates_all_safes_before_returning_publication_proof() 
     assert_eq!(target.staged.len(), 2);
 
     // The final AEAD chunk is required even after earlier Safes were staged.
-    let mut target = Staging::default();
-    assert!(
-        decrypt(
-            Cursor::new(&ciphertext[..ciphertext.len() - 1]),
-            password(),
-            &mut target
-        )
-        .is_err()
-    );
-    assert!(target.aborted && target.staged.is_empty());
-    let mut altered = ciphertext.clone();
-    *altered.last_mut().unwrap() ^= 1;
-    let mut target = Staging::default();
-    assert!(decrypt(Cursor::new(altered), password(), &mut target).is_err());
-    assert!(target.aborted && target.staged.is_empty());
+    // A file cut short or changed after it was made says so, by one code.
+    for cut in [ciphertext.len() - 1, ciphertext.len() / 2] {
+        let mut target = Staging::default();
+        assert_eq!(
+            decrypt(Cursor::new(&ciphertext[..cut]), password(), &mut target)
+                .err()
+                .unwrap()
+                .to_string(),
+            "share_damaged"
+        );
+        assert!(target.aborted && target.staged.is_empty());
+    }
+    for position in [ciphertext.len() - 1, ciphertext.len() * 3 / 4] {
+        let mut altered = ciphertext.clone();
+        altered[position] ^= 1;
+        let mut target = Staging::default();
+        assert_eq!(
+            decrypt(Cursor::new(altered), password(), &mut target)
+                .err()
+                .unwrap()
+                .to_string(),
+            "share_damaged"
+        );
+        assert!(target.aborted && target.staged.is_empty());
+    }
     // A valid first container must not hide bytes appended to the age stream.
     let mut trailing = ciphertext.clone();
     trailing.extend_from_slice(b"unapproved trailing data");
@@ -215,13 +225,16 @@ fn encrypted_share_authenticates_all_safes_before_returning_publication_proof() 
     assert!(decrypt(Cursor::new(trailing), password(), &mut target).is_err());
     assert!(target.aborted && target.staged.is_empty());
     let mut target = Staging::default();
-    assert!(
+    assert_eq!(
         decrypt(
             Cursor::new(&ciphertext),
             "a different sharing passphrase".into(),
             &mut target
         )
-        .is_err()
+        .err()
+        .unwrap()
+        .to_string(),
+        "share_unlock_failed"
     );
     assert!(!target.began && target.aborted);
 }

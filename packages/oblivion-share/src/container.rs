@@ -101,6 +101,17 @@ pub fn encrypt(
     Ok(())
 }
 
+/// After the password opened the file, a read error inside the age stream
+/// means the file was changed or cut short after it was made. Errors of the
+/// importing side do not pass through here and keep their text.
+struct Damaged<R>(R);
+
+impl<R: Read> Read for Damaged<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer).map_err(|_| invalid("share_damaged"))
+    }
+}
+
 pub fn decrypt(
     input: impl Read,
     passphrase: SecretString,
@@ -112,9 +123,11 @@ pub fn decrypt(
         require(decryptor.is_scrypt(), "share_passphrase_required")?;
         let mut identity = age::scrypt::Identity::new(passphrase);
         identity.set_max_work_factor(WORK_FACTOR);
-        let mut reader = decryptor
-            .decrypt(std::iter::once(&identity as &dyn age::Identity))
-            .map_err(|_| invalid("share_unlock_failed"))?;
+        let mut reader = Damaged(
+            decryptor
+                .decrypt(std::iter::once(&identity as &dyn age::Identity))
+                .map_err(|_| invalid("share_unlock_failed"))?,
+        );
         let mut magic = [0; 8];
         reader.read_exact(&mut magic)?;
         require(&magic == MAGIC, "unsupported_share_format")?;

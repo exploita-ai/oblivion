@@ -8,6 +8,12 @@ pub fn explain(error: &str) -> String {
         "failed to fill whole buffer" => {
             return "Oblivion closed the connection before it answered, usually because it was stopping. Run the command again.".into();
         }
+        "share_unlock_failed" => {
+            "Wrong Share password, or this file is not an Oblivion Share. Nothing was imported."
+        }
+        "share_damaged" => {
+            "This Share file is damaged or incomplete: part of it could not be decrypted. Nothing was imported. Ask for the file again."
+        }
         "volume_unlock_failed" | "family_unlock_failed" => {
             "Wrong password, or a damaged encrypted volume. Nothing was opened."
         }
@@ -644,6 +650,15 @@ mod tests {
             "Too many levels of symbolic links (os error 62)",
         ] {
             assert!(explain(linked).contains("/private/tmp instead of /tmp"));
+        }
+    }
+
+    #[test]
+    fn a_wrong_share_password_and_a_damaged_share_say_nothing_was_imported() {
+        assert!(explain("share_unlock_failed").starts_with("Wrong Share password"));
+        assert!(explain("share_damaged").contains("damaged or incomplete"));
+        for code in ["share_unlock_failed", "share_damaged"] {
+            assert!(explain(code).contains("Nothing was imported."));
         }
     }
 }
