@@ -26,6 +26,9 @@ extern "C" fn terminated(_: libc::c_int) {
     TERMINATED.store(true, Ordering::Relaxed);
 }
 
+/// A status request that found the runtime still stopping after its wait.
+const STILL_STOPPING: &str = "Oblivion is stopping. Run oblivion status again in a moment.";
+
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
     Command,
@@ -245,6 +248,26 @@ impl Registry {
         }
     }
 
+    /// A look at a runtime that may be stopping, as right after Lock and
+    /// exit or a backing repair: wait up to `budget` for the stop to finish.
+    /// None when no runtime runs. A stop that is still running is said as
+    /// such, not as something to recover.
+    fn look(&self, budget: Duration) -> Result<Option<PrivateLock>> {
+        let lock = self.settled(budget)?;
+        if !self.running()? {
+            return Ok(None);
+        }
+        if self.generation()?.is_some_and(|current| {
+            matches!(
+                current.phase,
+                Phase::Quiescing | Phase::StopRequested | Phase::Stopping
+            )
+        }) {
+            return Err(STILL_STOPPING.into());
+        }
+        Ok(Some(lock))
+    }
+
     fn active(&self) -> Result<Generation> {
         let previous = self.generation()?;
         if let Some(current) = &previous {
@@ -385,12 +408,18 @@ pub(super) fn register(settings: &Settings, kind: Kind) -> Result<bool> {
     let registry = Registry::new(settings)?;
     let parent = manager(&registry)?;
     let observing = matches!(kind, Kind::Observation | Kind::Look);
-    // Status polling reports a closing runtime; only real work waits for it.
-    let budget = if observing { 0 } else { 15 };
-    let _lock = registry.settled(Duration::from_secs(budget))?;
-    if matches!(kind, Kind::Look) && !registry.running()? {
-        return Ok(false);
-    }
+    // Status polling reports a closing runtime; real work waits for it, and
+    // a status typed by a person waits a little for a stop to finish.
+    let _lock = match kind {
+        Kind::Look => match registry.look(Duration::from_secs(10))? {
+            Some(lock) => lock,
+            None => return Ok(false),
+        },
+        Kind::Observation => registry.settled(Duration::ZERO)?,
+        Kind::Command | Kind::Manager | Kind::Resident => {
+            registry.settled(Duration::from_secs(15))?
+        }
+    };
     let generation = registry.active()?;
     let process = identity::current()?;
     let directory = registry.root.join(&generation.id);
@@ -1496,6 +1525,53 @@ mod tests {
         assert!(!supervisor.is_finished());
         stopped(&fixture.settings(), &generation).unwrap();
         supervisor.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_status_look_waits_for_a_stop_and_never_sends_a_stop_to_recovery() {
+        for phase in [Phase::Quiescing, Phase::StopRequested, Phase::Stopping] {
+            // Still stopping after the wait: said plainly.
+            let fixture = Fixture::new(phase);
+            let error = fixture
+                .registry
+                .look(Duration::from_millis(200))
+                .err()
+                .unwrap()
+                .to_string();
+            assert_eq!(error, STILL_STOPPING);
+            assert!(!error.contains("recover"));
+            // A stop that ends during the wait leaves nothing running.
+            let registry = Registry::new(&fixture.settings()).unwrap();
+            let mut exited = fixture.generation.clone();
+            let supervisor = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                let _lock = registry.lock().unwrap();
+                exited.phase = Phase::Stopping;
+                exited.supervisor = None;
+                registry.save(&exited).unwrap();
+            });
+            let began = Instant::now();
+            assert!(
+                fixture
+                    .registry
+                    .look(Duration::from_secs(10))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(began.elapsed() < Duration::from_secs(5));
+            supervisor.join().unwrap();
+        }
+        // A running runtime is looked at at once.
+        let fixture = Fixture::new(Phase::Ready);
+        let began = Instant::now();
+        assert!(
+            fixture
+                .registry
+                .look(Duration::from_secs(10))
+                .unwrap()
+                .is_some()
+        );
+        assert!(began.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
