@@ -73,6 +73,13 @@ pub(super) fn validate_reply(reply: Reply, request: &str) -> Result<(Review, Man
                 )
                 .into());
             }
+            if reply.version == 1
+                && !reply.ok
+                && reply.request_id.as_deref() == Some(request)
+                && reply.error == "share_path_not_found"
+            {
+                return Err("A path chosen with --path is not in this Safe. Run oblivion files list --safe SAFE to see its files, then choose an existing path under workspace or imports. Nothing was shared.".into());
+            }
             Err("The Safe could not prepare this Share selection".into())
         }
     }
@@ -441,6 +448,10 @@ mod tests {
         assert_eq!(
             rejected(&request, "share_stage_unavailable"),
             "The Safe could not prepare this Share selection"
+        );
+        assert!(
+            rejected(&request, "share_path_not_found")
+                .starts_with("A path chosen with --path is not in this Safe.")
         );
     }
 }

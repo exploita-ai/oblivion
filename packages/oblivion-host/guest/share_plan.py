@@ -104,6 +104,10 @@ class Plan:
                         os.close(parent)
                         parent = child
                     self.collect(parent, components[-1], selected)
+                # A selected path that is not in the Safe is said as such,
+                # not as a failed Share.
+                except (FileNotFoundError, NotADirectoryError):
+                    raise ValueError("share_path_not_found") from None
                 finally:
                     os.close(parent)
             self.history()

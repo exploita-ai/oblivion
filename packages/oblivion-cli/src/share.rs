@@ -296,7 +296,7 @@ where
         });
         let output = match opened {
             Err(error) if error.to_string() == "share_password_required" && prompt => {
-                writeln!(self.diagnostics, "Password for Safe {}", &id[..8])?;
+                writeln!(self.diagnostics, "Password for Safe {}", state.shown_name(id))?;
                 let password = self.runtime.password("Safe password")?;
                 let payload = Zeroizing::new(serde_json::to_vec(&ExportOpen {
                     export_id: self.export_id.clone(),

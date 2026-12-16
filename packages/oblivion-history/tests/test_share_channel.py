@@ -89,6 +89,16 @@ class ShareChannelTests(unittest.TestCase):
             self.assertEqual(len(list((vault / "home/.codex/sessions").rglob("*.jsonl"))), 1)
             self.assertIn("history/chats.jsonl", [entry["path"] for entry in plan["manifest"]])
 
+    def test_a_first_plan_that_fails_answers_with_its_request_and_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault, chat = self.vault(Path(tmp))
+            client, child = self.start(vault)
+            request = {**self.request(chat), "paths": ["workspace/missing"]}
+            frame(client, request)
+            self.assertEqual(read_frame(client), {"version": 1, "request_id": request["request_id"], "ok": False, "error": "share_path_not_found"})
+            self.assertNotEqual(child.wait(timeout=15), 0)
+            self.assertFalse((vault / "state/.oblivion-share" / request["request_id"]).exists())
+
     def test_disconnect_after_plan_also_cleans_private_staging(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault, chat = self.vault(Path(tmp))

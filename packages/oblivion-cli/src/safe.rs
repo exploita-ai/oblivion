@@ -136,7 +136,7 @@ pub fn execute<R: run::Runtime>(
                 writeln!(
                     diagnostics,
                     "Safe {} opened for files and offline work",
-                    &id[..8]
+                    state.shown_name(&id)
                 )?;
                 Ok(0)
             })();

@@ -80,7 +80,7 @@ fn open_uses_offline_documents_then_pins_exact_opening_without_starting_agent() 
     assert!(runtime.attached.is_none());
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        "Safe aaaaaaaa opened for files and offline work\n"
+        "Safe \"GB\" opened for files and offline work\n"
     );
 }
 

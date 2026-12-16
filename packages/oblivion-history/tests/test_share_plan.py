@@ -28,6 +28,16 @@ class SharePlanTests(unittest.TestCase):
                 "paths": ["workspace", "imports"], "chat_ids": [], "exclude_paths": [], "exclude_chats": [],
                 "include_sensitive_paths": [], "include_sensitive_chats": [], **values}
 
+    def test_a_selected_path_that_does_not_exist_is_named_as_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = self.vault(Path(tmp))
+            for missing in ("workspace/big1", "workspace/no/such/file"):
+                with self.assertRaisesRegex(ValueError, "^share_path_not_found$"):
+                    module.Plan(vault, self.request(paths=[missing]))
+            (vault / "workspace/file.txt").write_text("synthetic")
+            with self.assertRaisesRegex(ValueError, "^share_path_not_found$"):
+                module.Plan(vault, self.request(paths=["workspace/file.txt/inner"]))
+
     def test_positive_scope_default_exclusions_and_explicit_sensitive_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             vault = self.vault(Path(tmp))

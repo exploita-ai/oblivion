@@ -103,6 +103,10 @@ def export(fd, vault, request_id=None, copy=COPY, runtime=None):
         while True:
             if request_id is not None and request.get("request_id") != request_id:
                 raise ValueError("invalid_share_request")
+            # A first plan that fails still answers with its request, so the
+            # client can say why.
+            if request_id is None and isinstance(request.get("request_id"), str) and re.fullmatch(r"[0-9a-f]{32}", request["request_id"]):
+                request_id = request["request_id"]
             if revising and cancel_requested(request, request_id):
                 frame(fd, {"version": 1, "request_id": request_id, "ok": True, "cancelled": True})
                 return
