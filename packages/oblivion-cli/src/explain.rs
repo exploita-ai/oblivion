@@ -73,7 +73,9 @@ pub fn explain(error: &str) -> String {
             "A Safe can have at most 128 network rules. Remove one with oblivion network rule remove, then retry."
         }
         "agent_starting" => "The agent in this Safe is still starting. Retry in a moment.",
-        "gateway_not_ready" => "The protected connection timed out. The Safe stayed offline.",
+        "gateway_not_ready" => {
+            "The protected connection timed out. The Safe stayed offline. If it uses a proxy, check its address, user name and password with oblivion network set."
+        }
         "safe_closed_before_agent_exit" => {
             "This Safe was closed or locked, so the agent in it stopped. The automatic lock is set with oblivion settings idle --safe-minutes MINUTES."
         }

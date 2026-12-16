@@ -444,3 +444,51 @@ fn occupied_slots_and_failed_ram_children_never_create_an_unrelated_safe() {
     runtime.finished();
     assert!(runtime.events.is_empty());
 }
+
+#[test]
+fn a_proxy_for_a_safe_saved_offline_is_refused_before_anything_changes() {
+    let mut closed = active();
+    closed["open_sessions"] = json!([]);
+    let offline = json!({"safe_access": {"current": "offline"}}).to_string();
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::PrepareAgent, ""),
+        response(Operation::Status, offline),
+        response(Operation::CloseIdle, ""),
+    ]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "-x", "socks5h://192.0.2.1:1080", "claude"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "GB is set to offline: it opens without network and would not use this proxy or Tor. Nothing was changed. To go online, run the same command with --policy open-internet or --policy strict."
+    );
+    runtime.finished();
+    assert!(
+        runtime
+            .sent
+            .iter()
+            .all(|sent| sent.operation != Operation::Egress)
+    );
+
+    let online = json!({"safe_access": {"current": "open"}}).to_string();
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::PrepareAgent, ""),
+        response(Operation::Status, online),
+        response(Operation::Egress, ""),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "-x", "socks5h://192.0.2.1:1080", "claude"]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+}

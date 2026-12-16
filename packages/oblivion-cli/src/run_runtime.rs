@@ -39,7 +39,7 @@ impl Notice<'_> {
             }
             Self::StillWaiting => writeln!(
                 output,
-                "Still no connection. Tor can take a few minutes. If this Safe uses a proxy, check its address. Press Ctrl+C to stop."
+                "Still no connection. Tor can take a few minutes. If this Safe uses a proxy, check its address, user name and password. Press Ctrl+C to stop."
             )?,
             Self::SafeCreated { id, title } => writeln!(
                 output,
@@ -361,6 +361,8 @@ pub fn execute<R: Runtime>(
         require_id(id)?;
         (slot, id.to_owned())
     };
+    let network_requested = options.transport.is_some() || options.proxy_profile.is_some();
+    let reopened = !created && state.sessions.iter().any(|known| known == &id);
     let result = (|| {
         if created {
             let rename = oblivion_wire::session_title::Rename {
@@ -369,6 +371,19 @@ pub fn execute<R: Runtime>(
             };
             safe_call(runtime, slot, &id, Operation::RenameSession, &serde_json::to_vec(&rename)?)?;
             runtime.notice(Notice::SafeCreated { id: &id, title: &rename.title })?;
+        }
+        // A proxy or Tor named here would go unused by a Safe saved as
+        // offline: it opens without network. Refuse before anything changes.
+        if reopened
+            && network_requested
+            && options.policy.is_none()
+            && saved_offline(runtime, slot, &id)?
+        {
+            return Err(format!(
+                "{} is set to offline: it opens without network and would not use this proxy or Tor. Nothing was changed. To go online, run the same command with --policy open-internet or --policy strict.",
+                options.safe.as_deref().unwrap_or("This Safe")
+            )
+            .into());
         }
         if let Some(transport) = options.transport.take() {
             let command = if state.app_mode == AppMode::Persistent {
@@ -413,6 +428,26 @@ pub fn execute<R: Runtime>(
     // Only an opening performed by this launch is eligible for idle cleanup;
     // already-active Safes retain the other clients/work which own them.
     cleanup(runtime, slot, &id, result)
+}
+
+fn saved_offline<R: Runtime>(runtime: &mut R, slot: R::Slot, id: &str) -> Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Status {
+        safe_access: Access,
+    }
+    #[derive(serde::Deserialize)]
+    struct Access {
+        current: oblivion_transport::policy::Access,
+    }
+    let status = runtime.request(Call {
+        operation: Operation::Status,
+        slot: Some(slot),
+        session: None,
+        expected_session: Some(id),
+        secret: &[],
+    })?;
+    let status: Status = serde_json::from_str(&status).map_err(|_| "invalid_network_status")?;
+    Ok(status.safe_access.current == oblivion_transport::policy::Access::Offline)
 }
 
 pub fn cleanup<R: Runtime, T>(
