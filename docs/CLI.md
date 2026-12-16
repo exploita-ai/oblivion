@@ -87,7 +87,7 @@ oblivion network set --safe research --tor
 oblivion network set --safe research --proxy-prompt
 oblivion network set --safe research --policy strict
 oblivion network rule allow --safe research api.example.com
-oblivion network rule block --safe research '*.example.org:80'
+oblivion network rule block --safe research "*.example.org:80"
 oblivion network rule list --safe research
 oblivion network rule remove --safe research api.example.com
 oblivion proxy add office
