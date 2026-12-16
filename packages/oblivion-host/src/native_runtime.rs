@@ -1535,13 +1535,23 @@ fn collect_locked(root: &Path, desktop: &DesktopPaths, uninstall: bool) -> Resul
     fs::File::open(root)?.sync_all()?;
     let changed = uninstall || releases + boot_files + retained > 0;
     if changed {
-        eprintln!("{}", collected(uninstall, releases, boot_files, retained));
+        let packaged = !desktop.manage_entry;
+        eprintln!(
+            "{}",
+            collected(uninstall, packaged, releases, boot_files, retained)
+        );
     }
     Ok(changed)
 }
 
 /// What a cleanup or an uninstallation removed, in words a person reads.
-fn collected(uninstall: bool, releases: usize, boot_files: usize, retained: usize) -> String {
+fn collected(
+    uninstall: bool,
+    packaged: bool,
+    releases: usize,
+    boot_files: usize,
+    retained: usize,
+) -> String {
     let count = |count: usize, one: &str, many: &str| {
         format!("{count} {}", if count == 1 { one } else { many })
     };
@@ -1550,8 +1560,15 @@ fn collected(uninstall: bool, releases: usize, boot_files: usize, retained: usiz
         count(releases, "software release", "software releases"),
         count(boot_files, "boot file", "boot files")
     );
-    let mut text = if uninstall {
-        format!("Oblivion was uninstalled: removed {removed}. Your encrypted data was kept; install Oblivion again to use it.")
+    let mut text = if uninstall && packaged {
+        // The APT package stays; the next command sets this account up again.
+        format!(
+            "Oblivion's software was removed for this account: removed {removed}. Your encrypted data was kept; run oblivion to set it up again."
+        )
+    } else if uninstall {
+        format!(
+            "Oblivion was uninstalled: removed {removed}. Your encrypted data was kept; install Oblivion again to use it."
+        )
     } else {
         format!("Removed {removed} that are no longer used. Your encrypted data was kept.")
     };
@@ -2135,13 +2152,18 @@ pub fn packaged_launcher(enroll: bool) -> Result<PathBuf> {
 pub fn observe_packaged() -> Result<()> {
     require_desktop()?;
     let root = directory()?;
-    let settings = installed_settings(&root)?.ok_or("runtime_not_installed")?;
+    // Any command but status sets the packaged runtime up for this account.
+    let settings = installed_settings(&root)?
+        .ok_or("Oblivion is not set up for this account yet. Run oblivion to set it up.")?;
     if uninstalled(&root, &settings)? {
-        return Err("runtime_not_installed".into());
+        return Err(PACKAGED_UNINSTALLED.into());
     }
     control_environment(&settings);
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+const PACKAGED_UNINSTALLED: &str = "Oblivion's software was removed for this account and its encrypted data kept. Run oblivion to set it up again.";
 
 fn finish_activation(root: &Path, bundle: &Bundle) -> Result<()> {
     let installation = private_lock(&root.join("installation.lock"))?;
@@ -3240,13 +3262,14 @@ mod tests {
         let plan = cleanup_plan(&fixture.0, &desktop, &current, false, None).unwrap();
         assert_eq!((plan.releases, plan.boot_files, plan.retained), (1, 3, 2));
         assert_eq!(
-            collected(false, 1, 3, 2),
+            collected(false, false, 1, 3, 2),
             "Removed 1 software release and 3 boot files that are no longer used. Your encrypted data was kept. 2 entries that Oblivion does not recognize stayed in place."
         );
         assert_eq!(
-            collected(true, 2, 1, 0),
+            collected(true, false, 2, 1, 0),
             "Oblivion was uninstalled: removed 2 software releases and 1 boot file. Your encrypted data was kept; install Oblivion again to use it."
         );
+        assert!(collected(true, true, 1, 3, 0).ends_with("run oblivion to set it up again."));
         plan.remove().unwrap();
         assert!(!desktop.releases().join(old_id).exists());
         assert!(
