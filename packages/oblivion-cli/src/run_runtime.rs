@@ -290,7 +290,7 @@ pub fn execute<R: Runtime>(
     let existing = options
         .safe
         .as_deref()
-        .map(|name| state.find_safe(name))
+        .map(|name| state.resolve_safe(name))
         .transpose()?
         .flatten();
     if options.safe.is_some() && existing.is_none() {

@@ -111,6 +111,29 @@ impl<S> State<S> {
         }
     }
 
+    /// The Safe a name, its full ID or the start of its ID identifies.
+    /// Oblivion prints IDs by their first 8 hex digits, so at least 8 are
+    /// needed; a start shared by several Safes is refused.
+    pub fn resolve_safe(&self, name: &str) -> Result<Option<String>> {
+        if let Some(id) = self.find_safe(name)? {
+            return Ok(Some(id));
+        }
+        if !(8..=32).contains(&name.len()) || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let start = name.to_ascii_lowercase();
+        let ids = self
+            .safe_ids()
+            .into_iter()
+            .filter(|id| id.starts_with(&start))
+            .collect::<Vec<_>>();
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some((*id).clone())),
+            _ => Err("Several Safes have an ID that starts like this. Use more of the ID.".into()),
+        }
+    }
+
     /// Refuse, before any prompt, to use a Safe whose family password change
     /// did not finish: the controller keeps it closed until it is recovered.
     pub fn require_no_password_recovery(&self, id: &str) -> Result<()> {
@@ -142,7 +165,7 @@ impl<S> State<S> {
         if !self.app_open {
             return Err(self.closed().into());
         }
-        Ok(self.find_safe(name)?.ok_or("Safe not found")?)
+        Ok(self.resolve_safe(name)?.ok_or("Safe not found")?)
     }
 }
 

@@ -86,6 +86,37 @@ fn one_safe_read_model_deduplicates_existing_and_open_safes_and_includes_ram_chi
 }
 
 #[test]
+fn a_safe_is_found_by_the_start_of_its_id_as_oblivion_prints_it() {
+    let mut value = state();
+    value["sessions"] = json!([
+        "a".repeat(32),
+        format!("{}{}", "d".repeat(8), "1".repeat(24)),
+        format!("{}{}", "d".repeat(8), "2".repeat(24))
+    ]);
+    let state = serde_json::from_value::<State<u8>>(value).unwrap();
+    assert_eq!(state.safe("aaaaaaaa").unwrap(), "a".repeat(32));
+    assert_eq!(state.safe("AAAAAAAAAA").unwrap(), "a".repeat(32));
+    assert_eq!(state.safe("bbbbbbbb").unwrap(), "b".repeat(32));
+    assert_eq!(state.safe("GB").unwrap(), "a".repeat(32));
+    assert_eq!(
+        state.safe("aaaaaaa").unwrap_err().to_string(),
+        "Safe not found"
+    );
+    assert_eq!(
+        state.safe("aaaaaaaz").unwrap_err().to_string(),
+        "Safe not found"
+    );
+    assert_eq!(
+        state.safe("dddddddd").unwrap_err().to_string(),
+        "Several Safes have an ID that starts like this. Use more of the ID."
+    );
+    assert_eq!(
+        state.safe("dddddddd2").unwrap(),
+        format!("{}{}", "d".repeat(8), "2".repeat(24))
+    );
+}
+
+#[test]
 fn a_locked_archive_does_not_claim_that_a_safe_is_missing() {
     let mut state = serde_json::from_value::<State<u8>>(state()).unwrap();
     assert_eq!(state.safe("GB").unwrap(), "a".repeat(32));
