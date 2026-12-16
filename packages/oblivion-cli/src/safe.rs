@@ -33,7 +33,9 @@ impl Action {
             }
             Self::Grow { name, mib } => {
                 session_title::validate(name)?;
-                volume::size(*mib)?;
+                volume::size(*mib).map_err(|_| {
+                    "Choose the new size in MiB, from 128 to 1048576 and larger than the Safe is now."
+                })?;
             }
         }
         Ok(())

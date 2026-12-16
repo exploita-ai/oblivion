@@ -91,6 +91,13 @@ pub fn execute<R: run::Runtime>(
                 writeln!(output, "{}", serde_json::to_string(&status)?)?;
                 return Ok(0);
             }
+            // Standard output stays empty for scripts; the person reads why.
+            if status.entries.is_empty() {
+                writeln!(
+                    diagnostics,
+                    "No saved proxies. Save one with oblivion proxy add NAME."
+                )?;
+            }
             for profile in status.entries {
                 if let Metadata::Socks5 {
                     endpoint,

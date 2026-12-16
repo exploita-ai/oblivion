@@ -111,6 +111,13 @@ pub fn execute<R: Runtime>(
                     "To change the password of the Safe named status, use its ID from oblivion safes: oblivion safe password ID"
                 )?;
             }
+            // Standard output stays empty for scripts; the person reads why.
+            if status.transactions.is_empty() {
+                writeln!(
+                    diagnostics,
+                    "No Safe password changes in progress or recorded."
+                )?;
+            }
             for entry in status.transactions {
                 writeln!(
                     output,

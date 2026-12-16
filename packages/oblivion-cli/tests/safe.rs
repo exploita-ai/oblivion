@@ -45,6 +45,15 @@ fn grammar_validates_complete_names_and_capacity_before_runtime() {
     ] {
         assert!(safe::parse(&args(&values)).is_err());
     }
+    for mib in ["1", "127", "1048577"] {
+        assert_eq!(
+            safe::parse(&args(&["grow", "GB", mib]))
+                .err()
+                .unwrap()
+                .to_string(),
+            "Choose the new size in MiB, from 128 to 1048576 and larger than the Safe is now."
+        );
+    }
 }
 
 #[test]

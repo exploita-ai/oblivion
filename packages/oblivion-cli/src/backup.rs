@@ -309,6 +309,10 @@ where
                 writeln!(output, "{}", serde_json::to_string(&state)?)?;
                 return Ok(0);
             }
+            // Standard output stays empty for scripts; the person reads why.
+            if state.transactions.is_empty() {
+                writeln!(diagnostics, "No personal backups or restores yet.")?;
+            }
             for entry in state.transactions {
                 writeln!(
                     output,

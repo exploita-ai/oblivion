@@ -92,6 +92,10 @@ where
         writeln!(output, "{}", serde_json::to_string(&statuses)?)?;
         return Ok(0);
     }
+    // Standard output stays empty for scripts; the person reads why.
+    if statuses.is_empty() {
+        eprintln!("No Share imports yet.");
+    }
     for state in statuses {
         oblivion_share::manifest::validate_id(&state.transaction)?;
         writeln!(

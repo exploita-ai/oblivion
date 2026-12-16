@@ -81,6 +81,12 @@ pub fn explain(error: &str) -> String {
             "There is not enough memory to open another Safe. Close one you are not using and retry."
         }
         "insufficient_space" => "The encrypted archive has no room for this Safe.",
+        "session_growth_only" => {
+            "A Safe can only grow. Choose more MiB than it has now. Nothing was changed."
+        }
+        "insufficient_growth_space" => {
+            "The encrypted archive has no room to make this Safe larger. Nothing was changed."
+        }
         "insufficient_restore_space" => {
             "The encrypted archive has no room to restore this backup. Nothing was imported."
         }
@@ -117,6 +123,16 @@ pub fn explain(error: &str) -> String {
         // A path the person typed, not a code to report.
         "No such file or directory (os error 2)" => {
             return "There is no file or folder at this path. Nothing was changed.".into();
+        }
+        // The last folder or the file is opened without following a symbolic
+        // link: macOS reports ENOTDIR for a linked folder, Linux ELOOP.
+        "Not a directory (os error 20)"
+        | "Too many levels of symbolic links (os error 40)"
+        | "Too many levels of symbolic links (os error 62)" => {
+            return "The folder or file at the end of this path is a symbolic link or not a folder, and Oblivion does not follow links. Give its real path: on macOS, /private/tmp instead of /tmp. Nothing was changed.".into();
+        }
+        "invalid_share_id" => {
+            "Use the 32-character ID that oblivion share imports shows. Nothing was changed."
         }
         _ => return error.into(),
     };
@@ -604,5 +620,12 @@ mod tests {
             explain("No such file or directory (os error 2)"),
             "There is no file or folder at this path. Nothing was changed."
         );
+        for linked in [
+            "Not a directory (os error 20)",
+            "Too many levels of symbolic links (os error 40)",
+            "Too many levels of symbolic links (os error 62)",
+        ] {
+            assert!(explain(linked).contains("/private/tmp instead of /tmp"));
+        }
     }
 }
