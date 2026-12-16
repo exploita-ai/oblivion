@@ -1042,8 +1042,22 @@ pub(crate) mod tests {
             set_tree(&root, "BA", &downloads);
             VerifiedBundle::download(fixture.source().path(), source).unwrap();
             assert!(fixture.open().is_err());
-            // Administrators also own installed releases, which never let
-            // the user write: a launcher keeps that strict check.
+            // Run from that folder, as `runtime uninstall` is, its launcher
+            // is checked as the same download. Installed releases are owned
+            // by Administrators too but never let the user write; they keep
+            // their own check.
+            drop(VerifiedBundle::launcher(&launcher, source.unwrap(), &fixture.identity).unwrap());
+            // Another writer is still refused.
+            set_acl(
+                &root.join(r"runtime\kernel"),
+                "BA",
+                &[
+                    ("FA", "SY"),
+                    ("FA", "BA"),
+                    ("FA", &user),
+                    ("0x1301bf", "BU"),
+                ],
+            );
             assert!(
                 VerifiedBundle::launcher(&launcher, source.unwrap(), &fixture.identity).is_err()
             );
