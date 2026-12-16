@@ -33,7 +33,6 @@ mod shell_commands;
 use manager_terminal::ManagerTerminal;
 
 /// The runtime socket is missing, or no process accepts on it.
-#[cfg(target_os = "linux")]
 fn runtime_absent(error: &(dyn std::error::Error + 'static)) -> bool {
     error.downcast_ref::<std::io::Error>().is_some_and(|error| {
         matches!(
@@ -41,6 +40,42 @@ fn runtime_absent(error: &(dyn std::error::Error + 'static)) -> bool {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
         )
     })
+}
+
+/// The runtime closed the connection before it answered: it is stopping, as
+/// right after `oblivion lock` stops a packaged runtime.
+fn runtime_stopping(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        )
+    })
+}
+
+/// Status only looks. A runtime that is stopping gets up to ten seconds to
+/// finish, then status reports what is true.
+fn observe_status(status: &controller::Command) -> oblivion_cli::controller::Result<i32> {
+    let mut output = std::io::stdout().lock();
+    let mut waited = 0;
+    loop {
+        match controller::execute(&mut control::Client::new(), status.clone(), &mut output) {
+            Err(error) if runtime_absent(error.as_ref()) => {
+                return controller::stopped(status, &mut output);
+            }
+            Err(error) if runtime_stopping(error.as_ref()) && waited < 40 => {
+                waited += 1;
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(error) if runtime_stopping(error.as_ref()) => {
+                return Err("Oblivion is stopping. Run oblivion status again in a moment.".into());
+            }
+            result => return result,
+        }
+    }
 }
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -137,19 +172,9 @@ fn run(
                     status @ (controller::Command::Status | controller::Command::StatusJson),
                 ) => {
                     oblivion_host::native_runtime::observe_packaged()?;
-                    let mut output = std::io::stdout().lock();
                     // Status only looks. Nothing listening on the runtime
                     // socket means the packaged runtime is stopped.
-                    return match controller::execute(
-                        &mut control::Client::new(),
-                        status.clone(),
-                        &mut output,
-                    ) {
-                        Err(error) if runtime_absent(error.as_ref()) => {
-                            controller::stopped(status, &mut output)
-                        }
-                        result => result,
-                    };
+                    return observe_status(status);
                 }
                 command::Command::Runtime(command::RuntimeCommand::Start) => {
                     Some(oblivion_host::native_runtime::packaged_launcher(false)?)
@@ -247,6 +272,9 @@ fn run(
                 .exec()
                 .into())
         }
+        command::Command::Controller(
+            status @ (controller::Command::Status | controller::Command::StatusJson),
+        ) => observe_status(&status),
         command::Command::Controller(command) => controller::execute(
             &mut control::Client::new(),
             command,
@@ -826,5 +854,28 @@ mod tests {
         assert_eq!(kind, 1);
         assert_eq!(bytes, [0, 255, b'\n']);
         assert!(agent::read_frame(&mut [1, 0, 1, 0, 1].as_slice()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    #[test]
+    fn a_closed_connection_means_stopping_and_a_missing_socket_means_stopped() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+            ErrorKind::UnexpectedEof,
+        ] {
+            let error = Error::from(kind);
+            assert!(super::runtime_stopping(&error));
+            assert!(!super::runtime_absent(&error));
+        }
+        for kind in [ErrorKind::NotFound, ErrorKind::ConnectionRefused] {
+            let error = Error::from(kind);
+            assert!(super::runtime_absent(&error));
+            assert!(!super::runtime_stopping(&error));
+        }
+        assert!(!super::runtime_stopping(&Error::other("controller_busy")));
     }
 }
