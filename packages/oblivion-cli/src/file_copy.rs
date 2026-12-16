@@ -362,14 +362,22 @@ mod tests {
                 missing.display()
             )
         );
-        std::fs::write(root.join("project/deep/CON"), b"x").unwrap();
+        let device_named = root.join("project").join("deep").join("CON");
+        // Windows opens "CON" as the console unless the path is verbatim.
+        let created = if cfg!(windows) {
+            std::path::PathBuf::from(format!(r"\\?\{}", device_named.display()))
+        } else {
+            device_named.clone()
+        };
+        std::fs::write(&created, b"x").unwrap();
         assert_eq!(
             unreadable_windows_source(&[root.join("project")]).unwrap(),
             format!(
                 "\"{}\" cannot be read on Windows: its name is a Windows device name. Nothing was copied. Rename it, or leave it out of the copy. (invalid_source_name)",
-                root.join("project/deep/CON").display()
+                device_named.display()
             )
         );
+        std::fs::remove_file(&created).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
