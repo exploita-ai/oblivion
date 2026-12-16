@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const FRAME_LIMIT: usize = 512 * 1024;
+/// How long a transport change waits for one verification circuit.
+const CIRCUIT_ATTEMPT: Duration = Duration::from_secs(15);
 // One JSON line of at most 32 refusals, each naming a hostname of up to 253 bytes.
 const REFUSED_BYTES: usize = 16 * 1024;
 
@@ -205,6 +207,12 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 if result.as_ref().is_err_and(|error| error.to_string() == "proxy_login_refused") {
                     probes.record_refused(Instant::now());
                 }
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.to_string() == "proxy_silent")
+                {
+                    probes.record_silent(Instant::now(), true);
+                }
                 if result.is_ok()
                     && access != Access::Offline
                     && matches!(selected, Transport::Socks5 { .. })
@@ -349,6 +357,9 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                                     Err(error) if error.to_string() == "proxy_login_refused" => {
                                         probes.record_refused(Instant::now())
                                     }
+                                    Err(error) if error.to_string() == "proxy_silent" => {
+                                        probes.record_silent(Instant::now(), false)
+                                    }
                                     Err(_) => probes.record(false, Instant::now()),
                                 }
                             }
@@ -358,10 +369,12 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 // Also after a failed change, which latches the route blocked.
                 let proxy_refused =
                     !ready && matches!(transport, Transport::Socks5 { .. }) && probes.refused();
+                let proxy_silent =
+                    !ready && matches!(transport, Transport::Socks5 { .. }) && probes.silent();
                 channel.write(
                     &serde_json::to_vec(
                         &serde_json::json!({"ready": ready, "isolated": isolated, "tor_progress": progress,
-                            "proxy_refused": proxy_refused}),
+                            "proxy_refused": proxy_refused, "proxy_silent": proxy_silent}),
                     )?,
                     grant,
                 )?;
@@ -399,7 +412,9 @@ fn change_transport(
         }
         if let Some(mut plane) = grant.plane.take() { plane.stop()?; }
     }
-    let deadline = Instant::now() + Duration::from_secs(90);
+    // Within the host's 150 s wait for this reply, with room for the data
+    // plane's start after it. A Tor first started here needs most of it.
+    let deadline = Instant::now() + Duration::from_secs(120);
     if let Some(tor) = tor.as_ref() {
         tor.disable()?;
         while !tor.drained()? {
@@ -419,14 +434,25 @@ fn change_transport(
             Transport::Tor {} => {
                 let tor = tor.as_ref().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
                 tor.enable()?;
-                let mut circuit = None;
+                let mut circuit: Option<(u32, Instant)> = None;
                 loop {
                     if Instant::now() >= deadline { return Err(io::Error::other("transport_bootstrap_timeout")); }
                     if tor.bootstrapped()? {
-                        if let Some(id) = circuit {
-                            if tor.circuit_ready(id, &Default::default())? { break; }
-                        } else {
-                            circuit = Some(tor.build_circuit()?);
+                        let state = match circuit {
+                            Some((id, _)) => tor.circuit_state(id, &Default::default())?,
+                            None => None,
+                        };
+                        if state == Some(true) {
+                            break;
+                        }
+                        // Tor drops a circuit that fails at any relay, so it
+                        // never becomes ready; one can also wait long on a
+                        // slow relay or a better guard. Ask for another.
+                        if state.is_none()
+                            || circuit
+                                .is_some_and(|(_, launched)| launched.elapsed() >= CIRCUIT_ATTEMPT)
+                        {
+                            circuit = Some((tor.build_circuit()?, Instant::now()));
                         }
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -565,7 +591,15 @@ impl Grant {
                 pending.circuit = Some(tor.build_circuit()?);
                 return Ok(false);
             }
-            if !tor.circuit_ready(pending.circuit.unwrap(), &self.previous_exits)? { return Ok(false); }
+            match tor.circuit_state(pending.circuit.unwrap(), &self.previous_exits)? {
+                Some(true) => {}
+                Some(false) => return Ok(false),
+                // Tor dropped it after a relay failed: it would never be ready.
+                None => {
+                    pending.circuit = Some(tor.build_circuit()?);
+                    return Ok(false);
+                }
+            }
             if !crate::network::isolated(&self.rotation_firewall)? { return Err(io::Error::other("isolation_lost")); }
             self.plane = Some(Plane::start(
                 &self.token,
@@ -845,6 +879,9 @@ impl Process {
         channel.read_exact(&mut ready)?;
         if &ready == oblivion_gateway::egress::LOGIN_REFUSED {
             return Err(io::Error::other("proxy_login_refused"));
+        }
+        if &ready == oblivion_gateway::egress::SILENT {
+            return Err(io::Error::other("proxy_silent"));
         }
         if &ready != b"{\"ready\":true}\n" {
             return Err(io::Error::other("invalid_ready"));

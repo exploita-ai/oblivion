@@ -32,6 +32,27 @@ enum Endpoint {
 }
 
 impl PasswordRequest {
+    /// A proxy name is looked up before its password is asked: a name that
+    /// leads to no usable address costs no password entry.
+    fn resolved(self) -> Result<Self, &'static str> {
+        self.resolved_with(|host, port| (host, port).to_socket_addrs())
+    }
+
+    fn resolved_with<I: Iterator<Item = SocketAddr>>(
+        self,
+        lookup: impl FnOnce(&str, u16) -> std::io::Result<I>,
+    ) -> Result<Self, &'static str> {
+        let endpoint = match self.endpoint {
+            Endpoint::Hostname(endpoint) => Endpoint::Ip(pin(&endpoint, lookup)?),
+            endpoint => endpoint,
+        };
+        Ok(Self {
+            endpoint,
+            username: self.username,
+            piped: self.piped,
+        })
+    }
+
     /// The OS frontend obtains a password privately, then completes the request.
     /// Prompting and terminal handling do not belong to the portable parser.
     pub fn complete(self, password: Zeroizing<String>) -> Result<Transport, &'static str> {
@@ -64,25 +85,48 @@ impl HostnameRequest {
         self,
         lookup: impl FnOnce(&str, u16) -> std::io::Result<I>,
     ) -> Result<Transport, &'static str> {
-        let port = self.endpoint.port();
-        // An absolute lookup keeps the host resolver from appending search domains.
-        let name = format!("{}.", self.endpoint.host());
-        let endpoint = lookup(&name, port)
-            .map_err(|_| "Could not resolve SOCKS5 proxy hostname")?
-            .find_map(|address| match address {
-                SocketAddr::V4(address)
-                    if Destination::new(&address.ip().to_string(), port).is_ok() =>
-                {
-                    Some(SocketAddrV4::new(*address.ip(), port))
-                }
-                _ => None,
-            })
-            .ok_or("SOCKS5 proxy hostname has no public IPv4 address")?;
         Ok(Transport::Socks5 {
-            endpoint,
+            endpoint: pin(&self.endpoint, lookup)?,
             authentication: self.authentication,
         })
     }
+}
+
+/// A proxy name has no IPv4 address: Oblivion reaches proxies over IPv4.
+pub const NO_IPV4: &str = "This proxy name has no IPv4 address, and Oblivion reaches SOCKS5 proxies over IPv4. Nothing was changed. Give a proxy name or address that has an IPv4 address.";
+/// A proxy name leads only to addresses a name may not use.
+pub const NO_PUBLIC_IPV4: &str = "This proxy name leads only to a private, local or reserved address, and a proxy name must lead to a public one. Nothing was changed. For a proxy on your local network, give its address as a number, as in socks5h://192.168.1.20:1080.";
+/// The lookup of a proxy name failed.
+pub const NOT_FOUND: &str = "Could not look up this proxy name. Nothing was changed. Check the name and this computer's connection, or give the proxy's IPv4 address as a number.";
+
+/// The public IPv4 address a proxy name leads to. Which addresses a name may
+/// use is Destination's rule; this only says why none was found.
+fn pin<I: Iterator<Item = SocketAddr>>(
+    endpoint: &Destination,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<I>,
+) -> Result<SocketAddrV4, &'static str> {
+    let port = endpoint.port();
+    // An absolute lookup keeps the host resolver from appending search domains.
+    let name = format!("{}.", endpoint.host());
+    let answers = lookup(&name, port).map_err(|error| {
+        // Windows answers WSANO_DATA for a name without an address of the
+        // family it asked for, as for an IPv6-only name on an IPv4 network.
+        if cfg!(windows) && error.raw_os_error() == Some(11004) {
+            NO_IPV4
+        } else {
+            NOT_FOUND
+        }
+    })?;
+    let mut ipv4 = false;
+    for address in answers {
+        if let SocketAddr::V4(address) = address {
+            ipv4 = true;
+            if Destination::new(&address.ip().to_string(), port).is_ok() {
+                return Ok(SocketAddrV4::new(*address.ip(), port));
+            }
+        }
+    }
+    Err(if ipv4 { NO_PUBLIC_IPV4 } else { NO_IPV4 })
 }
 
 impl Endpoint {
@@ -137,6 +181,7 @@ pub fn complete(
         Request::Ready(transport) => Ok(transport),
         Request::NeedsResolution(request) => Ok(request.resolve()?),
         Request::NeedsPassword(request) => {
+            let request = request.resolved()?;
             let password = if request.piped {
                 runtime.piped_password()?
             } else {
@@ -288,7 +333,7 @@ fn decode(value: &str) -> Result<Zeroizing<String>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, parse, read_piped};
+    use super::{NO_IPV4, NO_PUBLIC_IPV4, NOT_FOUND, Request, parse, read_piped};
     use oblivion_transport::Transport;
     use std::net::SocketAddr;
 
@@ -349,6 +394,40 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_name_is_checked_before_its_password_is_asked() {
+        let request = || match parse("socks5h://fixture-user@proxy.example.com:5000").unwrap() {
+            Request::NeedsPassword(request) => request,
+            _ => panic!("expected a password request"),
+        };
+        let private = "192.168.1.182:5000".parse().unwrap();
+        assert_eq!(
+            request()
+                .resolved_with(|_, _| Ok(std::iter::once(private)))
+                .err(),
+            Some(NO_PUBLIC_IPV4)
+        );
+        let public = "93.184.216.34:5000".parse().unwrap();
+        let resolved = request()
+            .resolved_with(|host, _| {
+                assert_eq!(host, "proxy.example.com.");
+                Ok(std::iter::once(public))
+            })
+            .unwrap();
+        // The password completes the pinned address without a second lookup.
+        let Transport::Socks5 {
+            endpoint,
+            authentication,
+        } = resolved
+            .complete(zeroize::Zeroizing::new("fixture-pass".into()))
+            .unwrap()
+        else {
+            panic!("expected a SOCKS5 transport")
+        };
+        assert_eq!(endpoint.to_string(), "93.184.216.34:5000");
+        assert_eq!(authentication.unwrap().password.as_str(), "fixture-pass");
+    }
+
+    #[test]
     fn hostname_resolution_rejects_private_answers_and_hides_resolver_errors() {
         let hostname =
             || match parse("socks5h://fixture-user:fixture-pass@proxy.example.com:5000").unwrap() {
@@ -360,7 +439,19 @@ mod tests {
             hostname()
                 .resolve_with(|_, _| Ok(std::iter::once(answer)))
                 .err(),
-            Some("SOCKS5 proxy hostname has no public IPv4 address"),
+            Some(NO_PUBLIC_IPV4),
+        );
+        // A name with IPv6 addresses only, or none, is not a private name.
+        let ipv6 = "[2001:4860:4860::8888]:5000".parse().unwrap();
+        assert_eq!(
+            hostname()
+                .resolve_with(|_, _| Ok(std::iter::once(ipv6)))
+                .err(),
+            Some(NO_IPV4)
+        );
+        assert_eq!(
+            hostname().resolve_with(|_, _| Ok(std::iter::empty())).err(),
+            Some(NO_IPV4)
         );
         assert_eq!(
             hostname()
@@ -368,7 +459,7 @@ mod tests {
                     Err(std::io::Error::other("resolver included proxy.example.com"))
                 })
                 .err(),
-            Some("Could not resolve SOCKS5 proxy hostname"),
+            Some(NOT_FOUND),
         );
         assert!(matches!(
             parse("socks5://fixture-user@proxy.example.com:5000"),

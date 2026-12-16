@@ -46,7 +46,8 @@ export const nativeStatus = z.object({
   ephemeral_session_bytes: z.number().nonnegative().optional(),
   system: z.object({ os: z.string(), architecture: z.string(), cpu: z.string(), cores: z.number(), memory_total: z.number(), memory_available: z.number() }).optional(),
   network_status: z.object({
-    label: z.enum(["NOT STARTED", "CONNECTING", "TOR READY", "SOCKS5 READY", "OFFLINE", "OFFLINE · NO NETWORK DEVICE", "STATUS UNKNOWN"]),
+    // Every label the controller's route_label and status can send.
+    label: z.enum(["NOT STARTED", "CONNECTING", "TOR READY", "SOCKS5 READY", "OFFLINE", "OFFLINE · NO NETWORK DEVICE", "PROXY LOGIN REFUSED", "STATUS UNKNOWN"]),
     direct_blocked: z.boolean(),
     host_link: z.enum(["CONNECTED", "OFFLINE", "STATUS UNKNOWN"]),
     age_ms: z.number().nonnegative(),

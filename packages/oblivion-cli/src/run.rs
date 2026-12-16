@@ -131,6 +131,27 @@ impl<T> Options<T> {
     }
 }
 
+/// A launch or change that names a saved proxy checks the name before it
+/// asks for a Safe password or announces anything, so a mistyped name costs
+/// nothing. Oblivion must be unlocked: the profiles live in its archive.
+pub fn require_proxy_profile<R: Runtime>(
+    runtime: &mut R,
+    name: &str,
+) -> crate::controller::Result<()> {
+    if crate::proxy_profiles::listed(runtime)?
+        .entries
+        .iter()
+        .any(|entry| entry.name == name)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "There is no saved proxy named {}. Nothing was changed. oblivion proxy list shows the saved ones. (proxy_profile_not_found)",
+        crate::file_review::shown(name)
+    )
+    .into())
+}
+
 #[path = "run_runtime.rs"]
 mod runtime;
 pub use runtime::{Context, NEW_PASSWORD_GUIDANCE, Notice, OpenMode, PASSWORD_MINIMUM, Runtime, cleanup, execute, free_slot, open_existing, start_agent};

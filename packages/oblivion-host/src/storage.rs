@@ -449,7 +449,7 @@ fn ephemeral_child_id() -> Result<Option<String>> {
     read_nonce(&runtime_record("ephemeral-child"))
 }
 
-fn ephemeral_session() -> Result<bool> {
+pub(crate) fn ephemeral_session() -> Result<bool> {
     Ok(Path::new(&scope::path(EPHEMERAL)).try_exists().map_err(|_| Error("ephemeral_check_failed"))?
         || ephemeral_child_id()?.is_some())
 }
@@ -1863,6 +1863,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 Ok(None) => false,
                 Err(_) => true,
             };
+            let network_status =
+                network_observation(session_info()?.as_ref().map(|(_, mode)| mode.as_str()));
+            let in_use = matches!(network_status.label.as_str(), "TOR READY" | "SOCKS5 READY");
             let status = Status {
                 slot: scope::current(),
                 app_open: mode != MountMode::Closed,
@@ -1880,9 +1883,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                     let mut roots: Vec<_> = branch_latches()?.into_iter().map(|entry| entry.0).collect();
                     roots.sort(); roots.dedup(); roots
                 },
-                network_status: network_observation(
-                    session_info()?.as_ref().map(|(_, mode)| mode.as_str()),
-                ),
+                network_status,
                 session_mode: session_info()?.map(|(_, mode)| visible_session_mode(mode)),
                 active_session: session_info()?.map(|(id, _)| id),
                 safe_access: crate::safe_access_store::status(mode != MountMode::Closed)?,
@@ -1967,6 +1968,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                         saved: saved.metadata(),
                         selected: selected.as_ref().unwrap_or(&saved).metadata(),
                         temporary: selected.is_some(),
+                        // The gateway runs the selected transport whenever it
+                        // is ready; otherwise no route carries this Safe.
+                        in_use: in_use.then(|| selected.as_ref().unwrap_or(&saved).metadata()),
                     })
                 },
             };
@@ -2269,8 +2273,15 @@ impl Config {
         )?;
         // An offline native VM has no network device. Changing a label cannot
         // attach an uplink or restart active agent processes behind the user.
-        require(access == Access::Offline || !runtime_record("native-offline").exists(),
-            "close_offline_safe_before_enabling_network")?;
+        // Closing a RAM-only Safe discards it, so it cannot reopen online.
+        require(
+            access == Access::Offline || !runtime_record("native-offline").exists(),
+            if ephemeral_session()? {
+                "ram_safe_opened_offline"
+            } else {
+                "close_offline_safe_before_enabling_network"
+            },
+        )?;
         let gateway = crate::gateway::state()?;
         if gateway == "active" {
             if let Some((id, _)) = session_info()?.filter(|(_, mode)| mode == "agent") {
@@ -2360,6 +2371,12 @@ impl Config {
             "general_not_writable",
         )?;
         require(!session_info()?.is_some_and(|(_, mode)| mode == "starting"), "agent_starting")?;
+        // A persistent Safe keeps the choice for its next online opening. A
+        // RAM-only one has no next opening, and this one has no network device.
+        require(
+            !(runtime_record("native-offline").exists() && ephemeral_session()?),
+            "ram_safe_opened_offline",
+        )?;
         let (saved, _) = transport_profiles()?;
         let profile = match command {
             egress::Command::Save { transport } | egress::Command::Select { transport } => {
@@ -5493,8 +5510,20 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
         .is_ok_and(|status| status.current == Access::Offline)
     {
         "OFFLINE"
-    } else if !observed.ready && observed.proxy_refused {
+    } else {
+        route_label(&observed)
+    }
+    .into();
+    result
+}
+
+/// What the gateway's route does for an online Safe.
+fn route_label(observed: &crate::gateway::Observation) -> &'static str {
+    if !observed.ready && observed.proxy_refused {
         "PROXY LOGIN REFUSED"
+    } else if !observed.ready && observed.blocked {
+        // A failed change holds the route shut: nothing is connecting.
+        "OFFLINE"
     } else if !observed.ready {
         "CONNECTING"
     } else if observed.tor {
@@ -5502,8 +5531,6 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
     } else {
         "SOCKS5 READY"
     }
-    .into();
-    result
 }
 
 #[derive(Serialize)]
@@ -5765,6 +5792,43 @@ mod share_metadata_tests {
             endpoint: "192.0.2.20:1080".parse().unwrap(), authentication: None,
         }).unwrap();
         assert_eq!(share_proxy_requirement(Some(&socks), Some("Research proxy")), Some("SOCKS5 proxy".into()));
+    }
+}
+
+#[cfg(test)]
+mod route_label_tests {
+    use super::route_label;
+
+    #[test]
+    fn a_route_held_shut_after_a_failed_change_is_offline_not_connecting() {
+        let observed = |ready, refused, blocked, tor| crate::gateway::Observation {
+            ready,
+            isolated: true,
+            tor,
+            age_ms: 0,
+            tor_progress: Some(100),
+            proxy_refused: refused,
+            proxy_silent: false,
+            blocked,
+        };
+        assert_eq!(route_label(&observed(false, false, true, true)), "OFFLINE");
+        assert_eq!(
+            route_label(&observed(false, false, false, true)),
+            "CONNECTING"
+        );
+        // The login refusal names its cause even on a route held shut.
+        assert_eq!(
+            route_label(&observed(false, true, true, false)),
+            "PROXY LOGIN REFUSED"
+        );
+        assert_eq!(
+            route_label(&observed(true, false, false, true)),
+            "TOR READY"
+        );
+        assert_eq!(
+            route_label(&observed(true, false, false, false)),
+            "SOCKS5 READY"
+        );
     }
 }
 

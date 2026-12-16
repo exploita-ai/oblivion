@@ -356,6 +356,26 @@ fn a_change_that_leaves_a_safe_without_a_connection_is_not_a_success() {
             label == "OFFLINE · NO NETWORK DEVICE"
         );
     }
+    // An agent started offline keeps a new transport for its next online
+    // opening, and says so even while its policy is offline.
+    let after = json!({"network_status":{"label":"OFFLINE · NO NETWORK DEVICE"},"safe_access":{"current":"offline"}}).to_string();
+    for (opened, noted) in [
+        (agent_state("persistent"), true),
+        (state("persistent", true), false),
+    ] {
+        let mut runtime = Runtime::new(vec![opened, String::new(), after.clone()]);
+        let mut diagnostics = vec![];
+        let command = network::parse(&args(&["set", "--safe", "GB", "--tor"])).unwrap();
+        assert_eq!(
+            network::execute(&mut runtime, command, &mut vec![], &mut diagnostics).unwrap(),
+            0
+        );
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert_eq!(
+            diagnostics.contains("opened without a network device, so it stays offline"),
+            noted
+        );
+    }
 }
 
 #[test]

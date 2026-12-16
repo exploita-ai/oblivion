@@ -378,6 +378,56 @@ async fn a_probe_tells_a_refused_login_from_a_proxy_that_does_not_answer() {
     assert!(!probes.refused() && probes.due(now));
 }
 
+#[tokio::test]
+async fn a_probe_tells_a_proxy_that_never_answers_from_one_that_is_down() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+        unreachable!()
+    };
+    // It takes the connection and keeps it open without a byte.
+    let held = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        drop(stream);
+    });
+    let within = Duration::from_millis(300);
+    let silent = check(address, None, within).await.unwrap_err();
+    assert_eq!(silent.to_string(), "proxy_silent");
+    assert!(!refused_login(&silent));
+    held.abort();
+    // Nothing listens there any more: down, not silent.
+    let down = check(address, None, within).await.unwrap_err();
+    assert_ne!(down.to_string(), "proxy_silent");
+    assert_eq!(SILENT.len(), b"{\"ready\":true}\n".len());
+    assert_ne!(SILENT, LOGIN_REFUSED);
+}
+
+#[test]
+fn a_start_reports_a_silent_proxy_after_three_checks_and_a_change_at_once() {
+    let now = Instant::now();
+    let mut probes = ProbeSchedule::default();
+    // One slow answer is not yet a fault.
+    probes.record_silent(now, false);
+    probes.record_silent(now, false);
+    assert!(!probes.silent() && !probes.ready() && !probes.refused());
+    assert!(probes.due(now + ProbeSchedule::FIRST_RETRY * 2));
+    probes.record_silent(now, false);
+    assert!(probes.silent());
+    // Any other outcome ends the run of silent checks.
+    probes.record(false, now);
+    assert!(!probes.silent());
+    probes.record_silent(now, false);
+    probes.record_silent(now, false);
+    probes.record_refused(now);
+    probes.record_silent(now, false);
+    assert!(!probes.silent());
+    // A transport change checks once and fails on that check.
+    probes.record_silent(now, true);
+    assert!(probes.silent());
+    probes.recheck();
+    assert!(!probes.silent() && probes.due(now));
+}
+
 #[test]
 fn an_idle_working_proxy_is_checked_rarely_and_a_failing_one_with_backoff() {
     let start = Instant::now();

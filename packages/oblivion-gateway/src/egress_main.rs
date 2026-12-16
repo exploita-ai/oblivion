@@ -69,6 +69,13 @@ async fn run() -> io::Result<()> {
                         .write_all(oblivion_gateway::egress::LOGIN_REFUSED)
                         .await?;
                 }
+                // So is a proxy that took the connection and never answered.
+                Err(error) if error.to_string() == "proxy_silent" => {
+                    control
+                        .get_mut()
+                        .write_all(oblivion_gateway::egress::SILENT)
+                        .await?;
+                }
                 Err(error) => return Err(error),
             }
             return Ok(());

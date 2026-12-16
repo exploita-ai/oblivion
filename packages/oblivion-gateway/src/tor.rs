@@ -202,12 +202,14 @@ impl Tor {
             .filter(|id| *id != 0).ok_or_else(|| io::Error::other("circuit_build_failed"))
     }
 
-    pub fn circuit_ready(&self, id: u32, excluded: &std::collections::BTreeSet<String>) -> io::Result<bool> {
-        let status = circuits(&information("circuit-status")?)?;
-        if status.iter().any(|circuit| circuit.exit.as_ref().is_some_and(|exit| excluded.contains(exit))) {
-            return Err(io::Error::other("previous_exit_reused"));
-        }
-        Ok(status.iter().any(|circuit| circuit.id == id && circuit.built && circuit.exit.is_some()))
+    /// Whether the circuit is built through a valid exit, or None once Tor
+    /// no longer lists it: it failed at a relay or closed, and never will be.
+    pub fn circuit_state(
+        &self,
+        id: u32,
+        excluded: &std::collections::BTreeSet<String>,
+    ) -> io::Result<Option<bool>> {
+        circuit_state(&circuits(&information("circuit-status")?)?, id, excluded)
     }
 
     pub fn snapshot(&self, stop: bool) -> io::Result<State> {
@@ -223,6 +225,26 @@ impl Tor {
 }
 
 struct Circuit { id: u32, built: bool, exit: Option<String> }
+
+fn circuit_state(
+    status: &[Circuit],
+    id: u32,
+    excluded: &std::collections::BTreeSet<String>,
+) -> io::Result<Option<bool>> {
+    if status.iter().any(|circuit| {
+        circuit
+            .exit
+            .as_ref()
+            .is_some_and(|exit| excluded.contains(exit))
+    }) {
+        return Err(io::Error::other("previous_exit_reused"));
+    }
+    // GETINFO circuit-status omits circuits already marked for close.
+    Ok(status
+        .iter()
+        .find(|circuit| circuit.id == id)
+        .map(|circuit| circuit.built && circuit.exit.is_some()))
+}
 
 fn circuits(lines: &[String]) -> io::Result<Vec<Circuit>> {
     lines.iter().map(|line| {
@@ -460,7 +482,9 @@ fn bootstrap_progress(lines: &[String]) -> io::Result<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientAuth, bootstrap_progress, circuits, read_information, read_line};
+    use super::{
+        ClientAuth, bootstrap_progress, circuit_state, circuits, read_information, read_line,
+    };
 
     #[test]
     fn information_accepts_inline_and_multiline_values_without_losing_a_single_circuit_or_stream() {
@@ -508,6 +532,36 @@ mod tests {
         assert!(parsed[1..].iter().all(|circuit| circuit.exit.is_none()));
         assert!(circuits(&["1 BUILT $a,$b,$bad PURPOSE=GENERAL".into()]).is_err());
         assert!(circuits(&["invalid BUILT PURPOSE=GENERAL".into()]).is_err());
+    }
+
+    #[test]
+    fn a_circuit_that_tor_no_longer_lists_is_reported_gone_not_pending() {
+        let path = format!(
+            "${}~guard,${}~middle,${}~exit",
+            "A".repeat(40),
+            "B".repeat(40),
+            "C".repeat(40)
+        );
+        let status = circuits(&[
+            format!("42 BUILT {path} PURPOSE=GENERAL"),
+            "44 LAUNCHED PURPOSE=GENERAL".to_owned(),
+            format!("45 GUARD_WAIT {path} PURPOSE=GENERAL"),
+        ])
+        .unwrap();
+        let none = Default::default();
+        assert_eq!(circuit_state(&status, 42, &none).unwrap(), Some(true));
+        assert_eq!(circuit_state(&status, 44, &none).unwrap(), Some(false));
+        assert_eq!(circuit_state(&status, 45, &none).unwrap(), Some(false));
+        // Failed or closed: GETINFO circuit-status no longer lists it.
+        assert_eq!(circuit_state(&status, 43, &none).unwrap(), None);
+        assert_eq!(circuit_state(&[], 43, &none).unwrap(), None);
+        let previous = [format!("${}", "C".repeat(40))].into();
+        assert_eq!(
+            circuit_state(&status, 44, &previous)
+                .unwrap_err()
+                .to_string(),
+            "previous_exit_reused"
+        );
     }
 
     #[test]

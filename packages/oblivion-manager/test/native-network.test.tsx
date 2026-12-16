@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 import { createSignal } from "solid-js"
-import { nativePreview } from "../src/native-control"
+import { nativePreview, nativeStatus } from "../src/native-control"
 import { NativeNetwork, NativeNetworkIndicator, scopedNetworkObservation, type NetworkObservation } from "../src/native-network"
 import { SafeManager } from "../src/safe-manager"
 
@@ -352,4 +352,12 @@ test.each([[80, 24], [48, 24]])("saved proxies can be chosen, added and removed 
     await shows(app, "Pasted")
     expect(commands.at(-1)).toEqual(["proxy", "add", "Pasted"])
   } finally { await app.dispose() }
+})
+
+test("a proxy that refused the login is a network status, not an unreadable one", async () => {
+  const runtime = nativePreview(() => {})
+  await runtime.run(["unlock"])
+  const state = await runtime.status()
+  const refused = { ...state, network_status: { label: "PROXY LOGIN REFUSED", direct_blocked: true, host_link: "CONNECTED", age_ms: 0 } }
+  expect(nativeStatus.parse(refused).network_status?.label).toBe("PROXY LOGIN REFUSED")
 })

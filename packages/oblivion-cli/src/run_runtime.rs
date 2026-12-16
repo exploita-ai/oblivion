@@ -37,6 +37,11 @@ pub enum Notice<'a> {
     IncompleteStorageDiscarded,
     BackingRepairReview,
     BackingRepaired,
+    /// A network route chosen on launch is saved with the Safe.
+    TransportSaved {
+        safe: &'a str,
+        route: &'a str,
+    },
 }
 
 impl Notice<'_> {
@@ -59,12 +64,10 @@ impl Notice<'_> {
                 "Creating the encrypted archive that holds your Safes: up to {:.1} GB.",
                 bytes as f64 / 1e9
             )?,
-            Self::StorageCreated => {
-                writeln!(
-                    output,
-                    "Encrypted archive created. Oblivion asks for its password whenever it is locked."
-                )?
-            }
+            Self::StorageCreated => writeln!(
+                output,
+                "Encrypted archive created. Oblivion asks for its password whenever it is locked."
+            )?,
             Self::KeptOpen(mode) => writeln!(
                 output,
                 "{}It stays open until you run oblivion lock or the automatic lock closes it.",
@@ -91,6 +94,10 @@ impl Notice<'_> {
             Self::BackingRepaired => {
                 writeln!(output, "Storage backing repaired. Oblivion remains locked.")?
             }
+            Self::TransportSaved { safe, route } => writeln!(
+                output,
+                "Safe {safe} now uses {route}, also the next times it opens. Change it with oblivion network set --safe {safe}."
+            )?,
         }
         Ok(())
     }
@@ -225,13 +232,22 @@ fn retry_occupied_slot<R: Runtime>(
         || current.recovery_required
         || id.is_some_and(|id| {
             !current.sessions.iter().any(|safe| safe == id)
-                || current.open_sessions.iter().any(|safe| safe.id.as_deref() == Some(id))
+                || current
+                    .open_sessions
+                    .iter()
+                    .any(|safe| safe.id.as_deref() == Some(id))
         })
         || !current.open_sessions.iter().any(|safe| {
             safe.slot == slot
                 && !safe.recovery_required
-                && matches!(safe.mode.as_deref(), Some("starting" | "documents" | "agent"))
-                && safe.id.as_deref().is_some_and(oblivion_wire::control::valid_id)
+                && matches!(
+                    safe.mode.as_deref(),
+                    Some("starting" | "documents" | "agent")
+                )
+                && safe
+                    .id
+                    .as_deref()
+                    .is_some_and(oblivion_wire::control::valid_id)
         })
     {
         return None;
@@ -341,10 +357,47 @@ pub fn execute<R: Runtime>(
         .find(|opened| opened.id == existing && existing.is_some())
     {
         if opened.mode.as_deref() == Some("starting") {
-            return Err("Safe is still starting. Wait for it to finish, or close it and retry.".into());
+            return Err(
+                "Safe is still starting. Wait for it to finish, or close it and retry.".into(),
+            );
         }
         let id = existing.as_deref().ok_or("Safe failed to open")?;
-        if options.transport.is_some() || options.proxy_profile.is_some() {
+        // A RAM-only Safe opened without a network device cannot go online
+        // by any change: closing it discards it. Say so, not network set.
+        let ram_only = state.app_mode != AppMode::Persistent
+            || state
+                .agent_safes
+                .iter()
+                .any(|safe| safe.id == id && safe.ephemeral);
+        let wanted = options
+            .policy
+            .map(oblivion_transport::policy::Access::parse)
+            .transpose()?;
+        let network_requested = options.transport.is_some() || options.proxy_profile.is_some();
+        let current = if (network_requested && ram_only) || (!network_requested && wanted.is_some())
+        {
+            Some(current_network(runtime, opened.slot, id)?)
+        } else {
+            None
+        };
+        // An agent VM started offline has no network device; a Documents
+        // VM shows the same label but its agent starts with one.
+        if let Some((access, label)) = &current
+            && opened.mode.as_deref() == Some("agent")
+            && label == "OFFLINE · NO NETWORK DEVICE"
+            && (network_requested
+                || wanted.is_some_and(|wanted| {
+                    wanted != *access && wanted != oblivion_transport::policy::Access::Offline
+                }))
+        {
+            return Err(if ram_only {
+                "ram_safe_opened_offline"
+            } else {
+                "close_offline_safe_before_enabling_network"
+            }
+            .into());
+        }
+        if network_requested {
             return Err(format!(
                 "This Safe is already open, so its network cannot change here. Use oblivion network set --safe {} with --tor, -x or --proxy-profile.",
                 state.shown_name(id)
@@ -352,9 +405,8 @@ pub fn execute<R: Runtime>(
             .into());
         }
         // The policy it already has is no change: the agent starts.
-        if let Some(policy) = options.policy
-            && current_access(runtime, opened.slot, id)?
-                != oblivion_transport::policy::Access::parse(policy)?
+        if let (Some(policy), Some(wanted), Some((access, _))) = (options.policy, wanted, &current)
+            && wanted != *access
         {
             return Err(format!(
                 "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe {} --policy {}.",
@@ -372,13 +424,20 @@ pub fn execute<R: Runtime>(
             &options.argv,
         );
     }
+    // A mistyped proxy name is said before any Safe password is asked.
+    if let Some(name) = options.proxy_profile.as_deref() {
+        crate::run::require_proxy_profile(runtime, name)?;
+    }
     let slot = free_slot(runtime, &state)?;
     let created = existing.is_none() && !options.ephemeral && state.app_mode == AppMode::Persistent;
     let (slot, id) = if let Some(id) = existing {
         (open_existing_for(runtime, &state, slot, &id, true)?, id)
     } else {
         let (operation, secret) = if created {
-            (Operation::CreatePrepareAgent, runtime.new_password("New Safe password")?)
+            (
+                Operation::CreatePrepareAgent,
+                runtime.new_password("New Safe password")?,
+            )
         } else {
             (Operation::PrepareAgentEphemeral, Zeroizing::default())
         };
@@ -407,6 +466,7 @@ pub fn execute<R: Runtime>(
     let network_requested = options.transport.is_some() || options.proxy_profile.is_some();
     let reopened = !created && state.sessions.iter().any(|known| known == &id);
     let result = (|| {
+        let mut shown = state.shown_name(&id);
         if created {
             let rename = oblivion_wire::session_title::Rename {
                 id: id.clone(),
@@ -415,9 +475,20 @@ pub fn execute<R: Runtime>(
                     |name| crate::controller::saved_name(&name),
                 ),
             };
-            safe_call(runtime, slot, &id, Operation::RenameSession, &serde_json::to_vec(&rename)?)?;
-            runtime.notice(Notice::SafeCreated { id: &id, title: &rename.title })?;
+            safe_call(
+                runtime,
+                slot,
+                &id,
+                Operation::RenameSession,
+                &serde_json::to_vec(&rename)?,
+            )?;
+            runtime.notice(Notice::SafeCreated {
+                id: &id,
+                title: &rename.title,
+            })?;
+            shown = crate::file_review::shown(&rename.title);
         }
+        let persistent = state.app_mode == AppMode::Persistent;
         // A proxy or Tor named here would go unused by a Safe saved as
         // offline: it opens without network. Refuse before anything changes.
         if reopened
@@ -432,7 +503,11 @@ pub fn execute<R: Runtime>(
             .into());
         }
         if let Some(transport) = options.transport.take() {
-            let command = if state.app_mode == AppMode::Persistent {
+            let route = match &transport {
+                Transport::Tor {} => "Tor".to_owned(),
+                Transport::Socks5 { endpoint, .. } => format!("the proxy {endpoint}"),
+            };
+            let command = if persistent {
                 oblivion_transport::egress::Command::Save { transport }
             } else {
                 oblivion_transport::egress::Command::Select { transport }
@@ -444,8 +519,15 @@ pub fn execute<R: Runtime>(
                 Operation::Egress,
                 &Zeroizing::new(serde_json::to_vec(&command)?),
             )?;
+            if persistent {
+                runtime.notice(Notice::TransportSaved {
+                    safe: &shown,
+                    route: &route,
+                })?;
+            }
         }
         if let Some(name) = options.proxy_profile.take() {
+            let route = format!("the saved proxy {}", crate::file_review::shown(&name));
             let command = oblivion_transport::proxy_profiles::Command::Select { name };
             safe_call(
                 runtime,
@@ -454,6 +536,12 @@ pub fn execute<R: Runtime>(
                 Operation::ProxyProfiles,
                 &serde_json::to_vec(&command)?,
             )?;
+            if persistent {
+                runtime.notice(Notice::TransportSaved {
+                    safe: &shown,
+                    route: &route,
+                })?;
+            }
         }
         if let Some(policy) = options.policy {
             let command = oblivion_transport::policy::Command {
@@ -487,13 +575,28 @@ fn current_access<R: Runtime>(
     slot: R::Slot,
     id: &str,
 ) -> Result<oblivion_transport::policy::Access> {
+    Ok(current_network(runtime, slot, id)?.0)
+}
+
+/// An open Safe's policy and the label of its route.
+fn current_network<R: Runtime>(
+    runtime: &mut R,
+    slot: R::Slot,
+    id: &str,
+) -> Result<(oblivion_transport::policy::Access, String)> {
     #[derive(serde::Deserialize)]
     struct Status {
         safe_access: Access,
+        #[serde(default)]
+        network_status: Option<Network>,
     }
     #[derive(serde::Deserialize)]
     struct Access {
         current: oblivion_transport::policy::Access,
+    }
+    #[derive(serde::Deserialize)]
+    struct Network {
+        label: String,
     }
     let status = runtime.request(Call {
         operation: Operation::Status,
@@ -503,7 +606,13 @@ fn current_access<R: Runtime>(
         secret: &[],
     })?;
     let status: Status = serde_json::from_str(&status).map_err(|_| "invalid_network_status")?;
-    Ok(status.safe_access.current)
+    Ok((
+        status.safe_access.current,
+        status
+            .network_status
+            .map(|network| network.label)
+            .unwrap_or_default(),
+    ))
 }
 
 pub fn cleanup<R: Runtime, T>(

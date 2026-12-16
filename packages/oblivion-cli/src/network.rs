@@ -212,6 +212,10 @@ pub fn execute<R: run::Runtime>(
         return Err("invalid_safe_id".into());
     }
     let changed = command.change.is_some();
+    let transport_changed = matches!(
+        command.change,
+        Some(Change::Transport(_) | Change::Profile(_))
+    );
     if let Some(change) = command.change {
         let save = state.app_mode == AppMode::Persistent;
         let (operation, body) = match change {
@@ -237,17 +241,7 @@ pub fn execute<R: run::Runtime>(
             }
             Change::Profile(name) => {
                 // Say that the profile is missing before announcing a change.
-                if !crate::proxy_profiles::listed(runtime)?
-                    .entries
-                    .iter()
-                    .any(|entry| entry.name == name)
-                {
-                    return Err(format!(
-                        "There is no saved proxy named {}. Nothing was changed. oblivion proxy list shows the saved ones. (proxy_profile_not_found)",
-                        crate::file_review::shown(&name)
-                    )
-                    .into());
-                }
+                run::require_proxy_profile(runtime, &name)?;
                 writeln!(
                     diagnostics,
                     "Changing transport for Safe {}. Its active network requests will be interrupted.",
@@ -415,10 +409,12 @@ pub fn execute<R: run::Runtime>(
         )?;
         return Ok(1);
     }
-    // Saved, but this opening has no network device to use it.
+    // Saved, but this opening has no network device to use it. A transport
+    // chosen for an agent started offline waits for its next online opening.
     if changed
         && status.network_status.label == "OFFLINE · NO NETWORK DEVICE"
-        && !matches!(status.safe_access.current, Access::Offline)
+        && ((transport_changed && opened.mode.as_deref() == Some("agent"))
+            || !matches!(status.safe_access.current, Access::Offline))
     {
         writeln!(
             diagnostics,

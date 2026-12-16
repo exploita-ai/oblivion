@@ -56,6 +56,9 @@ struct Status {
     /// The proxy answered and refused the configured login.
     #[serde(default)]
     refused: bool,
+    /// The proxy accepted the connection and did not answer.
+    #[serde(default)]
+    silent: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -68,6 +71,12 @@ pub struct Observation {
     pub tor_progress: Option<u8>,
     #[serde(default)]
     pub proxy_refused: bool,
+    #[serde(default)]
+    pub proxy_silent: bool,
+    /// A transport change failed: the gateway holds this Safe's route shut
+    /// until another change succeeds. Nothing is waiting to connect.
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +88,8 @@ struct Observed {
     tor_progress: Option<u8>,
     #[serde(default)]
     proxy_refused: bool,
+    #[serde(default)]
+    proxy_silent: bool,
 }
 
 pub fn observation() -> Result<Observation> {
@@ -242,11 +253,15 @@ pub fn change_transport(transport: &Transport) -> Result<()> {
             .map_err(|_| Error("invalid_gateway_status"))?;
         require(status.configured && status.active == active, "gateway_state_mismatch")?;
         require(status.ok || !status.refused, "proxy_login_refused")?;
+        require(status.ok || !status.silent, "proxy_not_answering")?;
         Ok(status.ok)
     })();
+    // A confirmed failure names the transport that was chosen: a Tor that
+    // did not connect in time is not a proxy to check.
     match result {
         Ok(true) => Ok(()),
-        Err(Error("proxy_login_refused")) => Err(Error("proxy_login_refused")),
+        Err(Error(code @ ("proxy_login_refused" | "proxy_not_answering"))) => Err(Error(code)),
+        Ok(false) if matches!(transport, Transport::Tor {}) => Err(Error("tor_change_timeout")),
         Ok(false) => Err(Error("transport_change_blocked")),
         Err(error) => { destroy()?; Err(error) }
     }
@@ -379,6 +394,8 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         age_ms: observed_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
                         tor_progress: observed.tor_progress.filter(|value| *value <= 100),
                         proxy_refused: observed.proxy_refused,
+                        proxy_silent: observed.proxy_silent,
+                        blocked: transport_failed,
                     };
                     send(
                         &mut Channel::new(&client, Duration::from_secs(2)),
@@ -433,20 +450,25 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     checked = Instant::now();
                     network_ready = status.ok && observed.isolated && observed.ready;
                     let refused = !status.ok && observed.proxy_refused;
+                    let silent = !status.ok && observed.proxy_silent;
                     send(&mut Channel::new(&client, Duration::from_secs(5)),
-                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active,"refused":refused}))
+                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active,"refused":refused,"silent":silent}))
                             .map_err(|_| Error("gateway_encode_failed"))?)?;
                     continue;
                 }
                 if matches!(request, Request::Check {} | Request::Grant { .. })
                     && (!network_ready || observed_at.elapsed() > Duration::from_secs(10))
                 {
+                    // A refused login or a silent proxy will not connect
+                    // however long a start waits: say so at once.
+                    let current = observed_at.elapsed() <= Duration::from_secs(10);
                     send(
                         &mut Channel::new(&client, Duration::from_secs(5)),
-                        if observed.proxy_refused
-                            && observed_at.elapsed() <= Duration::from_secs(10)
-                        {
+                        if observed.proxy_refused && current {
                             b"{\"ok\":false,\"configured\":true,\"active\":false,\"refused\":true}"
+                                .as_slice()
+                        } else if observed.proxy_silent && current {
+                            b"{\"ok\":false,\"configured\":true,\"active\":false,\"silent\":true}"
                                 .as_slice()
                         } else {
                             b"{\"ok\":false,\"configured\":true,\"active\":false}".as_slice()
@@ -600,6 +622,7 @@ fn configured(stream: &mut Channel<'_>, active: bool) -> Result<()> {
     let status: Status =
         serde_json::from_slice(&receive(stream)?).map_err(|_| Error("invalid_gateway_status"))?;
     require(status.ok || !status.refused, "proxy_login_refused")?;
+    require(status.ok || !status.silent, "proxy_not_answering")?;
     require(status.ok, "gateway_not_ready")?;
     require(
         status.configured && status.active == active,

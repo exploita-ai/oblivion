@@ -412,6 +412,79 @@ fn stopping_a_long_wait_closes_the_safe_this_command_opened() {
 }
 
 #[test]
+fn stopping_a_workspace_that_waits_for_its_route_closes_the_safe_it_opened() {
+    let mut closed = active();
+    closed["open_sessions"] = json!([]);
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::OpenDocuments, ""),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        response(Operation::CloseIdle, ""),
+    ]);
+    runtime.advance = Some(Duration::from_secs(20));
+    runtime.stop_at = Some(Duration::from_secs(60));
+    let options = oblivion_cli::shell::Options {
+        safe: "GB".into(),
+        policy: None,
+    };
+    let error = oblivion_cli::shell::execute(&mut runtime, options, true).unwrap_err();
+    assert_eq!(error.to_string(), "stopped");
+    runtime.finished();
+    assert_eq!(
+        runtime.events,
+        [
+            "password:Safe password",
+            "waiting",
+            "wait:500",
+            "wait:500",
+            "still-waiting",
+            "wait:500"
+        ]
+    );
+    assert_eq!(runtime.sent.last().unwrap().expected.as_deref(), Some(ID));
+
+    // A proxy that takes the connection and never answers ends the wait with
+    // its reason, and the Safe this command opened is closed.
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::OpenDocuments, ""),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "proxy_not_answering"),
+        response(Operation::CloseIdle, ""),
+    ]);
+    let options = oblivion_cli::shell::Options {
+        safe: "GB".into(),
+        policy: None,
+    };
+    let error = oblivion_cli::shell::execute(&mut runtime, options, true).unwrap_err();
+    assert_eq!(error.to_string(), "proxy_not_answering");
+    runtime.finished();
+
+    // Ctrl+C on a Workspace for a Safe that was already open does not claim
+    // to close it: that Safe belongs to whoever opened it.
+    let mut runtime = Runtime::new(vec![
+        status(&active()),
+        status(&active()),
+        rejected(Operation::StartAgent, "gateway_not_ready"),
+        rejected(Operation::StartAgent, "proxy_not_answering"),
+        response(Operation::CloseIdle, ""),
+    ]);
+    runtime.stop_at = Some(Duration::ZERO);
+    let options = oblivion_cli::shell::Options {
+        safe: "GB".into(),
+        policy: None,
+    };
+    let error = oblivion_cli::shell::execute(&mut runtime, options, true).unwrap_err();
+    assert_eq!(error.to_string(), "proxy_not_answering");
+    assert!(!runtime.interruptible);
+    runtime.finished();
+}
+
+#[test]
 fn protected_start_retries_short_contention_on_the_same_safe() {
     let mut runtime = Runtime::new(vec![
         rejected(Operation::StartAgent, "gateway_not_ready"),
@@ -570,4 +643,196 @@ fn the_policy_an_open_safe_already_has_starts_the_agent_and_another_is_refused()
     );
     runtime.finished();
     assert!(runtime.attached.is_none());
+}
+
+#[test]
+fn a_missing_proxy_profile_is_said_before_the_safe_password() {
+    let mut closed = active();
+    closed["open_sessions"] = json!([]);
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::ProxyProfiles, json!({"entries": []}).to_string()),
+    ]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "--proxy-profile", "nope", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "There is no saved proxy named \"nope\". Nothing was changed. oblivion proxy list shows the saved ones. (proxy_profile_not_found)"
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty());
+}
+
+#[test]
+fn a_route_chosen_on_launch_says_that_the_safe_keeps_it() {
+    let mut closed = active();
+    closed["open_sessions"] = json!([]);
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(Operation::PrepareAgent, ""),
+        response(Operation::Egress, ""),
+        response(Operation::SafeAccess, ""),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&[
+            "--safe",
+            "GB",
+            "-x",
+            "socks5h://192.0.2.1:1080",
+            "--policy",
+            "open-internet",
+            "claude",
+        ]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    assert_eq!(
+        runtime.events,
+        [
+            "password:Safe password",
+            "saved:\"GB\":the proxy 192.0.2.1:1080"
+        ]
+    );
+    let mut line = Vec::new();
+    run::Notice::TransportSaved {
+        safe: "\"GB\"",
+        route: "the proxy 192.0.2.1:1080",
+    }
+    .write(&mut line)
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(line).unwrap(),
+        "Safe \"GB\" now uses the proxy 192.0.2.1:1080, also the next times it opens. Change it with oblivion network set --safe \"GB\".\n"
+    );
+
+    // A saved proxy is named by its profile; a temporary choice says nothing.
+    let mut runtime = Runtime::new(vec![
+        status(&closed),
+        status(&closed),
+        response(
+            Operation::ProxyProfiles,
+            json!({"entries": [{"name": "office", "transport": {"mode": "socks5", "endpoint": "192.0.2.1:1080", "authenticated": false}, "temporary": false}]}).to_string(),
+        ),
+        response(Operation::PrepareAgent, ""),
+        response(Operation::ProxyProfiles, ""),
+        response(Operation::SafeAccess, ""),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&[
+            "--safe",
+            "GB",
+            "--proxy-profile",
+            "office",
+            "--policy",
+            "open-internet",
+            "claude",
+        ]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    assert_eq!(
+        runtime.events.last().unwrap(),
+        "saved:\"GB\":the saved proxy \"office\""
+    );
+    let readonly = state("read-only");
+    let mut runtime = Runtime::new(vec![
+        status(&readonly),
+        status(&readonly),
+        response(Operation::PrepareAgentEphemeral, format!("{CREATED}\n")),
+        response(Operation::Egress, ""),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&["--tor", "claude"]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    assert!(runtime.events.is_empty());
+}
+
+#[test]
+fn an_agent_started_offline_is_not_sent_to_network_set() {
+    let without_device = json!({
+        "safe_access": {"current": "offline"},
+        "network_status": {"label": "OFFLINE · NO NETWORK DEVICE"},
+    })
+    .to_string();
+    let mut ram = active();
+    ram["app_mode"] = json!("ram-only");
+    for (value, args, expected) in [
+        (
+            &ram,
+            vec!["--safe", "GB", "--policy", "open-internet", "codex"],
+            "ram_safe_opened_offline",
+        ),
+        (
+            &ram,
+            vec!["--safe", "GB", "--tor", "codex"],
+            "ram_safe_opened_offline",
+        ),
+        (
+            &active(),
+            vec!["--safe", "GB", "--policy", "strict", "codex"],
+            "close_offline_safe_before_enabling_network",
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![
+            status(value),
+            status(value),
+            response(Operation::Status, without_device.clone()),
+        ]);
+        let error =
+            run::execute(&mut runtime, options(&args), run::Context::default()).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        runtime.finished();
+    }
+    // Its own policy starts the agent as before.
+    let mut runtime = Runtime::new(vec![
+        status(&ram),
+        status(&ram),
+        response(Operation::Status, without_device.clone()),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "--policy", "offline", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    // Documents show the same label, but their agent starts with a network
+    // device: the usual answer stands.
+    let mut documents = active();
+    documents["open_sessions"][0]["mode"] = json!("documents");
+    let mut runtime = Runtime::new(vec![
+        status(&documents),
+        status(&documents),
+        response(Operation::Status, without_device),
+    ]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "GB", "--policy", "open-internet", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("This Safe is already open with another network policy")
+    );
+    runtime.finished();
 }

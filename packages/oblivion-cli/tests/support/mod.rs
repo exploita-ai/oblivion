@@ -6,7 +6,7 @@ use oblivion_cli::{
 };
 use oblivion_transport::Transport;
 use oblivion_wire::control::Operation;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -139,6 +139,7 @@ impl run::Runtime for Runtime {
             run::Notice::IncompleteStorageDiscarded => "storage-discarded".into(),
             run::Notice::BackingRepairReview => "backing-review".into(),
             run::Notice::BackingRepaired => "backing-repaired".into(),
+            run::Notice::TransportSaved { safe, route } => format!("saved:{safe}:{route}"),
         });
         if self
             .reject_notice

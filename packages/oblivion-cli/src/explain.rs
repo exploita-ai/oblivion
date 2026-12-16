@@ -87,6 +87,15 @@ pub fn explain(error: &str) -> String {
         "transport_change_blocked" => {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
         }
+        "tor_change_timeout" => {
+            "Tor did not connect in time, so this Safe is offline. Try again in a minute."
+        }
+        "proxy_not_answering" => {
+            "The proxy accepted the connection but did not answer, so this Safe did not go online. Check that the address and port are those of a running SOCKS5 proxy, then try again, or choose Tor."
+        }
+        "ram_safe_opened_offline" => {
+            "This RAM-only Safe was started without a network device, and closing it discards it. Start a new one with network access: oblivion run --ephemeral --policy open-internet AGENT."
+        }
         "invalid_proxy_endpoint" => {
             "A Safe cannot use this address as a proxy. Give a SOCKS5 server's IPv4 address or hostname and a port from 1 to 65535."
         }
@@ -732,6 +741,9 @@ mod tests {
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
+        assert!(explain("tor_change_timeout").starts_with("Tor did not connect in time"));
+        assert!(explain("proxy_not_answering").contains("did not answer"));
+        assert!(explain("ram_safe_opened_offline").contains("oblivion run --ephemeral"));
         assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe did not go online."));
         assert!(explain("transfer_active").starts_with("A file copy, Share or backup is still running."));
         assert!(explain("runtime_not_answering").contains("Oblivion was not locked"));

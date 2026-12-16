@@ -188,6 +188,7 @@ impl run::Runtime for RunTerminal {
             run::Notice::IncompleteStorageDiscarded => "discarded-incomplete".into(),
             run::Notice::BackingRepairReview => "backing-review".into(),
             run::Notice::BackingRepaired => "backing-repaired".into(),
+            run::Notice::TransportSaved { safe, route } => format!("saved {safe} {route}"),
         });
         Ok(())
     }

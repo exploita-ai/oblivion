@@ -5,7 +5,7 @@ use oblivion_transport::rules::{Refusals, Refused, onion};
 use serde::Deserialize;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,7 +17,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
     task::JoinSet,
-    time::timeout,
+    time::{timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -289,6 +289,8 @@ impl Drop for Unreached<'_> {
 pub struct ProbeSchedule {
     ready: bool,
     refused: bool,
+    // Checks in a row in which the proxy took the connection and sent nothing.
+    silent: u8,
     next: Option<Instant>,
     retry: Duration,
 }
@@ -298,6 +300,7 @@ impl Default for ProbeSchedule {
         Self {
             ready: false,
             refused: false,
+            silent: 0,
             next: None,
             retry: ProbeSchedule::FIRST_RETRY,
         }
@@ -310,6 +313,9 @@ impl ProbeSchedule {
     pub const KEEPALIVE: Duration = Duration::from_secs(600);
     const FIRST_RETRY: Duration = Duration::from_secs(4);
     const LAST_RETRY: Duration = Duration::from_secs(60);
+    /// A start waits this many silent checks, about 15 seconds, before it
+    /// says the proxy does not answer: one slow answer is not yet a fault.
+    const SILENT_CHECKS: u8 = 3;
 
     pub fn ready(&self) -> bool {
         self.ready
@@ -318,6 +324,11 @@ impl ProbeSchedule {
     /// The last check reached the proxy, which refused its login.
     pub fn refused(&self) -> bool {
         self.refused
+    }
+
+    /// The proxy took the connection and never answered, check after check.
+    pub fn silent(&self) -> bool {
+        self.silent >= Self::SILENT_CHECKS
     }
 
     pub fn due(&self, now: Instant) -> bool {
@@ -340,6 +351,7 @@ impl ProbeSchedule {
     pub fn record(&mut self, ready: bool, now: Instant) {
         self.ready = ready;
         self.refused = false;
+        self.silent = 0;
         if ready {
             self.retry = Self::FIRST_RETRY;
             self.next = Some(now + Self::KEEPALIVE);
@@ -355,12 +367,29 @@ impl ProbeSchedule {
         self.record(false, now);
         self.refused = true;
     }
+
+    /// A failed check in which the proxy accepted the connection but sent no
+    /// answer. A transport change checks once and fails on that check, so
+    /// `decisive` counts it as the whole answer.
+    pub fn record_silent(&mut self, now: Instant, decisive: bool) {
+        let silent = self.silent;
+        self.record(false, now);
+        self.silent = if decisive {
+            Self::SILENT_CHECKS
+        } else {
+            silent.saturating_add(1)
+        };
+    }
 }
 
 /// The probe's reply when the proxy refused the configured user name and
 /// password, or wanted a login that none was configured for. It has the
 /// length of the ready reply, which the supervisor reads whole.
 pub const LOGIN_REFUSED: &[u8; 15] = b"{\"auth\":false}\n";
+
+/// The probe's reply when the proxy accepted the connection but did not
+/// answer its greeting in time. Also the length of the ready reply.
+pub const SILENT: &[u8; 15] = b"{\"quiet\":true}\n";
 
 /// Whether a probe failed because the proxy refused its login.
 pub fn refused_login(error: &io::Error) -> bool {
@@ -377,18 +406,31 @@ mod tests;
 /// provider call, DNS lookup or external IP-check service is involved.
 pub async fn probe(transport: &Transport) -> io::Result<()> {
     transport.validate().map_err(io::Error::other)?;
-    timeout(Duration::from_secs(2), async {
-        let mut stream = TcpStream::connect(transport.endpoint()).await?;
-        let authentication = match transport {
-            Transport::Socks5 { authentication, .. } => authentication
-                .as_ref()
-                .map(|value| (value.username.as_bytes(), value.password.as_bytes())),
-            Transport::Tor {} => None,
-        };
-        authenticate(&mut stream, authentication).await
-    })
-    .await
-    .map_err(|_| io::Error::other("proxy_probe_timeout"))?
+    let authentication = match transport {
+        Transport::Socks5 { authentication, .. } => authentication
+            .as_ref()
+            .map(|value| (value.username.as_bytes(), value.password.as_bytes())),
+        Transport::Tor {} => None,
+    };
+    // The supervisor answers an observation only after the check, and the
+    // host waits four seconds for that answer.
+    check(transport.endpoint(), authentication, Duration::from_secs(2)).await
+}
+
+async fn check(
+    endpoint: SocketAddrV4,
+    authentication: Option<(&[u8], &[u8])>,
+    within: Duration,
+) -> io::Result<()> {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut stream = timeout_at(deadline, TcpStream::connect(endpoint))
+        .await
+        .map_err(|_| io::Error::other("proxy_probe_timeout"))??;
+    // Connected, so a proxy that lets the deadline pass took the connection
+    // and did not answer: a person can tell that from a proxy that is down.
+    timeout_at(deadline, authenticate(&mut stream, authentication))
+        .await
+        .map_err(|_| io::Error::other("proxy_silent"))?
 }
 
 async fn authenticate(

@@ -66,7 +66,11 @@ pub fn execute<R: run::Runtime>(
         Some(safe) => safe.slot,
         None => {
             let slot = run::free_slot(runtime, &state)?;
-            run::open_existing(runtime, &state, slot, &id)?
+            let slot = run::open_existing(runtime, &state, slot, &id)?;
+            // This command opened the Safe: Ctrl+C while it waits for a
+            // connection closes it and says so, as oblivion run does.
+            runtime.interruptible();
+            slot
         }
     };
     let result = (|| {

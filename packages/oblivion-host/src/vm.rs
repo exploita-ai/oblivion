@@ -423,6 +423,8 @@ impl Config {
             format!("unix:{}/console.sock,server=on,wait=off", role.runtime())
         } else { "null".to_owned() };
         let logging = format!("console={console} quiet loglevel=0 systemd.show_status=false");
+        // The Safe's own advice differs for RAM-only storage, which cannot grow.
+        let ram = matches!(role, Role::Session) && crate::storage::ephemeral_session()?;
         #[cfg(feature = "lab-emulation")]
         let (serial, logging) = if self.guest_early_console && matches!(role, Role::Session) {
             let earlycon = if cfg!(target_arch = "aarch64") { "pl011,mmio32,0x09000000" } else { "uart8250,io,0x3f8,115200" };
@@ -457,7 +459,7 @@ impl Config {
             // has no guest_early_console field and rejects that configuration.
             "-serial".to_owned(), serial,
             "-kernel".to_owned(), "/kernel".to_owned(), "-initrd".to_owned(), "/initrd".to_owned(),
-            "-append".to_owned(), format!("root=/dev/vda ro rootfstype=squashfs {logging} panic=-1{}{}{}{}{}{}", if network { " oblivion.network=1" } else { "" }, if documents { " oblivion.documents=1" } else { "" }, if resize { " oblivion.resize=1" } else { "" }, if native { " oblivion.native=1" } else { "" }, if share { " oblivion.share=1" } else { "" }, if live_export { " oblivion.live-export=1" } else { "" }),
+            "-append".to_owned(), format!("root=/dev/vda ro rootfstype=squashfs {logging} panic=-1{}{}{}{}{}{}{}", if network { " oblivion.network=1" } else { "" }, if documents { " oblivion.documents=1" } else { "" }, if resize { " oblivion.resize=1" } else { "" }, if native { " oblivion.native=1" } else { "" }, if share { " oblivion.share=1" } else { "" }, if live_export { " oblivion.live-export=1" } else { "" }, if ram { " oblivion.ram=1" } else { "" }),
             "-drive".to_owned(), "file=/root.squashfs,format=raw,if=none,id=root,readonly=on".to_owned(),
             "-device".to_owned(), "virtio-blk-pci,drive=root,serial=oblivion-root".to_owned(),
         ]);

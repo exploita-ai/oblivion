@@ -20,6 +20,9 @@ pub struct Status {
     pub saved: Metadata,
     pub selected: Metadata,
     pub temporary: bool,
+    /// The route that carries this Safe now: none while it is offline,
+    /// connecting, or held shut after a failed change.
+    pub in_use: Option<Metadata>,
 }
 
 impl Default for Profile {

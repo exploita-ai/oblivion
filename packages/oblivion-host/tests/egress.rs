@@ -24,6 +24,7 @@ fn proxy_credentials_roundtrip_but_never_appear_in_status() {
         saved: saved.metadata(),
         selected: selected.metadata(),
         temporary: true,
+        in_use: Some(selected.metadata()),
     })
     .unwrap();
     assert!(status.contains("192.168.1.20:1080"));
