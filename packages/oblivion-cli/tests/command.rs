@@ -47,8 +47,14 @@ fn entrypoints_and_runtime_grammar_are_shared_without_platform_effects() {
         matches!(parse(&["runtime", "install-bundle", "C:\\native bundle"]).unwrap(), Command::Runtime(RuntimeCommand::InstallBundle(path)) if path == "C:\\native bundle")
     );
     assert!(
-        matches!(parse(&["runtime", "supervise", "native-generation"]).unwrap(), Command::Runtime(RuntimeCommand::Supervise(generation)) if generation == "native-generation")
+        matches!(parse(&["runtime", "supervise", "0123456789abcdef0123456789abcdef"]).unwrap(), Command::Runtime(RuntimeCommand::Supervise(generation)) if generation == "0123456789abcdef0123456789abcdef")
     );
+    for word in ["X", "native-generation", "0123456789ABCDEF0123456789ABCDEF"] {
+        assert_eq!(
+            parse(&["runtime", "supervise", word]).err().map(|error| error.to_string()),
+            Some("Unknown runtime command. Run oblivion --help for commands on this installation.".into()),
+        );
+    }
     for values in [
         vec!["unknown"],
         vec!["activity", "extra"],

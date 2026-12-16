@@ -51,7 +51,7 @@ pub(crate) fn source_id() -> Result<&'static str> {
 impl Bundle {
     pub fn read(root: &Path) -> Result<Self> {
         if !root.is_dir() {
-            return Err("Use a current desktop bundle directory; arbitrary ISO installation is not supported".into());
+            return Err("There is no folder at this path. Give the folder where you extracted the Oblivion download. Nothing was installed.".into());
         }
         Self::verified(root, Some(source_id()?), platform(), true)
     }
@@ -61,7 +61,7 @@ impl Bundle {
     /// its own, every file is hashed and owned like a bundle this build reads.
     pub(crate) fn candidate(root: &Path) -> Result<Self> {
         if !root.is_dir() {
-            return Err("Use a current desktop bundle directory; arbitrary ISO installation is not supported".into());
+            return Err("There is no folder at this path. Give the folder where you extracted the Oblivion download. Nothing was installed.".into());
         }
         Self::verified(root, None, platform(), true)
     }

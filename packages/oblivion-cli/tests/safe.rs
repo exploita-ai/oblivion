@@ -375,7 +375,7 @@ fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_requ
     assert_eq!(&*password, "synthetic unlock password");
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        "Making the Safe larger. This takes about a minute.\nSafe storage is now 2048 MiB.\n"
+        "Checking the Safe, then making it larger. This takes about a minute.\nSafe storage is now 2048 MiB.\n"
     );
 }
 

@@ -232,5 +232,9 @@ fn errors_are_static_and_invalid_proxy_urls_never_create_a_resolver_or_prompt() 
     ] {
         assert_eq!(proxy::parse(url).err(), Some("internal_proxy_endpoint"));
     }
+    // Text that is no address at all says how to write one.
+    for text in ["not-an-endpoint", "192.0.2.1:1080:user"] {
+        assert_eq!(proxy::parse(text).err(), Some(proxy::INVALID_ENDPOINT));
+    }
     assert!(proxy::parse("socks5h://192.168.1.20:1080").is_ok());
 }

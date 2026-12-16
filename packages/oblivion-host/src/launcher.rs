@@ -609,7 +609,7 @@ fn attach_command(id: &str, command: agent::Command<'_>, viewport: Option<agent:
     // Closing the lease is observable even if the launcher is SIGKILLed.
     let released = control::release_agent(&client, id);
     drop(lease);
-    agent_outcome(result, released, || {
+    agent_outcome(result, released, Duration::from_millis(500), || {
         tty && controller::status(&mut control::Client::new()).is_ok_and(|state| {
             !state.recovery_required && state.open_sessions.iter().all(|entry| {
                 entry.slot != scope::current() && entry.id.as_deref() != Some(id)
@@ -621,21 +621,34 @@ fn attach_command(id: &str, command: agent::Command<'_>, viewport: Option<agent:
 fn agent_outcome(
     result: control::Result<i32>,
     released: control::Result<()>,
-    verified_closed: impl FnOnce() -> bool,
+    pause: Duration,
+    mut verified_closed: impl FnMut() -> bool,
 ) -> control::Result<i32> {
+    let mut refused = released.err();
     let stale_release = matches!(
-        released.as_ref().err().and_then(|error| error.downcast_ref()),
+        refused.as_ref().and_then(|error| error.downcast_ref()),
         Some(oblivion_wire::control_client::Error::Rejected(reason)) if reason == "session_changed"
     );
-    if !stale_release { released?; }
+    // The automatic lock, a close or a lock holds the controller while it
+    // closes this Safe, so the release waits behind it.
+    let closing = refused.as_ref().is_some_and(|error| error.to_string() == "controller_busy");
     let relay_failure = result.as_ref().is_err_and(|error| error.is::<native_overlay::AgentRelayFailure>());
-    // The controller rejected the release for this Safe and slot. Before
-    // describing a lost agent channel as a closure, require verified teardown.
-    if stale_release
-        && (relay_failure || result.as_ref().is_err_and(|error| error.is::<native_overlay::AgentDisconnected>()))
-        && verified_closed()
-    {
-        return Err("safe_closed_before_agent_exit".into());
+    let lost = relay_failure || result.as_ref().is_err_and(|error| error.is::<native_overlay::AgentDisconnected>());
+    if !stale_release && !(closing && lost) {
+        if let Some(error) = refused.take() { return Err(error); }
+    }
+    // The controller rejected the release for this Safe and slot, or is busy
+    // closing it. Before describing a lost agent channel as a closure, require
+    // verified teardown: a busy controller gets up to a minute to finish.
+    if (stale_release || closing) && lost {
+        let attempts = if closing { 120 } else { 1 };
+        for attempt in 0..attempts {
+            if verified_closed() {
+                return Err("safe_closed_before_agent_exit".into());
+            }
+            if attempt + 1 < attempts { std::thread::sleep(pause); }
+        }
+        if let Some(error) = refused.take().filter(|_| closing) { return Err(error); }
     }
     if relay_failure { return Ok(oblivion_wire::agent::RELAY_FAILURE_STATUS); }
     result
@@ -682,6 +695,10 @@ mod tests {
         assert!(password_key(&mut long, 127).unwrap());
     }
 
+    fn agent_outcome_now(result: control::Result<i32>, released: control::Result<()>, verified_closed: impl FnMut() -> bool) -> control::Result<i32> {
+        agent_outcome(result, released, Duration::ZERO, verified_closed)
+    }
+
     #[test]
     fn only_a_lost_agent_channel_with_verified_stale_release_reports_closure() {
         fn bridge(frames: &[(u8, &[u8])]) -> control::Result<i32> {
@@ -695,33 +712,44 @@ mod tests {
 
         let stale_release = || Err(oblivion_wire::control_client::Error::Rejected("session_changed".into()).into());
         for code in [0i32, 1, 19, 125, 137] {
-            assert_eq!(agent_outcome(bridge(&[(4, &code.to_be_bytes())]), stale_release(), || panic!("guest exit is known")).unwrap(), code);
+            assert_eq!(agent_outcome_now(bridge(&[(4, &code.to_be_bytes())]), stale_release(), || panic!("guest exit is known")).unwrap(), code);
         }
         assert_eq!(
-            agent_outcome(bridge(&[]), stale_release(), || true).unwrap_err().to_string(),
+            agent_outcome_now(bridge(&[]), stale_release(), || true).unwrap_err().to_string(),
             "safe_closed_before_agent_exit"
         );
-        assert!(agent_outcome(bridge(&[]), stale_release(), || false).unwrap_err().is::<native_overlay::AgentDisconnected>());
-        assert!(agent_outcome(bridge(&[]), Ok(()), || panic!("release is current")).unwrap_err().is::<native_overlay::AgentDisconnected>());
+        assert!(agent_outcome_now(bridge(&[]), stale_release(), || false).unwrap_err().is::<native_overlay::AgentDisconnected>());
+        assert!(agent_outcome_now(bridge(&[]), Ok(()), || panic!("release is current")).unwrap_err().is::<native_overlay::AgentDisconnected>());
+        // The automatic lock closes the Safe while the controller is busy:
+        // the release is refused until the close ends.
+        let mut checks = 0;
         assert_eq!(
-            agent_outcome(bridge(&[]), Err("controller_busy".into()), || panic!("release is unverified")).unwrap_err().to_string(),
+            agent_outcome_now(bridge(&[]), Err("controller_busy".into()), || { checks += 1; checks == 3 }).unwrap_err().to_string(),
+            "safe_closed_before_agent_exit"
+        );
+        assert_eq!(
+            agent_outcome_now(bridge(&[]), Err("controller_busy".into()), || false).unwrap_err().to_string(),
+            "controller_busy"
+        );
+        assert_eq!(
+            agent_outcome_now(bridge(&[(4, &0i32.to_be_bytes())]), Err("controller_busy".into()), || panic!("guest exit is known")).unwrap_err().to_string(),
             "controller_busy"
         );
 
         let status = oblivion_wire::agent::RELAY_FAILURE_STATUS.to_be_bytes();
         let diagnostic = b"The agent connection could not be completed.\n";
         let native_exit = bridge(&[(2, diagnostic), (4, &status)]);
-        assert_eq!(agent_outcome(native_exit, stale_release(), || panic!("guest exit is known")).unwrap(), 125);
+        assert_eq!(agent_outcome_now(native_exit, stale_release(), || panic!("guest exit is known")).unwrap(), 125);
         let relay_failure = || bridge(&[(oblivion_wire::agent::RELAY_FAILURE_KIND, b"")]);
-        assert_eq!(agent_outcome(relay_failure(), stale_release(), || true).unwrap_err().to_string(),
+        assert_eq!(agent_outcome_now(relay_failure(), stale_release(), || true).unwrap_err().to_string(),
             "safe_closed_before_agent_exit");
-        assert_eq!(agent_outcome(relay_failure(), stale_release(), || false).unwrap(), 125);
-        assert_eq!(agent_outcome(relay_failure(), Ok(()), || panic!("release is current")).unwrap(), 125);
+        assert_eq!(agent_outcome_now(relay_failure(), stale_release(), || false).unwrap(), 125);
+        assert_eq!(agent_outcome_now(relay_failure(), Ok(()), || panic!("release is current")).unwrap(), 125);
         for frames in [
             vec![(oblivion_wire::agent::RELAY_FAILURE_KIND, &status[..])],
             vec![(2, &b""[..]), (4, &status[..])],
         ] {
-            assert_eq!(agent_outcome(bridge(&frames), stale_release(), || panic!("response is malformed")).unwrap_err().to_string(),
+            assert_eq!(agent_outcome_now(bridge(&frames), stale_release(), || panic!("response is malformed")).unwrap_err().to_string(),
                 "Invalid agent response");
         }
     }

@@ -17,6 +17,14 @@ pub struct Context {
     pub prefer_ephemeral: bool,
 }
 
+/// How Oblivion was opened, for the line that says what it keeps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenMode {
+    Saved,
+    ReadOnly,
+    RamOnly,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Notice<'a> {
     WaitingForConnection,
@@ -24,7 +32,7 @@ pub enum Notice<'a> {
     SafeCreated { id: &'a str, title: &'a str },
     StorageCapacity(u64),
     StorageCreated,
-    KeptOpen { read_only: bool },
+    KeptOpen(OpenMode),
     IncompleteStorageReview,
     IncompleteStorageDiscarded,
     BackingRepairReview,
@@ -57,13 +65,15 @@ impl Notice<'_> {
                     "Encrypted archive created. Oblivion asks for its password whenever it is locked."
                 )?
             }
-            Self::KeptOpen { read_only } => writeln!(
+            Self::KeptOpen(mode) => writeln!(
                 output,
                 "{}It stays open until you run oblivion lock or the automatic lock closes it.",
-                if read_only {
-                    "Oblivion is open to read only: saved Safes stay closed and are not listed, and nothing you change is saved. Start a temporary Safe with oblivion run --ephemeral AGENT. "
-                } else {
-                    "Oblivion is open. "
+                match mode {
+                    OpenMode::Saved => "Oblivion is open. ",
+                    OpenMode::ReadOnly =>
+                        "Oblivion is open to read only: saved Safes stay closed and are not listed, and nothing you change is saved. Start a temporary Safe with oblivion run --ephemeral AGENT. ",
+                    OpenMode::RamOnly =>
+                        "Oblivion is open in RAM-only mode: saved Safes stay closed and are not listed, and nothing is written to disk. Start a temporary Safe with oblivion run --ephemeral AGENT. ",
                 }
             )?,
             Self::IncompleteStorageReview => writeln!(

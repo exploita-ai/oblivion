@@ -149,6 +149,8 @@ pub fn complete(
     }
 }
 
+/// Text that is not a proxy address in any form Oblivion reads.
+pub const INVALID_ENDPOINT: &str = "This is not a proxy address. Nothing was changed. Type it as socks5h://HOST:PORT, socks5h://USER@HOST:PORT for a proxy with a password, or HOST:PORT:USER:PASS.";
 /// Nothing typed at the hidden proxy prompt.
 pub const EMPTY_ENDPOINT: &str = "No proxy address was entered. Nothing was changed. Type it as socks5h://HOST:PORT, or socks5h://USER@HOST:PORT for a proxy with a password.";
 
@@ -230,8 +232,8 @@ pub fn parse(url: &str) -> Result<Request, &'static str> {
             );
         }
         let mut parts = url.splitn(4, ':');
-        let host = parts.next().ok_or("Expected a SOCKS5 endpoint")?;
-        let port = parts.next().ok_or("Expected a SOCKS5 endpoint")?;
+        let host = parts.next().ok_or(INVALID_ENDPOINT)?;
+        let port = parts.next().ok_or(INVALID_ENDPOINT)?;
         // Provider strings carry literal credentials. Only URI userinfo is decoded.
         let authentication = match (parts.next(), parts.next()) {
             (None, None) => None,
@@ -239,7 +241,7 @@ pub fn parse(url: &str) -> Result<Request, &'static str> {
                 username: Zeroizing::new(username.to_owned()),
                 password: Zeroizing::new(password.to_owned()),
             }),
-            _ => return Err("Expected HOST:PORT or HOST:PORT:USER:PASS"),
+            _ => return Err(INVALID_ENDPOINT),
         };
         return Endpoint::parse(host, port)?.request(authentication);
     };

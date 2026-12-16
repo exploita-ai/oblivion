@@ -4,9 +4,10 @@
 /// still be matched with the source. An unknown code is returned unchanged.
 pub fn explain(error: &str) -> String {
     let text = match error {
-        // std::io's text for a connection that closed before a whole reply.
-        "failed to fill whole buffer" => {
-            return "Oblivion stopped, or was stopping, before it answered, so this command ended. Run oblivion status: if Oblivion is not running, start it with oblivion, then run the command again.".into();
+        // std::io's text for a connection that closed before a whole reply,
+        // and the Windows code for the same.
+        "failed to fill whole buffer" | "controller_channel_closed" => {
+            return "Oblivion was locked or stopped before it answered, so this command ended. Run oblivion status, unlock or start Oblivion as it says, then run the command again.".into();
         }
         "invalid_path" => {
             "This path cannot be used: Oblivion needs a path of plain characters that names a file or folder inside a folder. Check the path, then try again."
@@ -76,7 +77,7 @@ pub fn explain(error: &str) -> String {
             "The protected gateway failed to start. The Safe stayed offline."
         }
         "proxy_login_refused" => {
-            "The proxy refused the user name or password, so this Safe is offline. Check them, then set the proxy again with oblivion network set."
+            "The proxy refused the user name or password, so this Safe did not go online. Check them, then run the same command again with the right ones."
         }
         "transport_change_blocked" => {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
@@ -101,7 +102,7 @@ pub fn explain(error: &str) -> String {
             "The protected connection timed out. The Safe stayed offline. If it uses a proxy, check its address, user name and password with oblivion network set."
         }
         "safe_closed_before_agent_exit" => {
-            "This Safe was closed or locked, so the agent in it stopped. If you did not close or lock it, the automatic lock did: oblivion settings idle shows its timers."
+            "This Safe was closed, or Oblivion was locked or stopped, so the agent in it stopped. If you did none of these, the automatic lock did: oblivion settings idle shows its timers."
         }
         "insufficient_ephemeral_storage" => {
             "The controller has insufficient RAM-only storage for another Safe. Close an unused RAM-only Safe and retry."
@@ -169,6 +170,44 @@ pub fn explain(error: &str) -> String {
         | "Too many levels of symbolic links (os error 40)"
         | "Too many levels of symbolic links (os error 62)" => {
             return "The folder or file at the end of this path is a symbolic link or not a folder, and Oblivion does not follow links. Give its real path: on macOS, /private/tmp instead of /tmp. Nothing was changed.".into();
+        }
+        "share_passphrase_too_short" => {
+            "A Share password has at least 16 characters, so this is not the password of a Share. Nothing was changed."
+        }
+        "share_root_not_allowed" => {
+            "Only paths under workspace or imports can be shared. Nothing was shared."
+        }
+        "invalid_portable_chat_identity" => {
+            "That is not a conversation ID: use one that the Share review shows. Nothing was shared."
+        }
+        "runtime_not_answering" => {
+            "Oblivion is running, but its controller VM has not answered for two minutes, so this command did nothing: Oblivion was not locked, and Safes that were open may still be open. Run oblivion runtime stop, then oblivion runtime recover, and try again."
+        }
+        "guest_control_unavailable" => {
+            "Oblivion could not reach its controller VM: it was stopped or is stopping, so this command ended. Run oblivion status, start or unlock Oblivion as it says, then run the command again."
+        }
+        "transfer_active" => {
+            "A file copy, Share or backup is still running. Wait for it to finish, or stop it, then try again. Nothing was changed."
+        }
+        "share_import_pending" => {
+            "An earlier import of a Share did not finish. Run oblivion share imports to see it, and oblivion share discard ID to remove it, then import again. Nothing was imported."
+        }
+        "safe_not_agent_created" => {
+            "This Safe was not created by an agent, so it has no saved task. Nothing was changed."
+        }
+        "desktop_bundle_checksum_failed"
+        | "desktop_bundle_file_changed"
+        | "desktop_bundle_file_missing"
+        | "desktop_bundle_unlisted_file"
+        | "desktop_bundle_unlisted_directory"
+        | "desktop_bundle_inventory_limit"
+        | "desktop_bundle_manifest_limit"
+        | "unsafe_desktop_bundle_file"
+        | "invalid_desktop_bundle_path" => {
+            "Files in this folder are missing, were added or differ from the Oblivion download, so nothing was installed. Download Oblivion again, extract it into a new, empty folder, then run the same command with that folder."
+        }
+        "unsupported_desktop_bundle_platform" => {
+            "This Oblivion download is for another kind of computer, so nothing was installed. Download the one for this computer."
         }
         "invalid_share_id" => {
             "Use the 32-character ID that oblivion share imports shows. Nothing was changed."
@@ -652,8 +691,8 @@ mod tests {
     #[test]
     fn a_stop_and_raw_path_and_filesystem_codes_say_what_happened() {
         let stopped = explain("failed to fill whole buffer");
-        assert!(stopped.starts_with("Oblivion stopped, or was stopping, before it answered"));
-        assert!(stopped.contains("start it with oblivion, then run the command again"));
+        assert!(stopped.starts_with("Oblivion was locked or stopped before it answered"));
+        assert!(stopped.contains("unlock or start Oblivion as it says, then run the command again"));
         for code in [
             "invalid_path",
             "invalid_selection_path",
@@ -688,7 +727,18 @@ mod tests {
         assert!(explain("backing_recovery_required").contains("oblivion repair-backing"));
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
-        assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe is offline."));
+        assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe did not go online."));
+        assert!(explain("transfer_active").starts_with("A file copy, Share or backup is still running."));
+        assert!(explain("runtime_not_answering").contains("Oblivion was not locked"));
+        assert!(explain("controller_channel_closed").starts_with("Oblivion was locked or stopped before it answered"));
+        assert!(explain("share_passphrase_too_short").contains("not the password of a Share"));
+        assert!(explain("share_root_not_allowed").starts_with("Only paths under workspace or imports"));
+        assert!(explain("invalid_portable_chat_identity").contains("Share review"));
+        assert!(explain("share_import_pending").contains("oblivion share discard ID"));
+        assert!(explain("safe_not_agent_created").starts_with("This Safe was not created by an agent"));
+        for code in ["desktop_bundle_checksum_failed", "desktop_bundle_unlisted_file"] {
+            assert!(explain(code).contains("so nothing was installed"), "{code}");
+        }
         assert!(explain("insufficient_restore_space").contains("Nothing was imported"));
         let import = explain("insufficient_import_space");
         assert!(
@@ -702,7 +752,7 @@ mod tests {
         // Closing a Safe by hand is not blamed on the automatic lock.
         let stopped = explain("safe_closed_before_agent_exit");
         assert!(
-            stopped.contains("If you did not close or lock it, the automatic lock did"),
+            stopped.contains("If you did none of these, the automatic lock did"),
             "{stopped}"
         );
         let open = explain("safe_must_be_closed");

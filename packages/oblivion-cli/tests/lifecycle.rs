@@ -373,10 +373,10 @@ fn a_typed_unlock_outlives_its_command_until_a_lock() {
             global(&runtime);
             assert_eq!(
                 runtime.events.last().unwrap(),
-                if mode == "read-only" {
-                    "kept-open-read-only"
-                } else {
-                    "kept-open"
+                match mode {
+                    "read-only" => "kept-open-read-only",
+                    "ram-only" => "kept-open-ram-only",
+                    _ => "kept-open",
                 }
             );
         }

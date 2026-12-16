@@ -281,7 +281,17 @@ fn runtime(args: &[String]) -> Result<RuntimeCommand> {
         Some("deploy") if args.len() == 2 => Deploy(args[1].clone()),
         Some("install") if args.len() == 2 => Install(args[1].clone()),
         Some("update") if args.len() == 2 => Update(args[1].clone()),
-        Some("supervise") if args.len() == 2 => Supervise(args[1].clone()),
+        // Only the launcher runs this, with the 32-character ID of the runtime it
+        // starts. Other words are an unknown command, not a runtime error.
+        Some("supervise")
+            if args.len() == 2
+                && args[1].len() == 32
+                && args[1]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+        {
+            Supervise(args[1].clone())
+        }
         Some("start") if args.len() == 1 => Start,
         Some("choose-storage") if args.len() == 1 => ChooseStorage,
         Some("live-media") if args.len() == 2 && args[1] == "--json" => LiveMedia,

@@ -848,7 +848,16 @@ pub fn new_password(
 pub fn confirm(word: &str, on_activity: impl FnMut(Instant)) -> Result<bool> {
     let label = format!("Type {word} to confirm, or press Enter to go back");
     let typed = match entry(&label, 0, true, on_activity) {
-        Err(error) if error.to_string() == "Password is empty" => return Ok(false),
+        // Ctrl-C goes back like Enter, so a command that has begun its work
+        // can undo it.
+        Err(error)
+            if matches!(
+                error.to_string().as_str(),
+                "Password is empty" | "Password entry cancelled"
+            ) =>
+        {
+            return Ok(false);
+        }
         Err(error) if error.to_string() == "Password entry requires an interactive terminal" => {
             return Err(format!(
                 "Run this command in a terminal: it asks you to type {word} to confirm."

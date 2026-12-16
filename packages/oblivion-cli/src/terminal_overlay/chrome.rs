@@ -219,18 +219,19 @@ impl Chrome {
         if let (Some(agent), Some(code)) =
             (self.agent, code.filter(|code| !matches!(code, 0 | 130)))
         {
+            // The terminal may still be raw here: end lines with \r\n.
             if code == 137 {
-                // In a Safe, only the kernel's out-of-memory killer ends an
-                // agent with SIGKILL and still reports its exit status.
-                writeln!(
+                // SIGKILL: the kernel's out-of-memory killer, or a command in
+                // the Safe. The exit status does not say which.
+                write!(
                     output,
-                    "{agent} was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start {agent} again."
+                    "{agent} was stopped by a kill signal (exit code 137), and its screen closed with it. Its files are kept. If the Safe ran out of memory, close other programs in it. Then start {agent} again.\r\n"
                 )?;
             } else {
                 let safe = self.safe_id.as_deref().unwrap_or("SAFE");
-                writeln!(
+                write!(
                     output,
-                    "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe {safe}."
+                    "{agent} closed with exit code {code}, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe {safe}.\r\n"
                 )?;
             }
             output.flush()?;
@@ -490,15 +491,15 @@ mod tests {
             String::from_utf8(output).unwrap()
         };
         let said = failed("claude", Some(1));
-        assert!(said.ends_with("Claude closed with exit code 1, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE.\n"));
+        assert!(said.ends_with("Claude closed with exit code 1, and its screen closed with it. If it could not connect, check the Safe's network with oblivion network status --safe SAFE.\r\n"));
         let mut chrome = Chrome::new(size, "17D803C9DEADBEEF17D803C9DEADBEEF", "claude");
         let mut output = Vec::new();
         chrome.finish(&mut output, Some(1)).unwrap();
         assert!(String::from_utf8(output).unwrap().ends_with(
-            "check the Safe's network with oblivion network status --safe 17d803c9deadbeef17d803c9deadbeef.\n"
+            "check the Safe's network with oblivion network status --safe 17d803c9deadbeef17d803c9deadbeef.\r\n"
         ));
         assert!(failed("codex", Some(137)).ends_with(
-            "Codex was stopped because the Safe ran out of memory (exit code 137), and its screen closed with it. Its files are kept. Close other programs in the Safe and start Codex again.\n"
+            "Codex was stopped by a kill signal (exit code 137), and its screen closed with it. Its files are kept. If the Safe ran out of memory, close other programs in it. Then start Codex again.\r\n"
         ));
         // The screen itself stays out of the terminal's history.
         assert!(!said.contains("Unable"));

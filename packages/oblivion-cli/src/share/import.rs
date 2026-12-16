@@ -153,8 +153,15 @@ where
 {
     writable_state(runtime)?;
     oblivion_share::manifest::validate_id(transaction)?;
-    // A finished import cannot be discarded: say so before asking.
-    if statuses(runtime)?.iter().any(|entry| {
+    // An unknown or finished import cannot be discarded: say so before asking.
+    let statuses = statuses(runtime)?;
+    if !statuses.iter().any(|entry| entry.transaction == transaction) {
+        return Err(format!(
+            "There is no Share import {transaction}. Run oblivion share imports to list them. Nothing was changed."
+        )
+        .into());
+    }
+    if statuses.iter().any(|entry| {
         entry.transaction == transaction && matches!(entry.outcome, control::Outcome::Committed)
     }) {
         return Err(format!(

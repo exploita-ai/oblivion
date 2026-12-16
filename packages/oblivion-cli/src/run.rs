@@ -133,4 +133,4 @@ impl<T> Options<T> {
 
 #[path = "run_runtime.rs"]
 mod runtime;
-pub use runtime::{Context, NEW_PASSWORD_GUIDANCE, Notice, PASSWORD_MINIMUM, Runtime, cleanup, execute, free_slot, open_existing, start_agent};
+pub use runtime::{Context, NEW_PASSWORD_GUIDANCE, Notice, OpenMode, PASSWORD_MINIMUM, Runtime, cleanup, execute, free_slot, open_existing, start_agent};

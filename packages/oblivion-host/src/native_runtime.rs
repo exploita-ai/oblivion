@@ -2422,10 +2422,14 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
     let mut owns_startup = false;
     let mut child: Option<std::process::Child> = None;
     // A running runtime that does not answer at once is busy, not starting.
+    // It gets two minutes; then the command says that it did nothing, so a
+    // lock is never silently lost.
+    let was_running = lifecycle::running(&settings)?;
+    let busy_deadline = Instant::now() + Duration::from_secs(120);
     if show_progress {
         eprintln!(
             "{}",
-            if lifecycle::running(&settings)? {
+            if was_running {
                 "Waiting for the protected runtime…"
             } else {
                 "Preparing the protected runtime…"
@@ -2468,16 +2472,17 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
                 write_projection(&root, &settings)
             })?;
         }
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("Runtime is still starting. Retry after its controller becomes ready.")?;
+        let (limit, late) = if was_running && child.is_none() {
+            (busy_deadline, "runtime_not_answering")
+        } else {
+            (deadline, "Runtime is still starting. Retry after its controller becomes ready.")
+        };
+        let remaining = limit.checked_duration_since(Instant::now()).ok_or(late)?;
         if crate::remote_control::probe(socket, remaining.min(Duration::from_secs(2))).is_ok() {
             return ready(&settings).map(|()| true);
         }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(
-                "Runtime is still starting. Retry after its controller becomes ready.".into(),
-            );
+        let Some(remaining) = limit.checked_duration_since(Instant::now()) else {
+            return Err(late.into());
         };
         std::thread::sleep(remaining.min(Duration::from_millis(250)));
     }

@@ -276,7 +276,7 @@ pub fn execute<R: run::Runtime>(
             let payload = Zeroizing::new(
                 serde_json::to_vec(&request).map_err(|_| "invalid_storage_request")?,
             );
-            writeln!(diagnostics, "Making the Safe larger. This takes about a minute.")?;
+            writeln!(diagnostics, "Checking the Safe, then making it larger. This takes about a minute.")?;
             runtime.request(Call {
                 operation: Operation::SessionStorage,
                 slot: Some(slot),
