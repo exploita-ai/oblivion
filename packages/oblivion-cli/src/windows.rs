@@ -123,6 +123,9 @@ pub struct ExportLease {
     runtime_id: String,
     signal: Arc<Mutex<ExportSignal>>,
     lease: Option<client::Lease>,
+    /// The runtime's copy stop flag, which the Share attachments watch.
+    cancelled: Arc<AtomicBool>,
+    ctrl: Option<crate::windows_ctrl::CtrlStop>,
 }
 
 struct ExportSignal {
@@ -156,6 +159,15 @@ fn export_revoked() -> io::Error {
 impl crate::share::io::Lease for ExportLease {
     fn check(&mut self) -> io::Result<()> {
         self.signal.lock().map_err(|_| export_revoked())?.check()
+    }
+    fn stop_on_interrupt(&mut self) -> io::Result<()> {
+        if self.ctrl.is_none() {
+            self.ctrl = Some(crate::windows_ctrl::CtrlStop::install(&self.cancelled));
+        }
+        Ok(())
+    }
+    fn interrupted(&self) -> bool {
+        self.ctrl.is_some() && self.cancelled.load(Ordering::Acquire)
     }
     fn close(&mut self) -> io::Result<()> {
         let result = match self.signal.lock() {
@@ -694,6 +706,8 @@ impl crate::share::io::Native for Runtime {
                 revoked: false,
             })),
             lease: Some(lease),
+            cancelled: Arc::clone(&self.client.cancelled),
+            ctrl: None,
         })
     }
 

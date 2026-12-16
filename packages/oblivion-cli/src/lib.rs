@@ -36,6 +36,8 @@ pub mod windows_file_events;
 #[cfg(windows)]
 pub mod windows_files;
 #[cfg(windows)]
+mod windows_ctrl;
+#[cfg(windows)]
 mod windows_io;
 #[cfg(windows)]
 mod windows_overlay;

@@ -3,55 +3,15 @@
 use crate::backup::Native;
 use crate::controller::Result;
 use crate::windows::Runtime;
+use crate::windows_ctrl::CtrlStop;
 use oblivion_transfer::backup::Source;
 use oblivion_transfer::local_file::{Output, Target};
 use oblivion_transfer::{MAX_ENCRYPTED_VOLUME_BYTES, Receipt, stream};
 use oblivion_wire::backup::{Exported, Imported};
 use oblivion_wire::slot::Slot;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
-
-/// The stop flag of the export that is copying, for Ctrl-C to raise.
-static EXPORT_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-
-/// Windows runs console handlers on their own thread, so a lock is safe here.
-unsafe extern "system" fn stop_export(event: u32) -> i32 {
-    if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
-        return 0;
-    }
-    match EXPORT_STOP.lock().ok().and_then(|stop| stop.clone()) {
-        Some(stop) => {
-            stop.store(true, Ordering::Release);
-            1
-        }
-        None => 0,
-    }
-}
-
-/// While it lives, Ctrl-C stops the copy instead of ending the process, so
-/// the unfinished hidden file is removed. Without a console it does nothing.
-struct CtrlStop(bool);
-impl CtrlStop {
-    fn install(stop: &Arc<AtomicBool>) -> Self {
-        let Ok(mut current) = EXPORT_STOP.lock() else {
-            return Self(false);
-        };
-        *current = Some(Arc::clone(stop));
-        Self(unsafe { SetConsoleCtrlHandler(Some(stop_export), 1) } != 0)
-    }
-}
-impl Drop for CtrlStop {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { SetConsoleCtrlHandler(Some(stop_export), 0) };
-        }
-        if let Ok(mut current) = EXPORT_STOP.lock() {
-            *current = None;
-        }
-    }
-}
 
 impl Native for Runtime {
     type Source = Source;

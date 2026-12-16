@@ -189,9 +189,17 @@ where
             return Ok(130);
         }
         let passphrase = share_password(sources.runtime.new_password("Separate Share password")?)?;
+        sources.lease.stop_on_interrupt()?;
         let mut publication = destination.create(&package.id)?;
         let mut file = publication.copy_file()?;
-        oblivion_share::encrypt(&mut file, passphrase, &package, &mut sources)?;
+        let encrypted = oblivion_share::encrypt(&mut file, passphrase, &package, &mut sources);
+        if encrypted.is_err() && sources.lease.interrupted() {
+            // Dropping the publication removes its unfinished hidden file.
+            drop(file);
+            drop(publication);
+            return Err(SHARE_STOPPED.into());
+        }
+        encrypted?;
         file.sync_all()?;
         drop(file);
         sources.end()?;
@@ -206,6 +214,8 @@ where
     sources.end()?;
     result
 }
+
+const SHARE_STOPPED: &str = "Share export stopped. No Share file was saved.";
 
 pub(super) fn writable_state<R: Native>(runtime: &mut R) -> Result<State<R::Slot>>
 where

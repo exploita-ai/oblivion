@@ -42,8 +42,19 @@ impl Attachment for ShareAttachment {
 pub struct ExportLease {
     signal: Option<UnixStream>,
     lease: Option<UnixStream>,
+    stop: Option<crate::file_commands::StopSignals>,
+    stopped: bool,
 }
 impl Lease for ExportLease {
+    fn stop_on_interrupt(&mut self) -> io::Result<()> {
+        if self.stop.is_none() {
+            self.stop = Some(crate::file_commands::StopSignals::install()?);
+        }
+        Ok(())
+    }
+    fn interrupted(&self) -> bool {
+        self.stopped || self.stop.as_ref().is_some_and(|stop| stop.requested())
+    }
     fn check(&mut self) -> io::Result<()> {
         let mut watched = libc::pollfd {
             fd: self
@@ -64,6 +75,9 @@ impl Lease for ExportLease {
         Ok(())
     }
     fn close(&mut self) -> io::Result<()> {
+        if let Some(stop) = self.stop.take() {
+            self.stopped |= stop.restore();
+        }
         // Shutdown also revokes descriptors copied into the source watches.
         if let Some(signal) = self.signal.take() {
             let _ = signal.shutdown(std::net::Shutdown::Both);
@@ -134,6 +148,8 @@ impl Native for super::UnixRuntime {
         Ok(ExportLease {
             signal: Some(signal),
             lease: Some(lease),
+            stop: None,
+            stopped: false,
         })
     }
     fn attach_share_source(
@@ -150,6 +166,9 @@ impl Native for super::UnixRuntime {
                 .ok_or("share_export_revoked")?
                 .try_clone()?,
         ));
+        if let Some(stop) = &lease.stop {
+            attachment.stream().watch(stop.watch()?);
+        }
         Ok(attachment)
     }
     fn attach_share_import(&mut self, opening: &Opening) -> control::Result<ShareAttachment> {
@@ -178,6 +197,7 @@ fn attach(operation: &str, opening: &Opening) -> control::Result<ShareAttachment
 #[cfg(test)]
 mod tests {
     use super::ExportLease;
+    use oblivion_cli::share::io::Lease;
     use oblivion_transfer::channel::Channel;
     use std::fs::File;
     use std::io::Read;
@@ -192,6 +212,8 @@ mod tests {
         let lease = ExportLease {
             lease: Some(signal.try_clone().unwrap()),
             signal: Some(signal),
+            stop: None,
+            stopped: false,
         };
         let (data, _source) = UnixStream::pair().unwrap();
         let mut channel =
@@ -202,5 +224,33 @@ mod tests {
         assert!(channel.check().is_err());
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn ctrl_c_after_the_last_prompt_stops_the_share_copy_and_is_remembered() {
+        let _turn = crate::file_commands::SIGNAL_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (signal, _peer) = UnixStream::pair().unwrap();
+        let mut lease = ExportLease {
+            lease: Some(signal.try_clone().unwrap()),
+            signal: Some(signal),
+            stop: None,
+            stopped: false,
+        };
+        assert!(!lease.interrupted());
+        lease.stop_on_interrupt().unwrap();
+        let (data, _source) = UnixStream::pair().unwrap();
+        let mut channel =
+            Channel::new(File::from(OwnedFd::from(data)), Duration::from_secs(2)).unwrap();
+        channel.watch(lease.stop.as_ref().unwrap().watch().unwrap());
+        assert!(channel.check().is_ok());
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(lease.interrupted());
+        assert!(channel.check().is_err());
+        lease.close().unwrap();
+        assert!(lease.interrupted());
+        let current = unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        assert_eq!(current, libc::SIG_DFL);
     }
 }

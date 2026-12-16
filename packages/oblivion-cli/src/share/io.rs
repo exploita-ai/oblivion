@@ -18,6 +18,16 @@ pub trait Attachment {
 pub trait Lease {
     fn check(&mut self) -> io::Result<()>;
     fn close(&mut self) -> io::Result<()>;
+    /// From now on Ctrl-C stops the copy at its next read, so its unfinished
+    /// file is removed. Call it after the last prompt: prompts keep their own
+    /// Ctrl-C.
+    fn stop_on_interrupt(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Whether Ctrl-C stopped the copy.
+    fn interrupted(&self) -> bool {
+        false
+    }
 }
 
 pub trait Native: Runtime {

@@ -269,6 +269,9 @@ enum Copied {
 }
 
 static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
+/// Tests that raise signals take turns: the handlers and the pipe are global.
+#[cfg(test)]
+pub(crate) static SIGNAL_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// The first signal asks the export to stop. It removes its staged plaintext
@@ -318,6 +321,11 @@ impl StopSignals {
 
     pub(crate) fn watch(&self) -> std::io::Result<OwnedFd> {
         self.read.try_clone()
+    }
+
+    /// Whether a signal came since install.
+    pub(crate) fn requested(&self) -> bool {
+        STOP_REQUESTED.load(Ordering::SeqCst)
     }
 
     /// Put the earlier handlers back and say whether a signal came.
@@ -791,6 +799,9 @@ mod tests {
     #[test]
     fn a_stop_signal_wakes_the_export_and_the_earlier_handler_comes_back() {
         use std::os::fd::AsRawFd;
+        let _turn = super::SIGNAL_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let stop = super::StopSignals::install().unwrap();
         let watch = stop.watch().unwrap();
         let mut ready = libc::pollfd { fd: watch.as_raw_fd(), events: libc::POLLIN, revents: 0 };
