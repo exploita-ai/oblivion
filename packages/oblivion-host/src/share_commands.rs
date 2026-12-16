@@ -231,6 +231,10 @@ mod tests {
         let _turn = crate::file_commands::SIGNAL_TESTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Another test in this process may have left its own handler: the
+        // lease must put back whatever was there, not assume the default.
+        let earlier = unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        unsafe { libc::signal(libc::SIGINT, earlier) };
         let (signal, _peer) = UnixStream::pair().unwrap();
         let mut lease = ExportLease {
             lease: Some(signal.try_clone().unwrap()),
@@ -250,7 +254,7 @@ mod tests {
         assert!(channel.check().is_err());
         lease.close().unwrap();
         assert!(lease.interrupted());
-        let current = unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
-        assert_eq!(current, libc::SIG_DFL);
+        let current = unsafe { libc::signal(libc::SIGINT, earlier) };
+        assert_eq!(current, earlier);
     }
 }
