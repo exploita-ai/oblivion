@@ -368,3 +368,27 @@ test("renaming a Safe says what is wrong with the name and keeps the form open",
     expect(commands.filter((args) => args[1] === "rename")).toEqual([])
   } finally { await app.dispose() }
 })
+
+test("increasing storage to a size that is not larger is refused in the form", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args, report, explain) => { commands.push(args); return fixture.run(args, report, explain) } }} />, { width: 100, height: 30, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOQ")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Increase storage")
+    for (let index = 0; index < 6; index++) await app.mockInput.pressBackspace()
+    await app.mockInput.typeText("3072")
+    await app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("This Safe already holds 3072 MiB. Enter more than 3072 MiB.")
+    expect(commands.filter((args) => args[1] === "grow")).toEqual([])
+  } finally { await app.dispose() }
+})

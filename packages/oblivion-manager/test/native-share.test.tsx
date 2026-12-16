@@ -219,3 +219,14 @@ test("imported parent edges offer a branch without agent provenance and fence an
     expect(calls).toHaveLength(0)
   } finally { await app.dispose() }
 })
+
+test("Share all with one Safe counts it in the singular", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "oblivion-share-ui-"))
+  const app = await testRender(() => <NativeShare selection={{ operation: "export", scope: "all", count: 1, closed: true }} initialDirectory={directory}
+    run={async () => 0} back={() => {}} />, { width: 160, height: 50, kittyKeyboard: true })
+  try {
+    await reviewExport(app)
+    await visible(app, "The 1 persistent Safe")
+    expect(app.captureCharFrame()).not.toContain("All 1 persistent Safes")
+  } finally { await app.dispose(); await rm(directory, { recursive: true }) }
+})

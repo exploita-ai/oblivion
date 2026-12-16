@@ -38,7 +38,7 @@ export function NativeShare(props: { selection: ShareSelection; run: (args: stri
   let scroll: ScrollBoxRenderable | undefined
   const available = () => props.selection.operation === "import" || props.selection.closed && (props.selection.scope === "all" || scope() !== "branch" || !!props.selection.branch?.closed)
   const sourceLabel = () => props.selection.operation === "import" ? ""
-    : props.selection.scope === "all" ? `All ${props.selection.count} persistent Safes`
+    : props.selection.scope === "all" ? props.selection.count === 1 ? "The 1 persistent Safe" : `All ${props.selection.count} persistent Safes`
     : scope() === "branch" ? `Branch ${props.selection.name} · ${props.selection.branch?.count} Safes`
     : `Safe ${props.selection.name} (${props.selection.safe.slice(0, 8)})`
   const scopes = () => props.selection.operation === "export" && props.selection.scope === "safe" ? [

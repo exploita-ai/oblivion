@@ -69,7 +69,7 @@ export function NativeImports(props: { runtime: NativeRuntime; writable: boolean
   const items = () => records().map((record) => ({
     name: `Import ${record.transaction.slice(0, 8)}`,
     badge: label(record.outcome),
-    description: `${record.ready}/${record.safes} Safes ready${record.openings.length ? ` · ${record.openings.length} recorded transfer environment(s)` : ""}. ${record.outcome === "committed" ? "Published Safes are available in Safes. This record is read-only and cannot be discarded."
+    description: `${record.ready}/${record.safes} ${record.safes === 1 ? "Safe" : "Safes"} ready${record.openings.length ? ` · ${record.openings.length} recorded transfer environment(s)` : ""}. ${record.outcome === "committed" ? "Published Safes are available in Safes. This record is read-only and cannot be discarded."
       : record.outcome === "recovery-required" ? "The interrupted import requires explicit cleanup. It cannot resume or publish from this screen."
       : "This import has not been published. If it is still active elsewhere, close or lock that work before cleanup."}`,
     action: "Inspect import",
@@ -93,7 +93,7 @@ export function NativeImports(props: { runtime: NativeRuntime; writable: boolean
       items={items()} selected={selected()} change={setSelected} focused disabled={working() || loading()} choose={(index) => items()[index]?.run()}
       toolbar={[{ title: "Refresh", key: "R", run: () => { void refresh() } }]} empty={error() || "No Share import records."} back={props.back} />}>
       <Show when={canDiscard()} fallback={<FormView form={{ title: current()?.outcome === "committed" ? "Imported · read-only" : "Import cannot be discarded", description: current()?.outcome === "committed"
-        ? `Transaction · ${review()}\n${current()!.safes} Safes were published. Committed imports cannot be removed here. Open Safes to work with them.`
+        ? `Transaction · ${review()}\n${current()!.safes === 1 ? "1 Safe was" : `${current()!.safes} Safes were`} published. Committed imports cannot be removed here. Open Safes to work with them.`
         : !props.writable ? "Unlock writable encrypted storage to discard an incomplete import. No cleanup was started."
         : error() || "This import record is no longer available. Refresh the list before taking another action.", fields: [], submit: "Back to imports", run: async () => {} }} cancel={() => setReview(undefined)} submit={() => setReview(undefined)} />}>
         <FormView form={{ title: "Discard incomplete import?", description: `Transaction · ${review()}\n${current()?.ready}/${current()?.safes} staged Safes ready · ${current() ? label(current()!.outcome) : ""}\nRemove this unpublished import's staged data. This cannot be undone.\nExisting Safes and committed imports cannot be removed by this action.\nIf the import is still active, close or lock that work first. This screen does not close Safes automatically.\nNext: confirm DISCARD privately in the terminal.`, fields: [], submit: "Continue to discard", run: async () => {} }}

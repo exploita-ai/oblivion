@@ -560,3 +560,32 @@ fn growth_without_room_for_the_copy_is_refused_before_the_password() {
     runtime.finished();
     assert!(runtime.events.is_empty());
 }
+
+#[test]
+fn the_safe_usage_names_every_safe_command() {
+    let usage = safe::parse(&args(&["nothing"])).unwrap_err().to_string();
+    for command in ["open", "rename", "grow", "delete", "password", "task"] {
+        assert!(
+            usage.contains(&format!("safe {command} ")),
+            "{command}: {usage}"
+        );
+    }
+}
+
+#[test]
+fn growing_to_a_size_that_is_not_larger_is_refused_before_the_password() {
+    for mib in ["2048", "1024"] {
+        let mut value = closed();
+        value["session_sizes"] = json!({ ID: 2048u64 * 1024 * 1024 });
+        let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+        let mut output = Vec::new();
+        let error =
+            safe::execute(&mut runtime, command(&["grow", "GB", mib]), &mut output).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Safe \"GB\" already holds 2048 MiB. Choose more than 2048 MiB. Nothing was changed. (session_growth_only)"
+        );
+        runtime.finished();
+        assert!(runtime.events.is_empty() && output.is_empty());
+    }
+}

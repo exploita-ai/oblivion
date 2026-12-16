@@ -140,3 +140,14 @@ test("Settings opens the Share imports lifecycle page and Esc returns without a 
     expect(calls).toHaveLength(0)
   } finally { await app.dispose() }
 })
+
+test("an import of one Safe is counted in the singular", async () => {
+  const runtime = { ...nativePreview(() => {}), query: async () => [{ ...record("a".repeat(32), "committed"), safes: 1, ready: 1 }] }
+  const app = await testRender(() => <NativeImports runtime={runtime} writable run={async () => 0} back={() => {}} />, { width: 160, height: 50, kittyKeyboard: true })
+  try {
+    await visible(app, "1/1 Safe ready")
+    expect(app.captureCharFrame()).not.toContain("1/1 Safes")
+    await app.mockInput.pressEnter()
+    await visible(app, "1 Safe was published.")
+  } finally { await app.dispose() }
+})

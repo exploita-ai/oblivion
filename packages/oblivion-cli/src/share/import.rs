@@ -95,6 +95,11 @@ where
     Ok(0)
 }
 
+/// "1 Safe", "2 Safes".
+fn safes(count: usize) -> String {
+    format!("{count} Safe{}", if count == 1 { "" } else { "s" })
+}
+
 /// An import that stopped, and whose cleanup failed too: usually Oblivion
 /// itself stopped. Its unfinished import stays until it is discarded.
 fn cleanup_required(transaction: Option<&str>) -> String {
@@ -124,7 +129,7 @@ where
         oblivion_share::manifest::validate_id(&state.transaction)?;
         writeln!(
             output,
-            "{}\t{}\t{}/{} Safes ready",
+            "{}\t{}\t{}/{} ready",
             state.transaction,
             match state.outcome {
                 control::Outcome::Pending => "Pending — not published",
@@ -132,7 +137,7 @@ where
                 control::Outcome::RecoveryRequired => "Recovery required",
             },
             state.ready,
-            state.safes
+            safes(state.safes)
         )?;
     }
     Ok(0)
@@ -251,8 +256,8 @@ where
             validate_destinations(package, transaction, &self.existing)?;
             writeln!(
                 self.diagnostics,
-                "Import {} Safes into new encrypted volumes. Verification must finish before they become visible.",
-                package.safes.len()
+                "Import {} into new encrypted volumes. Verification must finish before they become visible.",
+                safes(package.safes.len())
             )?;
             for safe in &package.safes {
                 let destination = transaction
@@ -556,7 +561,7 @@ fn validate_destinations(
 
 #[cfg(test)]
 mod tests {
-    use super::{cleanup_required, validate_destinations};
+    use super::{cleanup_required, safes, validate_destinations};
     use oblivion_share::{Package, Safe, control};
     use std::collections::BTreeSet;
 
@@ -619,6 +624,13 @@ mod tests {
         let mut large = package;
         large.safes[0].bytes = 128 * 1024 * 1024;
         assert!(validate_destinations(&large, &begun(), &existing).is_err());
+    }
+
+    #[test]
+    fn one_safe_is_counted_in_the_singular() {
+        assert_eq!(safes(1), "1 Safe");
+        assert_eq!(safes(2), "2 Safes");
+        assert_eq!(safes(0), "0 Safes");
     }
 
     #[test]

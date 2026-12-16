@@ -7,8 +7,7 @@ use oblivion_wire::{session_title, volume};
 use std::io::Write;
 use zeroize::Zeroizing;
 
-const HELP: &str =
-    "Use safe open NAME [--already-open], safe rename NAME NEW_NAME, safe grow NAME MIB or safe delete NAME";
+const HELP: &str = "Use safe open NAME [--already-open], safe rename NAME NEW_NAME, safe grow NAME MIB, safe delete NAME, safe password NAME, or safe task status|review|start|retry|cancel NAME";
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Command {
@@ -234,6 +233,18 @@ pub fn execute<R: run::Runtime>(
             }
             if active.is_some() {
                 return Err("Close the Safe before increasing its storage".into());
+            }
+            // Said before the password: the controller refuses it only after.
+            if let Some(current) = state.session_sizes.get(&id)
+                && mib.saturating_mul(volume::MIB) <= *current
+            {
+                return Err(format!(
+                    "Safe {} already holds {} MiB. Choose more than {} MiB. Nothing was changed. (session_growth_only)",
+                    state.shown_name(&id),
+                    current / volume::MIB,
+                    current / volume::MIB
+                )
+                .into());
             }
             // Growing writes an enlarged copy and keeps the original until the
             // copy is verified, so the archive needs the whole new size free.

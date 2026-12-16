@@ -46,6 +46,9 @@ pub struct State<S> {
     /// Each Safe created from another one, with that parent.
     #[serde(default)]
     pub safe_parents: Vec<oblivion_share::control::Parent>,
+    /// Bytes of each saved Safe, reported while the archive is writable.
+    #[serde(default)]
+    pub session_sizes: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
