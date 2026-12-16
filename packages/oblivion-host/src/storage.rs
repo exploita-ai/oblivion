@@ -737,7 +737,11 @@ pub fn main() -> Result<()> {
 fn share_slot_allows_operation(op: &str, mode: MountMode) -> bool {
     matches!(op, "status" | "share-release" | "share-export-cancel" | "share-export-cleanup" | "close" | "leave"
         | "force-leave" | "lock" | "recover" | "idle-close" | "idle-lock" | "share-import-finish"
-        | "share-import-abort" | "share-import-discard" | "share-import-status")
+        | "share-import-abort" | "share-import-discard" | "share-import-status"
+        // Runtime-wide checks that refuse open work themselves with
+        // runtime_busy. The Windows supervisor sends them on slot 0 once no
+        // terminal is connected; any other refusal fails the whole runtime.
+        | "idle-check" | "shutdown-idle" | "shutdown-runtime")
         // A persistent title is catalog metadata, not a write through this
         // slot's maintenance VM. Temporary titles still belong to its opening.
         || op == "rename-session" && mode == MountMode::ReadWrite
@@ -5741,6 +5745,11 @@ mod share_metadata_tests {
         }
         for op in ["enter-documents", "start-agent", "session-storage", "egress"] {
             assert!(!share_slot_allows_operation(op, MountMode::ReadWrite));
+        }
+        // A Share copy whose terminal was killed leaves its slot in share
+        // mode; the idle shutdown must get runtime_busy, not this refusal.
+        for op in ["idle-check", "shutdown-idle", "shutdown-runtime"] {
+            assert!(share_slot_allows_operation(op, MountMode::Closed));
         }
     }
 
