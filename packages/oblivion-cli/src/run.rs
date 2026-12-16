@@ -82,6 +82,11 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
                 result.argv = args.cloned().collect();
                 break;
             }
+            // A word where the agent goes is a misspelled agent; OpenCode's
+            // agent name carries its major version.
+            _ if !arg.starts_with('-') => {
+                return Err("Unknown agent. Choose codex, claude or opencode2 (OpenCode).");
+            }
             _ => {
                 return Err("Expected an Oblivion option or an agent. Run oblivion --help.");
             }

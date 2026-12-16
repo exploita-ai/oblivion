@@ -448,6 +448,10 @@ fn an_option_written_with_equals_says_how_to_write_it() {
         "Expected an Oblivion option or an agent. Run oblivion --help."
     );
     assert_eq!(
+        said(&["run", "--safe", "GB", "opencode"]),
+        "Unknown agent. Choose codex, claude or opencode2 (OpenCode)."
+    );
+    assert_eq!(
         said(&["network", "status", "--safe", "GB", "--safe", "X", "--x=y"]),
         "Duplicate --safe"
     );
