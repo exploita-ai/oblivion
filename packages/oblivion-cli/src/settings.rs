@@ -92,7 +92,14 @@ where
         match current.storage {
             Storage::Defaults => "Defaults",
             Storage::SavedEncrypted => "Saved encrypted",
-            Storage::RamOnly => "RAM only",
+            // Kept in memory while Oblivion is locked or in RAM-only mode, they
+            // end when Oblivion stops, and the saved timers apply again.
+            Storage::RamOnly if current.writable => {
+                "RAM only, until Oblivion stops. Set them again now to save them encrypted."
+            }
+            Storage::RamOnly => {
+                "RAM only, until Oblivion stops. To save them encrypted, unlock Oblivion and set them again."
+            }
         }
     )?;
     writeln!(

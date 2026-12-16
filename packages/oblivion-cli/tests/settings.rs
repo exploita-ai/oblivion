@@ -89,7 +89,16 @@ fn partial_settings_preserve_the_other_timer_and_json_keeps_full_public_status()
 fn settings_read_only_defaults_and_ram_views_use_one_status_without_prompts() {
     for (storage, writable, label) in [
         ("defaults", false, "Defaults"),
-        ("ram-only", false, "RAM only"),
+        (
+            "ram-only",
+            false,
+            "RAM only, until Oblivion stops. To save them encrypted, unlock Oblivion and set them again.",
+        ),
+        (
+            "ram-only",
+            true,
+            "RAM only, until Oblivion stops. Set them again now to save them encrypted.",
+        ),
         ("saved-encrypted", false, "Saved encrypted"),
     ] {
         let mut runtime = Runtime::new(vec![status(view(storage, writable, 0, 30))]);

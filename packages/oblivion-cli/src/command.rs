@@ -312,7 +312,7 @@ const OVERVIEW: &str = "Oblivion — encrypted Safes for coding agents, online t
   oblivion status                  Say whether Oblivion is open
   oblivion status --json           Read the complete state
   oblivion run [OPTIONS] AGENT [AGENT_ARGUMENTS...]
-  oblivion shell --safe SAFE        Open the Safe's tmux workspace
+  oblivion shell --safe SAFE       Open the Safe's tmux workspace
   oblivion shell --safe SAFE --policy open-internet|strict|offline
   oblivion close SAFE              Close and lock one Safe
   oblivion lock                    Lock Oblivion and all Safes
