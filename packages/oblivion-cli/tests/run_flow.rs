@@ -203,7 +203,7 @@ fn a_new_safe_name_that_is_taken_says_how_to_use_that_safe() {
         )
         .unwrap_err()
         .to_string(),
-        "A Safe named GB already exists. --name creates a new Safe; to use this one, run the same command with --safe GB."
+        "A Safe named \"GB\" already exists. --name creates a new Safe; to use this one, run the same command with --safe \"GB\"."
     );
     runtime.finished();
     assert!(runtime.events.is_empty() && runtime.attached.is_none());
@@ -293,7 +293,7 @@ fn storage_mode_guards_and_active_network_override_refuse_before_mutation() {
         (
             active(),
             vec!["--safe", "GB", "--tor", "codex"],
-            "This Safe is already open, so its network cannot change here. Use oblivion network set --safe GB with --tor, -x or --proxy-profile.",
+            "This Safe is already open, so its network cannot change here. Use oblivion network set --safe \"GB\" with --tor, -x or --proxy-profile.",
         ),
         (
             starting,
@@ -566,7 +566,7 @@ fn the_policy_an_open_safe_already_has_starts_the_agent_and_another_is_refused()
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe GB --policy open-internet."
+        "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe \"GB\" --policy open-internet."
     );
     runtime.finished();
     assert!(runtime.attached.is_none());

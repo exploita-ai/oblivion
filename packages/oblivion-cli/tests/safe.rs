@@ -140,16 +140,22 @@ fn open_does_not_retry_a_slot_whose_owner_requires_recovery() {
 #[test]
 fn already_open_pins_an_active_safe_without_attaching_or_prompting() {
     let mut runtime = Runtime::new(vec![status(&active()), response(Operation::PinSafe, "")]);
+    let mut output = Vec::new();
     assert_eq!(
         safe::execute(
             &mut runtime,
             command(&["open", "GB", "--already-open"]),
-            &mut Vec::new()
+            &mut output
         )
         .unwrap(),
         0
     );
     runtime.finished();
+    // It may be online: the line does not call it offline.
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Safe \"GB\" is already open, with its network unchanged. It stays open until you close it.\n"
+    );
     assert!(runtime.events.is_empty());
     assert!(runtime.attached.is_none());
     assert_eq!(runtime.sent[1].slot, Some(1));

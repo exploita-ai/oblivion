@@ -99,7 +99,7 @@ pub fn execute<R: run::Runtime>(
             writeln!(output)?;
             return Ok(0);
         }
-        show(&review.status, output)?;
+        show(&review.status, &state.shown_name(&id), output)?;
         writeln!(
             output,
             "\nSaved task (visible control characters are escaped):"
@@ -126,8 +126,9 @@ pub fn execute<R: run::Runtime>(
     {
         return Err("The saved task changed. Review it again.".into());
     }
+    let name = state.shown_name(&id);
     if command.action == Action::Status || command.action == Action::Start && !before.can_start {
-        return display(&before, command.json, output);
+        return display(&before, &name, command.json, output);
     }
     if command.action == Action::Retry && !before.can_retry {
         return Err(
@@ -136,8 +137,13 @@ pub fn execute<R: run::Runtime>(
         );
     }
     if command.action == Action::Cancel && !before.can_cancel {
+        // A repeated cancel returns the finished attempt, so scripts can
+        // retry it; a person is told that nothing was cancelled.
         if before.job.as_ref().is_some_and(|job| job.state.terminal()) {
-            return display(&before, command.json, output);
+            if !command.json {
+                writeln!(output, "This task is not running, so nothing was cancelled.")?;
+            }
+            return display(&before, &name, command.json, output);
         }
         return Err(
             "No running attempt could be confirmed. Inspect task status before cancelling.".into(),
@@ -174,29 +180,40 @@ pub fn execute<R: run::Runtime>(
     if !next.valid() || next.safe_id != id || next.request_id != before.request_id {
         return Err("Invalid task operation response; inspect task status before retrying.".into());
     }
-    display(&next, command.json, output)
+    display(&next, &name, command.json, output)
 }
 
-fn display(status: &Status, json: bool, output: &mut impl Write) -> Result<i32> {
+fn display(status: &Status, name: &str, json: bool, output: &mut impl Write) -> Result<i32> {
     if json {
         serde_json::to_writer(&mut *output, status)?;
         writeln!(output)?;
         return Ok(0);
     }
-    show(status, output)?;
+    show(status, name, output)?;
     Ok(0)
 }
 
-fn show(status: &Status, output: &mut impl Write) -> Result<()> {
+fn show(status: &Status, name: &str, output: &mut impl Write) -> Result<()> {
     writeln!(
         output,
-        "Safe {} · {} · attempt {}/{}",
-        status.safe_id, status.agent, status.attempts, status.attempt_limit
+        "Safe {name} · {} · attempt {}/{}",
+        status.agent, status.attempts, status.attempt_limit
     )?;
     if let Some(job) = &status.job {
         writeln!(output, "{:?} · job {}", job.state, job.job_id)?;
-        if let Some(reason) = &job.reason {
-            writeln!(output, "Reason: {reason:?}")?;
+        if let Some(reason) = job.reason {
+            use oblivion_wire::managed::Reason;
+            let reason = match reason {
+                Reason::NeedsAuth => "the agent needs your provider login",
+                Reason::NeedsInput => "the agent asked for an answer",
+                Reason::Timeout => "it ran out of time",
+                Reason::OutputLimit => "its output was too long",
+                Reason::Interrupted => "it was interrupted",
+                Reason::AgentExit => "the agent exited before it finished",
+                Reason::StartupFailed => "the agent did not start",
+                Reason::CleanupRequired => "Oblivion must clean up after it",
+            };
+            writeln!(output, "Reason: {reason}")?;
         }
         if let Some(chat) = &job.native_chat_id {
             writeln!(output, "Native conversation: {chat}")?;

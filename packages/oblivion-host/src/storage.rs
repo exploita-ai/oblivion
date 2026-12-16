@@ -740,7 +740,9 @@ fn share_slot_allows_operation(op: &str, mode: MountMode) -> bool {
         | "share-import-abort" | "share-import-discard" | "share-import-status"
         // Runtime-wide checks that refuse open work themselves with
         // runtime_busy. The Windows supervisor sends them on slot 0 once no
-        // terminal is connected; any other refusal fails the whole runtime.
+        // terminal is connected: an idle-check that fails or is slow only
+        // postpones the next one; another refusal of a shutdown fails the
+        // whole runtime.
         | "idle-check" | "shutdown-idle" | "shutdown-runtime")
         // A persistent title is catalog metadata, not a write through this
         // slot's maintenance VM. Temporary titles still belong to its opening.

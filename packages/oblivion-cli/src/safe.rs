@@ -133,11 +133,19 @@ pub fn execute<R: run::Runtime>(
                     expected_session: Some(&id),
                     secret: &[],
                 })?;
-                writeln!(
-                    diagnostics,
-                    "Safe {} opened for files and offline work",
-                    state.shown_name(&id)
-                )?;
+                if active.is_some() {
+                    writeln!(
+                        diagnostics,
+                        "Safe {} is already open, with its network unchanged. It stays open until you close it.",
+                        state.shown_name(&id)
+                    )?;
+                } else {
+                    writeln!(
+                        diagnostics,
+                        "Safe {} opened for files and offline work",
+                        state.shown_name(&id)
+                    )?;
+                }
                 Ok(0)
             })();
             if active.is_none() {

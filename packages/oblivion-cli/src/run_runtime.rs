@@ -320,6 +320,7 @@ pub fn execute<R: Runtime>(
     if let Some(name) = options.name.as_deref()
         && state.find_safe(name)?.is_some()
     {
+        let name = crate::file_review::shown(name);
         return Err(format!(
             "A Safe named {name} already exists. --name creates a new Safe; to use this one, run the same command with --safe {name}."
         )
@@ -337,7 +338,7 @@ pub fn execute<R: Runtime>(
         if options.transport.is_some() || options.proxy_profile.is_some() {
             return Err(format!(
                 "This Safe is already open, so its network cannot change here. Use oblivion network set --safe {} with --tor, -x or --proxy-profile.",
-                options.safe.as_deref().unwrap_or("SAFE")
+                state.shown_name(id)
             )
             .into());
         }
@@ -348,7 +349,7 @@ pub fn execute<R: Runtime>(
         {
             return Err(format!(
                 "This Safe is already open with another network policy, so the policy cannot change here. Nothing was changed. Use oblivion network set --safe {} --policy {}.",
-                options.safe.as_deref().unwrap_or("SAFE"),
+                state.shown_name(id),
                 if policy == "open" { "open-internet" } else { policy }
             )
             .into());

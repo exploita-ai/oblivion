@@ -20,7 +20,10 @@ terminal a lease. It owns the helper process and lifetime pipe; control probes
 verify that exact kernel process object, not merely an SID or recorded PID.
 The last lease requests guarded shutdown, and only a confirmed helper exit after
 HCS/network/grant cleanup permits Stopped. Failed or uncertain shutdown persists
-Recovery. After losing the supervisor, recovery requires exclusive journal ownership and
+Recovery. The shutdown is sent only after the controller answered an effect-free
+idle check; a slow or busy answer, such as from a Safe that keeps growing after
+its command was killed, only postpones the next check by a second.
+After losing the supervisor, recovery requires exclusive journal ownership and
 the backend resource lock. An absent pipe alone cannot clear that fence.
 
 The supervisor reads the helper's stderr on its own thread: at most 16 KiB is

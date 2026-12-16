@@ -6,7 +6,12 @@ pub fn explain(error: &str) -> String {
     let text = match error {
         // std::io's text for a connection that closed before a whole reply,
         // and the Windows code for the same.
-        "failed to fill whole buffer" | "controller_channel_closed" => {
+        "failed to fill whole buffer"
+        | "controller_channel_closed"
+        // The controller's socket closed: Linux, then macOS.
+        | "Connection reset by peer (os error 104)"
+        | "Connection reset by peer (os error 54)"
+        | "Broken pipe (os error 32)" => {
             return "Oblivion was locked or stopped before it answered, so this command ended. Run oblivion status, unlock or start Oblivion as it says, then run the command again.".into();
         }
         "invalid_path" => {

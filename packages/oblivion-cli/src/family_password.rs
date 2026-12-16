@@ -217,11 +217,23 @@ pub fn execute<R: Runtime>(
                 secret: &[],
             }) {
                 Err(error) if error.to_string() == "safe_must_be_closed" => {
-                    let open = state
+                    // Name only the open Safes created from the same Safe:
+                    // they share the password. Others do not block.
+                    let mut family = vec![id.as_str()];
+                    while let Some(link) = state.safe_parents.iter().find(|link| {
+                        family.contains(&link.id.as_str()) != family.contains(&link.parent.as_str())
+                    }) {
+                        family.push(if family.contains(&link.id.as_str()) { &link.parent } else { &link.id });
+                    }
+                    let saved_open = state
                         .open_sessions
                         .iter()
                         .filter_map(|opened| opened.id.as_deref())
                         .filter(|id| state.sessions.iter().any(|saved| saved == id))
+                        .collect::<Vec<_>>();
+                    let members = saved_open.iter().filter(|id| family.contains(id)).collect::<Vec<_>>();
+                    let open = if members.is_empty() { saved_open.iter().collect() } else { members }
+                        .into_iter()
                         .map(|id| state.shown_name(id))
                         .collect::<Vec<_>>();
                     return Err(format!(

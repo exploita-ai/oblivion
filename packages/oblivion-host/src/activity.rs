@@ -60,7 +60,8 @@ pub fn forward_stdin() -> control::Result<i32> {
     if bytes.len() > 1024 {
         return Err("Activity report is too large".into());
     }
-    let activity: autolock::Activity = serde_json::from_slice(&bytes)?;
+    let activity: autolock::Activity =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid_activity_request")?;
     oblivion_cli::activity::report(&mut control::Client::new(), &activity)?;
     Ok(0)
 }

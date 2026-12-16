@@ -485,6 +485,23 @@ fn an_open_safe_that_shares_the_password_is_named_before_any_prompt() {
     );
     assert!(runtime.confirmations.is_empty() && runtime.prompts.is_empty());
 
+    // With parent links known, only the open Safes of the same family are
+    // named: another open Safe does not share the password.
+    let child = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let mut family = value.clone();
+    family["sessions"] = json!([SAFE, other, child]);
+    family["session_titles"] = json!({SAFE: "GB", other: "Notes", child: "GB child"});
+    family["safe_parents"] = json!([{"id": child, "parent": SAFE}]);
+    family["open_sessions"] = json!([
+        {"slot": 1, "id": other, "mode": "agent", "recovery_required": false},
+        {"slot": 2, "id": child, "mode": "agent", "recovery_required": false}
+    ]);
+    let mut runtime = Runtime::new(vec![family]);
+    runtime.responses.push_back(Err("safe_must_be_closed"));
+    assert!(
+        invoke(&mut runtime, &["GB"]).unwrap_err().to_string().contains("Open now: \"GB child\". Nothing")
+    );
+
     // The chosen Safe itself is named without asking the controller.
     value["open_sessions"][0]["id"] = json!(SAFE);
     let mut runtime = Runtime::new(vec![value]);

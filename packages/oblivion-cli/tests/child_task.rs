@@ -222,6 +222,20 @@ fn repeated_start_or_cancel_returns_existing_terminal_attempt_without_new_work()
         assert!(runtime.events.is_empty());
         runtime.finished();
     }
+    // A person is told that nothing was cancelled, with the Safe's name and
+    // the reason in words.
+    let mut failed = submitted("failed");
+    failed["job"]["reason"] = json!("agent-exit");
+    let mut runtime = Runtime::new(vec![
+        status(&active()),
+        response(Operation::ChildTaskStatus, failed.to_string()),
+    ]);
+    let mut output = vec![];
+    child_task::execute(&mut runtime, command(&["cancel", "GB"]), &mut output).unwrap();
+    let said = String::from_utf8(output).unwrap();
+    assert!(said.starts_with("This task is not running, so nothing was cancelled.\nSafe \"GB\" · "), "{said}");
+    assert!(said.contains("Reason: the agent exited before it finished\n"), "{said}");
+    runtime.finished();
 }
 
 #[test]

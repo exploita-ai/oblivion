@@ -1257,22 +1257,23 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     journal.save(&record)?;
                 }
                 if record.phase == Phase::Ready && Instant::now() >= next_probe {
-                    record.phase = Phase::Quiescing;
-                    journal.save(&record)?;
-                    let outcome = backend
-                        .as_mut()
-                        .ok_or(Error("runtime_recovery_required"))?
-                        .shutdown(true);
-                    record.phase = match outcome {
-                        Ok(()) => Phase::Stopped,
-                        Err(Error("runtime_busy")) => Phase::Ready,
-                        Err(error) => {
-                            record.failure = Some(recorded(error));
-                            Phase::Recovery
-                        }
-                    };
+                    let backend = backend.as_mut().ok_or(Error("runtime_recovery_required"))?;
+                    // Only a runtime that said it is idle receives the
+                    // shutdown, whose unanswered outcome must stay fenced.
+                    if backend.idle() {
+                        record.phase = Phase::Quiescing;
+                        journal.save(&record)?;
+                        record.phase = match backend.shutdown(true) {
+                            Ok(()) => Phase::Stopped,
+                            Err(Error("runtime_busy")) => Phase::Ready,
+                            Err(error) => {
+                                record.failure = Some(recorded(error));
+                                Phase::Recovery
+                            }
+                        };
+                        journal.save(&record)?;
+                    }
                     next_probe = Instant::now() + Duration::from_secs(1);
-                    journal.save(&record)?;
                 }
             }
             if record.phase == Phase::Stopped {
@@ -1472,6 +1473,15 @@ impl Backend {
         let output = self.call(Operation::Status, Duration::from_secs(2))?;
         oblivion_wire::idle::View::<Slot>::decode_status(output.as_bytes()).map_err(Error)?;
         Ok(())
+    }
+
+    /// Whether the controller has no work left, asked without any effect.
+    /// Work can outlive its client: a command killed while a Safe grows leaves
+    /// the controller busy for seconds with no lease (W-213). A slow, busy or
+    /// failed answer only means "not idle yet", never a recovery.
+    fn idle(&self) -> bool {
+        self.call(Operation::IdleCheck, Duration::from_secs(2))
+            .is_ok()
     }
 
     fn shutdown(&mut self, idle: bool) -> Result<()> {
@@ -1990,11 +2000,13 @@ mod tests {
         Settings, exchange, initialize, open, random_id, recorded_error, recover, recovery_reason,
         stopped, stopped_update,
     };
-    use crate::client::Client;
+    use crate::client::{Channel, Client};
     use crate::private::{Endpoint, Purpose};
     use crate::security::Identity;
-    use oblivion_wire::control::{Operation, Request};
+    use oblivion_wire::control::{HEADER_LIMIT, Operation, Request};
+    use oblivion_wire::frame;
     use oblivion_wire::slot::Slot;
+    use serde_json::json;
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -3068,6 +3080,68 @@ mod tests {
         backend.cancel_initialization().unwrap();
         assert!(backend.writer.is_none());
         assert!(backend.child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[test]
+    fn a_controller_busy_past_the_idle_check_budget_is_only_not_idle() {
+        // W-213: a client killed while its Safe grows leaves the controller
+        // working with no lease. The supervisor's effect-free check then
+        // waits behind that work; its timeout must not count as idle.
+        for (delay, answer, idle) in [
+            (
+                Duration::from_secs(3),
+                json!({"ok":true,"output":"","error":null}),
+                false,
+            ),
+            (
+                Duration::ZERO,
+                json!({"ok":false,"output":"","error":"runtime_busy"}),
+                false,
+            ),
+            (
+                Duration::ZERO,
+                json!({"ok":true,"output":"","error":null}),
+                true,
+            ),
+        ] {
+            let runtime_id = random_id().unwrap();
+            let mut endpoint = Endpoint::bind(
+                &format!(r"\\.\pipe\oblivion.{runtime_id}.control"),
+                Purpose::Control,
+            )
+            .unwrap();
+            let controller = std::thread::spawn(move || {
+                let stop = Arc::new(AtomicBool::new(false));
+                let deadline = Instant::now() + Duration::from_secs(8);
+                let pipe = endpoint.accept(&stop, deadline).unwrap().unwrap();
+                let mut channel = Channel::new(pipe, stop, deadline);
+                let header: serde_json::Value =
+                    serde_json::from_slice(&frame::read(&mut channel, 1..=HEADER_LIMIT).unwrap())
+                        .unwrap();
+                assert_eq!(header["operation"], "idle-check");
+                std::thread::sleep(delay);
+                // A client that stopped waiting has already closed its end.
+                let bytes = serde_json::to_vec(&answer).unwrap();
+                if frame::write(&mut channel, &bytes, 1..=1024 * 1024).is_ok()
+                    && channel.flush().is_ok()
+                {
+                    channel.linger(Duration::from_secs(2));
+                }
+            });
+            let mut child = lifetime_child();
+            let writer = child.stdin.take().unwrap();
+            let backend = Backend {
+                child,
+                writer: Some(writer),
+                client: Client::new(&runtime_id).unwrap(),
+                events: None,
+            };
+            let asked = Instant::now();
+            assert_eq!(backend.idle(), idle);
+            assert!(asked.elapsed() < Duration::from_secs(3));
+            drop(backend);
+            controller.join().unwrap();
+        }
     }
 
     #[test]
