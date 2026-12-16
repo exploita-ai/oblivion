@@ -552,7 +552,12 @@ fn copy(
             Outcome::Interrupted
         };
         // Events stay path-free. The manager reads the reason from stderr.
-        if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
+        if let (Err(error), CopySelection::Download { destination, .. }) = (&result, &selection)
+            && let Some(reason) =
+                not_writable(error.as_ref(), destination, &context.name, &context.id)
+        {
+            eprintln!("Oblivion: {reason}");
+        } else if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
             eprintln!("Oblivion: {reason}");
         } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
             eprintln!(
@@ -605,7 +610,13 @@ fn copy(
         && matches!(&selection, CopySelection::Download { destination, .. }
             if std::fs::symlink_metadata(destination.join(&context.name)).is_err());
     match result.map_err(|error| {
-        explained(error.as_ref()).unwrap_or_else(|| {
+        let refused = match &selection {
+            CopySelection::Download { destination, .. } => {
+                not_writable(error.as_ref(), destination, &context.name, &context.id)
+            }
+            _ => None,
+        };
+        refused.or_else(|| explained(error.as_ref())).unwrap_or_else(|| {
             let what = if known {
                 "stopped"
             } else {
@@ -654,6 +665,29 @@ fn end_attachment(
 }
 
 /// The reason for a copy that published nothing.
+/// An export that this computer did not let Oblivion write: say why, and
+/// what the destination holds now.
+fn not_writable(
+    error: &(dyn std::error::Error + 'static),
+    destination: &Path,
+    name: &str,
+    operation: &str,
+) -> Option<String> {
+    let refused = error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        )
+    });
+    refused.then(|| {
+        format!(
+            "Oblivion cannot write to {}: this computer does not allow it. {} Choose a folder you can write to, such as Downloads. (destination_not_writable)",
+            destination.display(),
+            export_outcome(destination, name, operation)
+        )
+    })
+}
+
 fn explained(error: &(dyn std::error::Error + 'static)) -> Option<String> {
     let missing = error
         .downcast_ref::<std::io::Error>()
@@ -862,6 +896,30 @@ mod tests {
                 .is_err()
         );
         assert!(super::end_attachment(None, false, |_| unreachable!()).is_ok());
+    }
+
+    #[test]
+    fn an_export_into_a_folder_that_refuses_writes_gives_the_cause_and_one_outcome() {
+        let folder = std::env::temp_dir().join(format!("ob-not-writable-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let operation = "a".repeat(32);
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::ReadOnlyFilesystem,
+        ] {
+            let error = std::io::Error::from(kind);
+            let text = super::not_writable(&error, &folder, "project", &operation).unwrap();
+            assert_eq!(
+                text,
+                format!(
+                    "Oblivion cannot write to {}: this computer does not allow it. Nothing was exported. Oblivion removed the unfinished files. Choose a folder you can write to, such as Downloads. (destination_not_writable)",
+                    folder.display()
+                )
+            );
+        }
+        let other = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        assert!(super::not_writable(&other, &folder, "project", &operation).is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

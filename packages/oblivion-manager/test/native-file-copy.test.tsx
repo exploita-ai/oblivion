@@ -28,7 +28,7 @@ async function fixture() {
   const requests: FileCopyRequest[] = []
   const started = Promise.withResolvers<void>()
   const approved = Promise.withResolvers<void>()
-  const completion = Promise.withResolvers<{ code: number; finished?: FileFinished }>()
+  const completion = Promise.withResolvers<{ code: number; finished?: FileFinished; reason?: string }>()
   const [nonce, setNonce] = createSignal<string | undefined>(opening)
   const [blocked, setBlocked] = createSignal<string>()
   let backendNonce = opening
@@ -37,6 +37,7 @@ async function fixture() {
   let cancelled = 0
   let finished = false
   let cleanupFailed = false
+  let workspace: string[] = []
   const request = () => { const value = requests[0]; if (!value) throw new Error("No copy started"); return value }
   const receipt = () => ({ id: request().identity.operation_id, manifest_sha256: digest, entries: 6, bytes: 12 })
   const files: NativeFileClient = {
@@ -59,7 +60,10 @@ async function fixture() {
   }
   const runtime = { ...base, files,
     status: async () => { const state = await base.status(); return { ...state, idle_lock: { ...state.idle_lock, safes: state.idle_lock.safes.map((safe) => ({ ...safe, opening: { ...safe.opening, nonce: backendNonce } })) } } },
-    query: async (args: string[]) => { queries.push(args); return { operation_id: request().identity.operation_id, safe_id: safe, opening: backendNonce,
+    query: async (args: string[]) => {
+      // The workspace names read while an import is named.
+      if (args[0] === "files" && args[1] === "list") return { path: "workspace", next_cursor: null, entries: workspace.map((name) => ({ name, path: `workspace/${name}`, kind: "directory", bytes: 0 })) }
+      queries.push(args); return { operation_id: request().identity.operation_id, safe_id: safe, opening: backendNonce,
       source_opening: published ? request().identity.opening : null, state: published ? "published" : "unknown", receipt: published ? receipt() : null, can_recover: false, can_discard: false } },
   }
   return { root, source, runtime, transfers, commands, queries, approvals, requests, started: started.promise, approved: approved.promise, nonce, blocked, setBlocked,
@@ -76,6 +80,8 @@ async function fixture() {
     publish() { published = true },
     failCleanup() { cleanupFailed = true; completion.reject(new Error("Lost protocol")) },
     preparationFailed() { finished = true; const event: FileFinished = { event: "finished", identity: request().identity, outcome: "interrupted", receipt: null }; emit(event); completion.resolve({ code: 1, finished: event }) },
+    occupy(names: string[]) { workspace = names },
+    stop(reason: string) { finished = true; const event: FileFinished = { event: "finished", identity: request().identity, outcome: "interrupted", receipt: null }; emit(event); completion.resolve({ code: 1, finished: event, reason }) },
     finish(proof = true) { finished = true; const event: FileFinished = { event: "finished", identity: request().identity, outcome: "completed", receipt: receipt() }; if (proof) emit(event); completion.resolve({ code: proof ? 0 : 1, finished: proof ? event : undefined }) },
     run: async (args: string[]) => { commands.push(args); return await base.run(args) === 0 },
   }
@@ -249,6 +255,73 @@ test("a finished export to a folder shows its receipt without asking the destina
     await visible(app, "keeps no Oblivion record")
     // The export removed its records, so the receipt in hand is the proof.
     expect(state.queries).toHaveLength(0)
+  } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
+})
+
+test("an import name already in the workspace is refused before any copy starts", async () => {
+  const state = await fixture()
+  state.occupy(["project"])
+  const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={state.runtime} run={state.run} back={() => {}} />, { width: 120, height: 30, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await visible(app, "Enter path")
+    await app.mockInput.pressKey("p")
+    await visible(app, "Enter local path")
+    await app.mockInput.pasteBracketedText(state.source)
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await visible(app, "Review local path")
+    await app.mockInput.pressEnter()
+    await visible(app, "1 selected")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Name the imported copy")
+    await Bun.sleep(20)
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await visible(app, "project is already in this Safe's workspace. Choose another name.")
+    expect(state.requests).toHaveLength(0)
+    expect(app.captureCharFrame()).not.toContain("--name")
+  } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
+})
+
+test("an export the destination refused shows its cause and one outcome", async () => {
+  const state = await fixture()
+  const runtime = {
+    ...state.runtime,
+    async query(args: string[]) {
+      if (args[0] === "files" && args[1] === "list") {
+        const inside = args.includes("workspace")
+        return { path: inside ? "workspace" : "", next_cursor: null, entries: inside
+          ? [{ name: "report.md", path: "workspace/report.md", kind: "file", bytes: 12 }]
+          : [{ name: "workspace", path: "workspace", kind: "directory", bytes: 0 }] }
+      }
+      return state.runtime.query(args)
+    },
+  }
+  const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 160, height: 50, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await visible(app, "workspace/")
+    await app.mockInput.pressEnter()
+    await visible(app, "report.md")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressKey(" ")
+    await visible(app, "1 selected")
+    await app.mockInput.pressKey("c")
+    await visible(app, "Choose destination directory")
+    await app.mockInput.pressKey(".")
+    await visible(app, "Preparing recursive copy review")
+    state.review([{ input_index: 0, alias: "report.md", covered_by: null }])
+    await visible(app, "Approve copy")
+    await app.mockInput.pressEnter()
+    await state.approved
+    state.stop("Oblivion cannot write to /locked: this computer does not allow it. Nothing was exported. Oblivion removed the unfinished files.")
+    await visible(app, "this computer does not allow it")
+    expect(app.captureCharFrame()).toContain("Nothing was exported")
+    expect(app.captureCharFrame()).not.toContain("Outcome unknown")
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
 })
 
