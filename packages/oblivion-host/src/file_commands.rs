@@ -287,14 +287,14 @@ extern "C" fn stop_export(_: libc::c_int) {
 
 const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
-struct StopSignals {
+pub(crate) struct StopSignals {
     read: OwnedFd,
     write: OwnedFd,
     previous: Vec<libc::sighandler_t>,
 }
 
 impl StopSignals {
-    fn install() -> std::io::Result<Self> {
+    pub(crate) fn install() -> std::io::Result<Self> {
         let mut descriptors = [-1; 2];
         if unsafe { libc::pipe(descriptors.as_mut_ptr()) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -316,12 +316,12 @@ impl StopSignals {
         Ok(Self { read, write, previous })
     }
 
-    fn watch(&self) -> std::io::Result<OwnedFd> {
+    pub(crate) fn watch(&self) -> std::io::Result<OwnedFd> {
         self.read.try_clone()
     }
 
     /// Put the earlier handlers back and say whether a signal came.
-    fn restore(self) -> bool {
+    pub(crate) fn restore(self) -> bool {
         for (value, handler) in STOP_SIGNALS.iter().zip(&self.previous) {
             unsafe { libc::signal(*value, *handler) };
         }

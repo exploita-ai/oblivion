@@ -76,15 +76,27 @@ impl Native for super::UnixRuntime {
                 File::from(OwnedFd::from(connection)),
                 Duration::from_secs(3600),
             )?;
+            // Ctrl-C, a closed terminal or a stop ends the copy at its next
+            // read. Without this the process ended at once and left the
+            // hidden partial file; now dropping the output removes it.
+            let stop = crate::file_commands::StopSignals::install()?;
+            channel.watch(stop.watch()?);
             let result = stream::download_open_file(
                 &mut channel,
                 output.copy_file()?,
                 prepared.bytes,
                 &prepared.transaction,
             );
+            let stopped = stop.restore();
             drop(channel);
             drop(lease);
-            Ok((output, result?))
+            match result {
+                Err(_) if stopped => {
+                    drop(output);
+                    Err("Backup export stopped. No backup file was saved.".into())
+                }
+                result => Ok((output, result?)),
+            }
         })
     }
 
