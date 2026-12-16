@@ -145,7 +145,9 @@ where
             )
         }
         Command::Import { path } => {
-            let mut source = runtime.prepare_import(&path)?;
+            let mut source = runtime
+                .prepare_import(&path)
+                .map_err(|error| unusable_source(&path).map_or(error, Into::into))?;
             let bytes = R::source_bytes(&source);
             if !backup::volume_size(bytes) {
                 return Err("invalid_backup_source".into());
@@ -395,7 +397,12 @@ where
             }
             writeln!(
                 diagnostics,
-                "Discard incomplete backup {transaction}. Existing Safes and committed restores remain intact."
+                "{} Existing Safes and committed restores remain intact.",
+                if entry.kind == Kind::Import {
+                    format!("Discard unfinished restore {transaction}.")
+                } else {
+                    format!("Remove the record of backup export {transaction}.")
+                }
             )?;
             if !runtime.confirm("DISCARD")? {
                 writeln!(diagnostics, "Nothing was changed.")?;
@@ -408,7 +415,11 @@ where
                 expected_session: None,
                 secret: &[],
             })?;
-            writeln!(diagnostics, "Incomplete backup removed.")?;
+            writeln!(
+                diagnostics,
+                "{}",
+                discarded(entry.kind, entry.outcome, &transaction)
+            )?;
             Ok(0)
         }
     }
@@ -500,6 +511,36 @@ pub fn finish_attempt<C: Controller>(
         result,
         diagnostics,
     )
+}
+
+/// A missing path or a folder, said before any restore starts.
+pub fn unusable_source(path: &str) -> Option<String> {
+    let shown = crate::file_review::shown(path);
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(
+            "There is no file at {shown}. Nothing was changed. Check the path, then run oblivion backup import again. (backup_source_not_found)"
+        )),
+        Ok(metadata) if metadata.is_dir() => Some(format!(
+            "{shown} is a folder. A backup is the one file that oblivion backup export saved. Nothing was changed. (backup_source_is_folder)"
+        )),
+        _ => None,
+    }
+}
+
+/// What a discard removed. The controller keeps no export's destination: an
+/// export leaves its file, or its unfinished hidden file, where it wrote it.
+fn discarded(kind: Kind, outcome: Outcome, transaction: &str) -> String {
+    match (kind, outcome) {
+        (Kind::Import, _) => {
+            format!("Unfinished restore {transaction} removed, with its encrypted copy.")
+        }
+        (Kind::Export, Outcome::Copied) => format!(
+            "Record of backup export {transaction} removed. Files in the folder you exported to were not touched."
+        ),
+        (Kind::Export, _) => format!(
+            "Record of backup export {transaction} removed. Files in the folder you exported to were not touched: if the export stopped, its unfinished hidden file .oblivion-export-{transaction}.partial may still be there. The next export to that folder removes it, or delete it yourself."
+        ),
+    }
 }
 
 /// A copy stopped with Ctrl-C: its own error already says what happened.

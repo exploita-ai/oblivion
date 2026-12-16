@@ -999,3 +999,72 @@ fn a_backup_that_cannot_be_finished_says_why_and_what_to_do() {
         );
     }
 }
+
+#[test]
+fn a_discard_says_what_it_removed_and_what_stays_on_disk() {
+    for (kind, outcome, removed) in [
+        (
+            "import",
+            "copied",
+            format!("Unfinished restore {TRANSACTION} removed, with its encrypted copy.\n"),
+        ),
+        (
+            "export",
+            "copied",
+            format!(
+                "Record of backup export {TRANSACTION} removed. Files in the folder you exported to were not touched.\n"
+            ),
+        ),
+        (
+            "export",
+            "cancelled",
+            format!(
+                "Record of backup export {TRANSACTION} removed. Files in the folder you exported to were not touched: if the export stopped, its unfinished hidden file .oblivion-export-{TRANSACTION}.partial may still be there. The next export to that folder removes it, or delete it yourself.\n"
+            ),
+        ),
+    ] {
+        let mut value = status(outcome, false);
+        value["transactions"][0]["kind"] = json!(kind);
+        let mut runtime = Runtime::new(vec![state("persistent"), value, json!(null)]);
+        let (code, _, diagnostics) = invoke(&mut runtime, &["discard", TRANSACTION]).unwrap();
+        assert_eq!(code, 0);
+        let diagnostics = String::from_utf8(diagnostics).unwrap();
+        assert!(
+            diagnostics.ends_with(&removed),
+            "{kind} {outcome}: {diagnostics}"
+        );
+        assert!(!diagnostics.contains("Incomplete backup removed"));
+    }
+}
+
+#[test]
+fn a_missing_backup_or_a_folder_is_named_before_any_restore_starts() {
+    let folder = std::env::temp_dir().join(format!("ob-backup-source-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let missing = folder.join("missing.luks");
+    let missing = missing.to_str().unwrap();
+    let shown = folder.to_str().unwrap();
+    for (path, text) in [
+        (
+            missing,
+            format!(
+                "There is no file at \"{missing}\". Nothing was changed. Check the path, then run oblivion backup import again. (backup_source_not_found)"
+            ),
+        ),
+        (
+            shown,
+            format!(
+                "\"{shown}\" is a folder. A backup is the one file that oblivion backup export saved. Nothing was changed. (backup_source_is_folder)"
+            ),
+        ),
+    ] {
+        let mut runtime = Runtime::copy(vec![state("persistent")]);
+        runtime.endpoint.as_mut().unwrap().fault = Some("source");
+        let command = backup::parse(&args(&["import", path])).unwrap();
+        let error = backup::run(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+        assert_eq!(error.to_string(), text);
+        assert!(runtime.prompts.is_empty());
+        assert_eq!(runtime.sent.len(), 1);
+    }
+    std::fs::remove_dir(&folder).unwrap();
+}
