@@ -222,6 +222,37 @@ fn discard_requires_confirmation_and_only_mutates_the_recorded_transaction_slot(
 }
 
 #[test]
+fn a_wrong_password_keeps_the_copy_and_its_cleanup_waits_for_a_busy_controller() {
+    let mut runtime = Runtime::new(vec![state("persistent"), status("copied", false)]);
+    runtime.responses.push_back(Err("family_unlock_failed"));
+    runtime
+        .responses
+        .push_back(Ok(status("copied", false).to_string()));
+    runtime.responses.push_back(Err("controller_busy"));
+    runtime.responses.push_back(Ok(String::new()));
+    let mut diagnostics = vec![];
+    let error = backup::execute(
+        &mut runtime,
+        command(&["finish", TRANSACTION]),
+        &mut vec![],
+        &mut diagnostics,
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(error, "family_unlock_failed");
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(diagnostics.contains(&format!("oblivion backup finish {TRANSACTION}")));
+    assert!(!diagnostics.contains("needs review"), "{diagnostics}");
+    let cancels = runtime
+        .sent
+        .iter()
+        .filter(|call| call.operation == Operation::BackupCancel)
+        .count();
+    assert_eq!(cancels, 2);
+    assert!(runtime.responses.is_empty());
+}
+
+#[test]
 fn finish_sends_the_original_password_privately_on_the_transaction_slot() {
     let finished = json!({"transaction":TRANSACTION,"safe_id":SAFE});
     let mut runtime = Runtime::new(vec![

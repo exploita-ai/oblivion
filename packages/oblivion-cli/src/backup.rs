@@ -472,13 +472,26 @@ pub fn finish_attempt<C: Controller>(
                 "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
             )?,
         }
-        if let Err(error) = controller.request(Call {
-            operation: Operation::BackupCancel,
-            slot: Some(slot),
-            session: Some(transaction),
-            expected_session: None,
-            secret: &[],
-        }) {
+        // Another short request, such as the activity that a key sends, can
+        // hold the controller for a moment: retry for up to three seconds.
+        let mut attempts = 0;
+        let cancelled = loop {
+            let cancelled = controller.request(Call {
+                operation: Operation::BackupCancel,
+                slot: Some(slot),
+                session: Some(transaction),
+                expected_session: None,
+                secret: &[],
+            });
+            match cancelled {
+                Err(error) if error.to_string() == "controller_busy" && attempts < 30 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                cancelled => break cancelled,
+            }
+        };
+        if let Err(error) = cancelled {
             writeln!(diagnostics, "Backup cleanup needs review: {error}")?;
         }
     }
