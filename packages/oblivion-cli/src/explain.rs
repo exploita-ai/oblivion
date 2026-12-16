@@ -319,6 +319,9 @@ pub fn windows(error: &str) -> String {
         "runtime_recovery_required" => {
             "The controller VM stopped unexpectedly, so Oblivion must first check what it left in Windows. Run oblivion runtime recover, then try again."
         }
+        "runtime_vhdx_information_unavailable" => {
+            "Windows is still using Oblivion's encrypted disk, so Oblivion could not check it yet. Nothing was changed. Wait a minute, then run the same command again."
+        }
         "broker_service_maintenance" => {
             "An Oblivion installation, update or removal did not finish, so Oblivion cannot start. Run the same install.cmd, update or removal again to finish it."
         }
@@ -524,6 +527,7 @@ mod tests {
             "The controller VM needs recovery: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
+        assert!(windows("runtime_vhdx_information_unavailable").contains("Wait a minute, then run the same command again."));
         assert!(explain("runtime_not_installed").starts_with("Oblivion is not set up"));
         assert!(windows("destination_not_controlled").ends_with("(destination_not_controlled)"));
         assert!(explain("destination_not_controlled").contains("Nothing was written."));

@@ -131,6 +131,7 @@ fn reply_error(code: &str) -> Error {
         "resource_recovery_timeout" => "resource_recovery_timeout",
         "windows_owned_reconciliation_required" => "windows_owned_reconciliation_required",
         "runtime_closing" => "runtime_closing",
+        "runtime_vhdx_information_unavailable" => "runtime_vhdx_information_unavailable",
         "installation_pending" => "installation_pending",
         "installed_runtime_source_mismatch" => "installed_runtime_source_mismatch",
         _ => "broker_operation_failed",
@@ -508,6 +509,11 @@ mod tests {
         assert_eq!(
             reply_error("runtime_recovery_required").0,
             "runtime_recovery_required"
+        );
+        // A recovery that found the data disk still in use by Windows.
+        assert_eq!(
+            reply_error("runtime_vhdx_information_unavailable").0,
+            "runtime_vhdx_information_unavailable"
         );
         assert_eq!(reply_error("runtime_busy").0, "runtime_busy");
         assert_eq!(
