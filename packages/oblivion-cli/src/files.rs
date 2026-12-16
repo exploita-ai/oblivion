@@ -10,10 +10,9 @@ use oblivion_wire::idle::{Opening, View};
 use serde_json::json;
 use std::io::Write;
 
-/// What a finished copy prints: a sentence for a person at a terminal, the
-/// receipt for a script that captures the output.
-pub fn completed(receipt: &oblivion_transfer::Receipt, terminal: bool) -> Result<String> {
-    if !terminal {
+/// What a finished copy prints: a sentence, or with --json the receipt.
+pub fn completed(receipt: &oblivion_transfer::Receipt, json: bool) -> Result<String> {
+    if json {
         return Ok(serde_json::to_string(receipt)?);
     }
     let noun = if receipt.entries == 1 { "item" } else { "items" };
@@ -325,14 +324,53 @@ const ENDED_BY_LOCK: [&str; 11] = [
     "An existing connection was forcibly closed by the remote host. (os error 10054)",
 ];
 
+/// The error says that Oblivion stopped, was locked, or the Safe was closed
+/// during the copy: std::io's text for a connection that closed included.
+pub fn cut_by_stop(error: &str) -> bool {
+    ENDED_BY_LOCK.contains(&error)
+}
+
 /// What to say when a stop, a lock or a closed Safe cut an import that did
 /// not finish. Its staged copy stays in the Safe until it is discarded.
 pub fn import_cut_by_lock(cleanup: &str, safe_id: &str, operation: &str) -> Option<String> {
-    ENDED_BY_LOCK.contains(&cleanup).then(|| {
+    cut_by_stop(cleanup).then(|| {
         format!(
             "Oblivion stopped, was locked, or the Safe was closed before the import finished. After you unlock Oblivion and open the Safe, `oblivion files status --safe {safe_id} --operation {operation}` shows whether it finished; remove an unfinished copy with `oblivion files discard --safe {safe_id} --operation {operation}`."
         )
     })
+}
+
+/// An import with a chosen operation ID needs one this Safe has not used.
+/// The Safe would refuse it too, but only after the review and the start of
+/// the copy, and without saying why.
+pub fn require_new_operation<B: Backend>(
+    backend: &mut B,
+    opening: &Opening<B::Slot>,
+    operation: &str,
+) -> Result<()> {
+    let status = backend.manage(opening, operation, Action::Status, None)?;
+    status.validate(operation, &opening.safe_id, &opening.nonce)?;
+    if status.state != oblivion_transfer::native_files::State::Unknown {
+        return Err("This operation ID was already used. Choose another, or leave out --operation. Nothing was copied.".into());
+    }
+    Ok(())
+}
+
+/// The open Safe lives only in memory, so it cannot grow: Oblivion's storage
+/// is not writable while a Safe is open only in RAM-only mode. Unknown when
+/// Oblivion does not answer, and then not RAM-only.
+pub fn ram_only<C: Controller>(controller: &mut C, opening: &Opening<C::Slot>) -> bool {
+    controller
+        .request(Call {
+            operation: Operation::Status,
+            slot: Some(opening.slot),
+            session: None,
+            expected_session: Some(&opening.safe_id),
+            secret: &[],
+        })
+        .ok()
+        .and_then(|response| View::<C::Slot>::decode_status(response.as_bytes()).ok())
+        .is_some_and(|view| !view.writable)
 }
 
 pub fn target<C: Controller>(controller: &mut C, name: &str) -> Result<Target<C::Slot>> {
@@ -398,17 +436,33 @@ pub fn execute<B: Backend>(
     }
     let target = target(backend, &command.safe)?;
     if let CommandAction::List(request) = command.action {
-        let response = backend.request(Call {
-            operation: Operation::Browse,
-            slot: Some(target.slot),
-            session: None,
-            expected_session: Some(&target.safe_id),
-            secret: &serde_json::to_vec(&request)?,
-        })?;
+        // The Safe answers the same for a folder that is not there and for a
+        // path that names a file.
+        let missing = || -> Box<dyn std::error::Error> {
+            format!(
+                "There is no folder {} in this Safe. Check the path, or list the folder above it. (directory_unavailable)",
+                crate::file_review::shown(&request.path)
+            )
+            .into()
+        };
+        let response = backend
+            .request(Call {
+                operation: Operation::Browse,
+                slot: Some(target.slot),
+                session: None,
+                expected_session: Some(&target.safe_id),
+                secret: &serde_json::to_vec(&request)?,
+            })
+            .map_err(|error| {
+                if error.to_string() == "directory_unavailable" {
+                    return missing();
+                }
+                error
+            })?;
         let response: browser::Response =
             serde_json::from_str(&response).map_err(|_| "invalid_directory_response")?;
         let browser::Response::Page(page) = response else {
-            return Err("Directory unavailable".into());
+            return Err(missing());
         };
         page.validate(&request)?;
         if command.json {
@@ -500,9 +554,11 @@ pub fn execute<B: Backend>(
             }
             let result = backend.manage(&opening, &operation, action, destination.as_deref())?;
             result.validate(&operation, &target.safe_id, &opening.nonce)?;
-            writeln!(output, "{}", serde_json::to_string(&result)?)?;
-            // Standard output stays JSON for scripts; the person reads this.
-            writeln!(diagnostics, "{}", describe(&result, destination.as_deref()))?;
+            if command.json {
+                writeln!(output, "{}", serde_json::to_string(&result)?)?;
+            } else {
+                writeln!(output, "{}", describe(&result, destination.as_deref()))?;
+            }
         }
         CommandAction::List(_) => unreachable!("listing handled before opening admission"),
         CommandAction::Usb { .. } => unreachable!("USB operation handled by the Live launcher"),
@@ -528,14 +584,19 @@ fn manage_command(
 }
 
 /// What a file copy's recorded state means, and what can be done with it.
+/// An export's records are in the folder it was exported to, which
+/// `destination` names; an import's are in the Safe.
 pub fn describe(
     status: &oblivion_transfer::native_files::Status,
     destination: Option<&str>,
 ) -> String {
     use oblivion_transfer::native_files::State;
     let manage = |action: &str| manage_command(status, destination, action);
+    if let Some(folder) = destination {
+        return describe_export(status, &crate::file_review::shown(folder), manage);
+    }
     match status.state {
-        State::Unknown => "This Safe has no record of this copy.".into(),
+        State::Unknown => "This Safe has no record of this copy. For an export, add --destination with the folder you exported to.".into(),
         State::Incomplete if status.can_discard => format!(
             "This copy stopped before it finished. Nothing was published. Remove it with {}.",
             manage("discard")
@@ -551,6 +612,33 @@ pub fn describe(
     }
 }
 
+/// The same for an export, whose files go to `folder` on this computer.
+fn describe_export(
+    status: &oblivion_transfer::native_files::Status,
+    folder: &str,
+    manage: impl Fn(&str) -> String,
+) -> String {
+    use oblivion_transfer::native_files::State;
+    match status.state {
+        // A finished export removes its record once it reported success.
+        State::Unknown => format!(
+            "There is no record of this export in {folder}. An export removes its record when it finishes: if its files are in that folder, it finished."
+        ),
+        State::Incomplete if status.can_discard => format!(
+            "This export stopped before it finished. Nothing was exported. Remove what it left with {}.",
+            manage("discard")
+        ),
+        State::Incomplete => "This export stopped before it finished. Nothing was exported.".into(),
+        State::Ready => format!(
+            "This export finished and was checked, but its files are not in {folder} yet. Put them there with {}, or remove the export with {}.",
+            manage("recover"),
+            manage("discard")
+        ),
+        State::Published => format!("This export finished and its files are in {folder}."),
+        State::Discarded => "This export was removed. Nothing was exported.".into(),
+    }
+}
+
 /// Why a copy in this state cannot be published or removed, before asking.
 fn refused(
     status: &oblivion_transfer::native_files::Status,
@@ -563,9 +651,13 @@ fn refused(
         (Action::Recover, _) if status.can_recover => return None,
         (Action::Discard, _) if status.can_discard => return None,
         (Action::Status, _) => return None,
-        (_, State::Unknown) => {
-            "This Safe has no record of this copy, so there is nothing to publish or remove.".into()
-        }
+        (_, State::Unknown) => match destination {
+            Some(folder) => format!(
+                "There is no record of this export in {}, so there is nothing to publish or remove.",
+                crate::file_review::shown(folder)
+            ),
+            None => "This Safe has no record of this copy, so there is nothing to publish or remove. For an export, add --destination with the folder you exported to.".into(),
+        },
         (Action::Recover, State::Incomplete) => format!(
             "This copy stopped before it finished and was never checked, so it cannot be published. Copy the files again, and remove this copy with {}.",
             manage("discard")

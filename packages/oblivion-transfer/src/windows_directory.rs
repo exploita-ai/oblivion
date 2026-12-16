@@ -33,6 +33,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
+use windows_sys::Win32::System::SystemServices::{
+    IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+};
 
 struct Node {
     file: File,
@@ -512,6 +515,34 @@ impl Directory {
         Ok(names)
     }
     pub fn visit(&self, mut visitor: impl FnMut(&CStr) -> io::Result<()>) -> io::Result<()> {
+        self.visit_entries(|name, _| visitor(name))
+    }
+
+    /// Names of the symbolic links and junctions in this folder, as listed.
+    /// Other reparse points, such as cloud placeholders, are not links:
+    /// opening them is still refused.
+    pub fn links(&self) -> io::Result<Vec<String>> {
+        let mut links = Vec::new();
+        self.visit_entries(|name, link| {
+            if link {
+                require(links.len() < MAX_ENTRIES, "entry_limit")?;
+                links.push(
+                    name.to_str()
+                        .map_err(|_| invalid("invalid_path"))?
+                        .to_owned(),
+                );
+            }
+            Ok(())
+        })?;
+        Ok(links)
+    }
+
+    /// Each name, and whether it is a symbolic link or a junction. For a
+    /// reparse point the listing's EaSize field holds its tag (MS-FSCC).
+    fn visit_entries(
+        &self,
+        mut visitor: impl FnMut(&CStr, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
         let file = self.relative(
             "",
             FILE_GENERIC_READ,
@@ -562,7 +593,15 @@ impl Directory {
                 })
                 .map_err(|_| invalid("invalid_path"))?;
                 if name != "." && name != ".." {
-                    visitor(&CString::new(name).map_err(|_| invalid("invalid_path"))?)?;
+                    let link = entry.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                        && matches!(
+                            entry.EaSize,
+                            IO_REPARSE_TAG_SYMLINK | IO_REPARSE_TAG_MOUNT_POINT
+                        );
+                    visitor(
+                        &CString::new(name).map_err(|_| invalid("invalid_path"))?,
+                        link,
+                    )?;
                 }
                 if entry.NextEntryOffset == 0 {
                     break;

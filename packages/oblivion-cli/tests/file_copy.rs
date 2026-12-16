@@ -251,3 +251,203 @@ fn top_level_selection_uses_the_same_real_copy_parser() {
     assert!(copy.events_output && !copy.confirmed);
     assert!(matches!(copy.selection, CopyInput::Upload(paths) if paths == [r"C:\private\input"]));
 }
+
+#[test]
+fn a_finished_copy_prints_its_receipt_only_with_json() {
+    let copy = |json: bool| {
+        let mut values = vec![
+            "export",
+            "--safe",
+            "research",
+            "--path",
+            "workspace/project",
+        ];
+        values.extend(["--destination", "/destination"]);
+        if json {
+            values.push("--json");
+        }
+        parse(&args(&values)).unwrap().json
+    };
+    assert!(!copy(false));
+    assert!(copy(true));
+}
+
+#[test]
+fn network_device_and_verbatim_windows_paths_are_named_before_any_copy() {
+    use oblivion_cli::file_copy::windows_network_path;
+    for path in [
+        r"\\localhost\c$\Users\dev\g2.log",
+        r"\\?\C:\Users\dev\g2.log",
+        r"\\.\C:\file",
+        "//server/share/file",
+    ] {
+        assert!(windows_network_path(path), "{path}");
+    }
+    for path in [
+        r"C:\Users\dev\g2.log",
+        r".\exports",
+        "exports",
+        r"\Users",
+        "",
+    ] {
+        assert!(!windows_network_path(path), "{path}");
+    }
+    assert_eq!(
+        oblivion_cli::file_copy::refusal("local_drive_path_required").unwrap(),
+        oblivion_cli::file_copy::NETWORK_PATH
+    );
+    assert!(oblivion_cli::file_copy::NETWORK_PATH.starts_with(
+        "Oblivion copies only from and to folders on this computer's drives, not network paths."
+    ));
+    assert!(!oblivion_cli::file_copy::NETWORK_PATH.contains("could not be confirmed"));
+}
+
+#[test]
+fn an_export_into_a_missing_folder_or_a_file_is_refused_with_its_name() {
+    let root = std::env::temp_dir().join(format!("ob-export-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let missing = root.join("exports");
+    assert_eq!(
+        oblivion_cli::file_copy::missing_destination(&missing).unwrap(),
+        format!(
+            "There is no folder \"{}\". Create it or choose an existing folder. Nothing was copied. (destination_not_found)",
+            missing.display()
+        )
+    );
+    std::fs::write(&missing, b"").unwrap();
+    assert!(
+        oblivion_cli::file_copy::missing_destination(&missing)
+            .unwrap()
+            .contains("is not a folder")
+    );
+    std::fs::remove_file(&missing).unwrap();
+    std::fs::create_dir(&missing).unwrap();
+    assert_eq!(oblivion_cli::file_copy::missing_destination(&missing), None);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_folder_changed_after_the_review_is_named_as_such() {
+    let text = oblivion_cli::file_copy::refusal("selection_changed").unwrap();
+    assert!(text.starts_with("A selected folder changed after the review. Nothing was copied."));
+    assert!(!text.contains("16,384"));
+}
+
+#[test]
+fn export_messages_say_what_was_removed_and_what_is_left() {
+    use oblivion_cli::file_copy::{export_outcome, export_stopped, leftovers_removed};
+    use oblivion_transfer::stream::Leftovers;
+    let folder =
+        std::env::temp_dir().join(format!("oblivion-export-outcome-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let operation = "0123456789abcdef0123456789abcdef";
+    let outcome = || export_outcome(&folder, "project", operation);
+    assert_eq!(
+        outcome(),
+        "Nothing was exported. Oblivion removed the unfinished files."
+    );
+    assert_eq!(
+        export_stopped(&folder, "project", operation),
+        "Oblivion stopped, was locked, or the Safe was closed before the export finished. Nothing was exported. Oblivion removed the unfinished files."
+    );
+    // Staging that could not be removed is named, never called removed.
+    let staging = folder
+        .join(".oblivion-transfers")
+        .join(operation)
+        .join("pending");
+    std::fs::create_dir_all(&staging).unwrap();
+    let inbox = folder.join(".oblivion-transfers");
+    assert_eq!(
+        outcome(),
+        format!(
+            "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
+            inbox.display()
+        )
+    );
+    std::fs::remove_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(inbox.join("operations").join(operation)).unwrap();
+    assert!(outcome().starts_with("Nothing was exported, but Oblivion could not remove"));
+    // Another operation's records are not this export's.
+    std::fs::remove_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(inbox.join("operations").join("f".repeat(32))).unwrap();
+    assert_eq!(
+        outcome(),
+        "Nothing was exported. Oblivion removed the unfinished files."
+    );
+    std::fs::remove_dir_all(&inbox).unwrap();
+    let copy = folder.join("project");
+    std::fs::write(&copy, b"").unwrap();
+    assert!(outcome().starts_with(&format!("{} exists. Check it", copy.display())));
+
+    // What the next export removed: a finished export is not called stopped.
+    let removed = |unfinished, finished| {
+        leftovers_removed(
+            Leftovers {
+                unfinished,
+                finished,
+            },
+            &folder,
+        )
+    };
+    assert!(removed(0, 0).is_empty());
+    assert_eq!(
+        removed(1, 0),
+        [format!(
+            "Oblivion removed unfinished files that an earlier export left in {}. That export was stopped before it finished.",
+            inbox.display()
+        )]
+    );
+    assert!(removed(3, 0)[0].contains("3 earlier exports left in"));
+    assert!(removed(3, 0)[0].ends_with("Those exports were stopped before they finished."));
+    assert_eq!(
+        removed(0, 1),
+        ["Oblivion removed the working files of an earlier export that had finished."]
+    );
+    assert!(!removed(0, 2).concat().contains("stopped"));
+    assert_eq!(removed(2, 1).len(), 2);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn an_import_that_does_not_fit_says_what_it_needs_what_is_free_and_how_to_make_room() {
+    use oblivion_cli::file_copy::import_does_not_fit;
+    use oblivion_transfer::copy_protocol::DestinationFull;
+    let full = |free_mib| -> Box<dyn std::error::Error> {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            DestinationFull {
+                needed: 500_000_000,
+                free_mib,
+            },
+        )
+        .into()
+    };
+    assert_eq!(
+        import_does_not_fit(full(Some(312)).as_ref(), "qa-l-b", || false).unwrap(),
+        "These files need 477 MiB and the Safe has 312 MiB free. Nothing was copied. Delete files in the Safe, or close it and make it larger with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
+    );
+    // A Safe image that does not report its free space yet.
+    assert_eq!(
+        import_does_not_fit(full(None).as_ref(), "qa-l-b", || false).unwrap(),
+        "These files need 477 MiB, more than the Safe has free. Nothing was copied. Delete files in the Safe, or close it and make it larger with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
+    );
+    assert_eq!(
+        import_does_not_fit(full(Some(312)).as_ref(), "temp", || true).unwrap(),
+        "These files need 477 MiB and the Safe has 312 MiB free. Nothing was copied. Delete files in the Safe: a RAM-only Safe cannot grow. (insufficient_destination_space)"
+    );
+    // The Safe filled up during the copy.
+    let filled: Box<dyn std::error::Error> = std::io::Error::other("safe_full").into();
+    assert_eq!(
+        import_does_not_fit(filled.as_ref(), "my safe", || false).unwrap(),
+        "This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)"
+    );
+    assert!(
+        import_does_not_fit(filled.as_ref(), "temp", || true)
+            .unwrap()
+            .contains("a RAM-only Safe cannot grow")
+    );
+    // Any other refusal is not about room, and storage is not asked.
+    let other: Box<dyn std::error::Error> = std::io::Error::other("destination_exists").into();
+    assert!(import_does_not_fit(other.as_ref(), "qa-l-b", || unreachable!()).is_none());
+}

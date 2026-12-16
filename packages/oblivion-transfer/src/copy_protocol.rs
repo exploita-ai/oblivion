@@ -5,7 +5,61 @@ use crate::native_file_events::Phase;
 use crate::{Manifest, Receipt, require, validate_id};
 use std::io::{self, Read, Write};
 
+/// The receiver's refusal of an import larger than its free space. A
+/// receiver can instead send the free space with destination_full.
 pub(crate) const DESTINATION_FULL: &[u8; 8] = b"nospace\n";
+
+/// The refusal with the free space in whole MiB: "nsp", a little-endian u32
+/// and a newline. It cannot be mistaken for another reply.
+#[cfg(unix)]
+pub(crate) fn destination_full(free: u64) -> [u8; 8] {
+    let mib = u32::try_from(free / (1024 * 1024)).unwrap_or(u32::MAX);
+    let mut frame = *b"nsp0000\n";
+    frame[3..7].copy_from_slice(&mib.to_le_bytes());
+    frame
+}
+
+/// An import larger than the free space where it goes, refused before any
+/// payload. Its text is the code the explanations already know.
+#[derive(Debug)]
+pub struct DestinationFull {
+    /// Bytes the reviewed selection needs.
+    pub needed: u64,
+    /// Whole MiB free there, when the receiver said so.
+    pub free_mib: Option<u32>,
+}
+
+impl std::fmt::Display for DestinationFull {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("insufficient_destination_space")
+    }
+}
+
+impl std::error::Error for DestinationFull {}
+
+impl DestinationFull {
+    /// The refusal inside an error from a copy, if that is what stopped it.
+    pub fn of<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Self> {
+        error.downcast_ref::<Self>().or_else(|| {
+            error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+                .and_then(|inner| inner.downcast_ref::<Self>())
+        })
+    }
+
+    fn refusal(accepted: &[u8; 8], needed: u64) -> Option<io::Error> {
+        let free_mib = match accepted {
+            DESTINATION_FULL => None,
+            [b'n', b's', b'p', free @ .., b'\n'] => Some(u32::from_le_bytes(*free)),
+            _ => return None,
+        };
+        Some(io::Error::new(
+            io::ErrorKind::InvalidData,
+            Self { needed, free_mib },
+        ))
+    }
+}
 
 pub trait Transport: Read + Write {
     fn check(&mut self) -> io::Result<()>;
@@ -60,7 +114,9 @@ pub fn send<T: Transport, S: Source>(
     channel.flush()?;
     let mut accepted = [0; 8];
     channel.read_exact(&mut accepted)?;
-    require(&accepted != DESTINATION_FULL, "insufficient_destination_space")?;
+    if let Some(full) = DestinationFull::refusal(&accepted, source.manifest().bytes()) {
+        return Err(full);
+    }
     if let [b'f', b'a', b'i', b'l', frame @ ..] = &accepted {
         return Err(crate::invalid(crate::endpoint::failure::reason(frame)));
     }
@@ -122,4 +178,24 @@ pub(crate) fn verify_receipt(receipt: &Receipt, id: &str, manifest: &Manifest) -
             && receipt.bytes == manifest.bytes(),
         "invalid_receipt",
     )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{DESTINATION_FULL, DestinationFull, destination_full};
+
+    #[test]
+    fn the_free_space_refusal_carries_whole_mib_and_is_not_another_reply() {
+        let frame = destination_full(300 * 1024 * 1024 + 5);
+        let full = DestinationFull::refusal(&frame, 9).unwrap();
+        let full = DestinationFull::of(&full).unwrap();
+        assert_eq!((full.needed, full.free_mib), (9, Some(300)));
+        let huge = DestinationFull::refusal(&destination_full(u64::MAX), 9).unwrap();
+        assert_eq!(DestinationFull::of(&huge).unwrap().free_mib, Some(u32::MAX));
+        let old = DestinationFull::refusal(DESTINATION_FULL, 9).unwrap();
+        assert_eq!(DestinationFull::of(&old).unwrap().free_mib, None);
+        for other in [b"receive\n", b"failnsp\n", b"failed!\n"] {
+            assert!(DestinationFull::refusal(other, 9).is_none());
+        }
+    }
 }

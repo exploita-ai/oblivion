@@ -37,6 +37,10 @@ struct Collection {
     directories: Vec<SourceDirectory>,
     bytes: u64,
     limits: Limits,
+    /// Symbolic links and junctions left out of a reviewed selection, as in
+    /// other native imports. Without it, as when rechecking a pinned copy,
+    /// a link is refused.
+    links: Option<usize>,
 }
 
 impl SourceSelection {
@@ -50,6 +54,7 @@ impl SourceSelection {
             "selection_limit",
         )?;
         let mut collection = Collection::new(limits)?;
+        collection.links = Some(0);
         let keys = paths
             .iter()
             .map(|path| local_key(path, false))
@@ -98,7 +103,8 @@ impl SourceSelection {
                 collection.collect(parent, file, &path, check)?;
             }
         }
-        let manifest = Manifest::new(collection.entries, limits)?;
+        let manifest =
+            Manifest::new(collection.entries, limits)?.skipping(collection.links.unwrap_or(0))?;
         let selection = Self {
             manifest,
             plan,
@@ -181,7 +187,9 @@ impl SourceSelection {
         writer.flush()
     }
 
-    fn verify(&self) -> io::Result<()> {
+    /// The reviewed files and folders are unchanged: a file added to or
+    /// removed from a folder, or a changed file, is refused.
+    pub fn verify(&self) -> io::Result<()> {
         for source in &self.files {
             source.verify()?
         }
@@ -214,6 +222,7 @@ impl Collection {
             directories: Vec::new(),
             bytes: 0,
             limits,
+            links: None,
         })
     }
 
@@ -232,7 +241,17 @@ impl Collection {
             let directory = Directory::from_file(file)?;
             self.entries.push(Entry::Directory { path: path.into() });
             let names = directory.names(self.limits.entries - self.entries.len())?;
+            let links = match self.links {
+                Some(_) => directory.links()?,
+                None => Vec::new(),
+            };
             for name in &names {
+                if links.contains(name)
+                    && let Some(count) = &mut self.links
+                {
+                    *count += 1;
+                    continue;
+                }
                 let file = directory.source(name)?;
                 self.collect(directory.clone()?, file, &format!("{path}/{name}"), check)?;
             }
@@ -299,11 +318,17 @@ impl Source {
 }
 
 impl SourceDirectory {
+    /// A listing longer than the reviewed one stops at its limit: an added
+    /// entry is a changed folder, not a folder too large to copy.
     fn verify(&self) -> io::Result<()> {
-        require(
-            self.directory.names(self.names.len())? == self.names,
-            "source_changed",
-        )
+        let names = self.directory.names(self.names.len()).map_err(|error| {
+            if error.to_string() == "entry_limit" {
+                invalid("selection_changed")
+            } else {
+                error
+            }
+        })?;
+        require(names == self.names, "selection_changed")
     }
 }
 

@@ -695,6 +695,22 @@ fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
     private(&inbox.join(&second).join("files/project"));
     fs::write(inbox.join(&second).join("files/project/note.txt"), b"CANARY_LEFT").unwrap();
     fs::write(inbox.join(&second).join("manifest.bin"), b"CANARY_LEFT").unwrap();
+    // A third export was killed after it published its copy: only its
+    // records are left, so it is not called stopped.
+    let third = "c".repeat(32);
+    private(&inbox.join("operations").join(&third));
+    fs::write(
+        inbox.join("operations").join(&third).join("context.json"),
+        SAFE,
+    )
+    .unwrap();
+    private(&inbox.join(&third));
+    fs::write(inbox.join(&third).join("published"), b"").unwrap();
+    fs::set_permissions(
+        inbox.join(&third).join("published"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
 
     let (sender, receiver) = UnixStream::pair().unwrap();
     let sender = export_source(sender, source(), |channel, selection| {
@@ -709,9 +725,18 @@ fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
         context(Direction::Export),
     )
     .unwrap();
-    assert_eq!(prepared.remove_leftovers().unwrap(), 2);
+    assert_eq!(
+        prepared.remove_leftovers().unwrap(),
+        stream::Leftovers {
+            unfinished: 2,
+            finished: 1
+        }
+    );
     assert!(!inbox.exists());
-    assert_eq!(prepared.remove_leftovers().unwrap(), 0);
+    assert_eq!(
+        prepared.remove_leftovers().unwrap(),
+        stream::Leftovers::default()
+    );
     let summary = prepared.summary().unwrap();
     prepared
         .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))

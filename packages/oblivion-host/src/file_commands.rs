@@ -1,5 +1,5 @@
 use oblivion_cli::controller::{Call, Controller};
-use oblivion_cli::file_copy::{CopyCommand, CopyInput};
+use oblivion_cli::file_copy::{CopyCommand, CopyInput, export_outcome};
 use oblivion_cli::files;
 use oblivion_host::autolock::Opening;
 use oblivion_host::{control, scope};
@@ -118,6 +118,7 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
         expected_opening,
         events_output,
         confirmed,
+        json,
     } = command;
     let exporting = matches!(&selection, CopyInput::Download { .. } | CopyInput::MediaExport { .. });
     let selection = match selection {
@@ -143,16 +144,29 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
         CopyInput::Download {
             selected,
             destination,
-        } => CopySelection::Download {
-            selected,
-            destination: Path::new(&destination).canonicalize()?,
-        },
+        } => {
+            // Said before an operation exists, so no record is left to inspect.
+            if let Some(missing) =
+                oblivion_cli::file_copy::missing_destination(Path::new(&destination))
+            {
+                return Err(missing.into());
+            }
+            CopySelection::Download {
+                selected,
+                destination: Path::new(&destination).canonicalize()?,
+            }
+        }
     };
-    let mut controller = control::Client::new();
+    let mut controller = NativeFiles(control::Client::new());
     let target = files::target(&mut controller, &safe)?;
     let opening = files::opening(&mut controller, &target, expected_opening.as_deref())?;
     let id = target.safe_id().to_owned();
     let operation_id = match operation_id {
+        // A Safe refuses a used ID only after the review and the copy began.
+        Some(id) if !exporting => {
+            files::require_new_operation(&mut controller, &opening, &id)?;
+            id
+        }
         Some(id) => id,
         None => {
             let mut random = [0; 16];
@@ -192,7 +206,15 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
         return Err("A file copy needs review in a terminal, --yes for an explicit unattended copy, or --events for the manager".into());
     }
     scope::within(target.slot(), || {
-        copy(opening, context, selection, events_output, confirmed)
+        copy(
+            opening,
+            context,
+            selection,
+            &safe,
+            events_output,
+            confirmed,
+            json,
+        )
     })
 }
 
@@ -346,46 +368,14 @@ fn status_destination(selection: &CopySelection) -> String {
     }
 }
 
-fn leftovers_removed(count: usize, destination: &Path) -> String {
-    let what = if count == 1 { "an earlier export".to_string() } else { format!("{count} earlier exports") };
-    format!(
-        "Oblivion removed unfinished files that {what} left in {}. That export was stopped before it finished.",
-        destination.join(".oblivion-transfers").display()
-    )
-}
-
-/// What a person needs to know after an export that did not finish. It looks
-/// at the destination itself, so it never claims a removal that failed.
-fn export_outcome(destination: &Path, name: &str, operation: &str) -> String {
-    let published = destination.join(name);
-    if std::fs::symlink_metadata(&published).is_ok() {
-        return format!(
-            "{} exists. Check it with oblivion files status before you use it.",
-            published.display()
-        );
-    }
-    let inbox = destination.join(".oblivion-transfers");
-    if [
-        inbox.join(operation),
-        inbox.join("operations").join(operation),
-    ]
-    .iter()
-    .any(|path| std::fs::symlink_metadata(path).is_ok())
-    {
-        return format!(
-            "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
-            inbox.display()
-        );
-    }
-    "Nothing was exported. Oblivion removed the unfinished files.".into()
-}
-
 fn copy(
     opening: Opening,
     context: Context,
     selection: CopySelection,
+    safe: &str,
     events_output: bool,
     confirmed: bool,
+    json: bool,
 ) -> control::Result<i32> {
     let mut events = events_output
         .then(|| {
@@ -514,9 +504,11 @@ fn copy(
             }
             PreparedCopy::Download(mut prepared) => {
                 let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
-                let removed = prepared.remove_leftovers()?;
-                if removed > 0 {
-                    eprintln!("{}", leftovers_removed(removed, destination));
+                for line in oblivion_cli::file_copy::leftovers_removed(
+                    prepared.remove_leftovers()?,
+                    destination,
+                ) {
+                    eprintln!("{line}");
                 }
                 // Ctrl-C, a closed terminal or a stop from the manager ends the
                 // copy at its next read, and receive removes what it staged.
@@ -555,9 +547,20 @@ fn copy(
         if let (Err(error), CopySelection::Download { destination, .. }) = (&result, &selection)
             && let Some(reason) =
                 not_writable(error.as_ref(), destination, &context.name, &context.id)
+                    .or_else(|| stopped(error.as_ref(), destination, &context))
         {
             eprintln!("Oblivion: {reason}");
-        } else if let Some(reason) = result.as_ref().err().and_then(|error| explained(error.as_ref())) {
+        } else if let Some(reason) = result
+            .as_ref()
+            .err()
+            .and_then(|error| does_not_fit(error.as_ref(), &selection, &opening, safe))
+            .or_else(|| {
+                result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| explained(error.as_ref()))
+            })
+        {
             eprintln!("Oblivion: {reason}");
         } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
             eprintln!(
@@ -613,21 +616,34 @@ fn copy(
         let refused = match &selection {
             CopySelection::Download { destination, .. } => {
                 not_writable(error.as_ref(), destination, &context.name, &context.id)
+                    .or_else(|| stopped(error.as_ref(), destination, &context))
             }
             _ => None,
         };
-        refused.or_else(|| explained(error.as_ref())).unwrap_or_else(|| {
-            let what = if known {
-                "stopped"
-            } else {
-                "outcome could not be confirmed"
-            };
-            format!("File operation {} {what} ({error}). {recovery}", context.id)
-        })
+        refused
+            .or_else(|| does_not_fit(error.as_ref(), &selection, &opening, safe))
+            .or_else(|| explained(error.as_ref()))
+            .unwrap_or_else(|| {
+                let what = if known {
+                    "stopped"
+                } else {
+                    "outcome could not be confirmed"
+                };
+                format!("File operation {} {what} ({error}). {recovery}", context.id)
+            })
     })? {
-        Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
-        Copied::Exported(received) => { println!("{}", files::completed(&received.finish(), std::io::stdout().is_terminal())?); Ok(0) },
-        Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
+        Copied::Complete(receipt) => {
+            println!("{}", files::completed(&receipt, json)?);
+            Ok(0)
+        }
+        Copied::Exported(received) => {
+            println!("{}", files::completed(&received.finish(), json)?);
+            Ok(0)
+        }
+        Copied::Cancelled => {
+            eprintln!("{}", oblivion_cli::file_copy::CANCELLED);
+            Ok(130)
+        }
         Copied::Stopped => {
             let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
             eprintln!(
@@ -688,12 +704,41 @@ fn not_writable(
     })
 }
 
+/// An import, from this computer or a USB drive, that does not fit in the Safe.
+fn does_not_fit(
+    error: &(dyn std::error::Error + 'static),
+    selection: &CopySelection,
+    opening: &Opening,
+    safe: &str,
+) -> Option<String> {
+    if !matches!(
+        selection,
+        CopySelection::Upload(_) | CopySelection::MediaImport { .. }
+    ) {
+        return None;
+    }
+    oblivion_cli::file_copy::import_does_not_fit(error, safe, || {
+        files::ram_only(&mut NativeFiles(control::Client::new()), opening)
+    })
+}
+
+/// An export cut because Oblivion stopped, was locked or the Safe closed:
+/// std::io then names only the closed connection.
+fn stopped(
+    error: &(dyn std::error::Error + 'static),
+    destination: &Path,
+    context: &Context,
+) -> Option<String> {
+    files::cut_by_stop(&error.to_string())
+        .then(|| oblivion_cli::file_copy::export_stopped(destination, &context.name, &context.id))
+}
+
 fn explained(error: &(dyn std::error::Error + 'static)) -> Option<String> {
     let missing = error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     let reason = if missing { "source_not_found".into() } else { error.to_string() };
-    oblivion_cli::explain::file_copy(&reason)
+    oblivion_cli::file_copy::refusal(&reason)
 }
 
 fn file_channel(
@@ -923,45 +968,27 @@ mod tests {
     }
 
     #[test]
-    fn export_messages_say_what_was_removed_and_what_is_left() {
-        let folder = std::env::temp_dir().join(format!("oblivion-export-outcome-{}", std::process::id()));
+    fn an_export_cut_by_a_stop_says_so_and_not_the_raw_connection_error() {
+        let folder = std::env::temp_dir().join(format!("ob-export-stopped-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let operation = "0123456789abcdef0123456789abcdef";
-        let outcome = || super::export_outcome(&folder, "project", operation);
-        assert_eq!(
-            outcome(),
-            "Nothing was exported. Oblivion removed the unfinished files."
+        let context = oblivion_transfer::native_files::Context {
+            id: "a".repeat(32),
+            safe_id: "b".repeat(32),
+            opening: "c".repeat(32),
+            direction: oblivion_transfer::native_files::Direction::Export,
+            name: "e134".into(),
+        };
+        // std::io's text when Oblivion stops during the copy.
+        let error = std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "failed to fill whole buffer",
         );
-        // Staging that could not be removed is named, never called removed.
-        let staging = folder
-            .join(".oblivion-transfers")
-            .join(operation)
-            .join("pending");
-        std::fs::create_dir_all(&staging).unwrap();
-        let inbox = folder.join(".oblivion-transfers");
         assert_eq!(
-            outcome(),
-            format!(
-                "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
-                inbox.display()
-            )
+            super::stopped(&error, &folder, &context).unwrap(),
+            "Oblivion stopped, was locked, or the Safe was closed before the export finished. Nothing was exported. Oblivion removed the unfinished files."
         );
-        std::fs::remove_dir_all(&inbox).unwrap();
-        std::fs::create_dir_all(inbox.join("operations").join(operation)).unwrap();
-        assert!(outcome().starts_with("Nothing was exported, but Oblivion could not remove"));
-        // Another operation's records are not this export's.
-        std::fs::remove_dir_all(&inbox).unwrap();
-        std::fs::create_dir_all(inbox.join("operations").join("f".repeat(32))).unwrap();
-        assert_eq!(
-            outcome(),
-            "Nothing was exported. Oblivion removed the unfinished files."
-        );
-        std::fs::remove_dir_all(&inbox).unwrap();
-        let copy = folder.join("project");
-        std::fs::write(&copy, b"").unwrap();
-        assert!(outcome().starts_with(&format!("{} exists. Check it", copy.display())));
-        assert!(super::leftovers_removed(1, &folder).contains("an earlier export left in"));
-        assert!(super::leftovers_removed(3, &folder).contains("3 earlier exports left in"));
+        let other = std::io::Error::other("source_not_completed");
+        assert!(super::stopped(&other, &folder, &context).is_none());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

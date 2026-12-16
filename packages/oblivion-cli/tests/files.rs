@@ -404,6 +404,7 @@ fn status_recovery_and_discard_print_only_validated_receiver_outcomes() {
                 OP,
                 "--opening",
                 NONCE,
+                "--json",
             ]),
             &mut output,
             &mut vec![],
@@ -509,12 +510,19 @@ fn a_finished_copy_is_a_sentence_for_a_person_and_a_receipt_for_a_script() {
         entries: 3,
         bytes: 10,
     };
+    // The receipt only with --json, wherever the output goes.
     let script: serde_json::Value =
-        serde_json::from_str(&files::completed(&receipt, false).unwrap()).unwrap();
+        serde_json::from_str(&files::completed(&receipt, true).unwrap()).unwrap();
     assert_eq!(script["entries"], 3);
-    assert_eq!(files::completed(&receipt, true).unwrap(), "Copied 3 items, 10 bytes.");
+    assert_eq!(
+        files::completed(&receipt, false).unwrap(),
+        "Copied 3 items, 10 bytes."
+    );
     receipt.entries = 1;
-    assert_eq!(files::completed(&receipt, true).unwrap(), "Copied 1 item, 10 bytes.");
+    assert_eq!(
+        files::completed(&receipt, false).unwrap(),
+        "Copied 1 item, 10 bytes."
+    );
 }
 
 #[test]
@@ -654,4 +662,144 @@ fn recover_and_discard_refuse_a_copy_whose_state_does_not_allow_them() {
     assert!(error.contains(&format!(
         "remove this copy with oblivion files discard --safe {ID} --operation {OP}."
     )));
+}
+
+#[test]
+fn a_copy_status_prints_a_sentence_and_its_json_only_with_json() {
+    for json in [false, true] {
+        let mut backend = Files::new(vec![status(&active()), status(&current())]);
+        backend.outcomes.push_back(Ok(outcome(State::Published)));
+        let mut values = vec!["status", "--safe", "GB", "--operation", OP];
+        if json {
+            values.push("--json");
+        }
+        let mut output = vec![];
+        let mut diagnostics = vec![];
+        files::execute(
+            &mut backend,
+            command(&values),
+            &mut output,
+            &mut diagnostics,
+        )
+        .unwrap();
+        backend.controller.finished();
+        let output = String::from_utf8(output).unwrap();
+        if json {
+            let result: Status = serde_json::from_str(&output).unwrap();
+            assert_eq!(result.state, State::Published);
+        } else {
+            assert_eq!(
+                output,
+                "This copy finished and its files are in the Safe.\n"
+            );
+        }
+        assert!(diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn an_export_status_talks_about_its_folder_and_a_safe_without_a_record_names_destination() {
+    let folder = "/Users/me/exports";
+    assert_eq!(
+        files::describe(&outcome(State::Published), Some(folder)),
+        "This export finished and its files are in \"/Users/me/exports\"."
+    );
+    assert_eq!(
+        files::describe(&outcome(State::Unknown), None),
+        "This Safe has no record of this copy. For an export, add --destination with the folder you exported to."
+    );
+    let unknown = files::describe(&outcome(State::Unknown), Some(folder));
+    assert!(
+        unknown.starts_with("There is no record of this export in \"/Users/me/exports\"."),
+        "{unknown}"
+    );
+    assert_eq!(
+        files::describe(&outcome(State::Incomplete), Some(folder)),
+        format!(
+            "This export stopped before it finished. Nothing was exported. Remove what it left with oblivion files discard --safe {ID} --operation {OP} --destination \"/Users/me/exports\"."
+        )
+    );
+    assert_eq!(
+        files::describe(&outcome(State::Discarded), Some(folder)),
+        "This export was removed. Nothing was exported."
+    );
+    for state in [
+        State::Published,
+        State::Ready,
+        State::Incomplete,
+        State::Discarded,
+        State::Unknown,
+    ] {
+        let mut current = outcome(state);
+        current.can_recover = state == State::Ready;
+        assert!(
+            !files::describe(&current, Some(folder)).contains("in the Safe"),
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_folder_in_a_safe_is_named_instead_of_a_raw_code() {
+    let mut backend = Files::new(vec![
+        status(&active()),
+        support::rejected(Operation::Browse, "directory_unavailable"),
+    ]);
+    let error = files::execute(
+        &mut backend,
+        command(&["list", "--safe", "GB", "workspace/nope"]),
+        &mut vec![],
+        &mut vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        error,
+        "There is no folder \"workspace/nope\" in this Safe. Check the path, or list the folder above it. (directory_unavailable)"
+    );
+    backend.controller.finished();
+}
+
+#[test]
+fn a_used_operation_id_is_refused_before_any_review() {
+    let opening = Opening {
+        slot: 1u8,
+        safe_id: ID.into(),
+        nonce: NONCE.into(),
+    };
+    let mut backend = Files::new(vec![]);
+    backend.outcomes.push_back(Ok(outcome(State::Published)));
+    assert_eq!(
+        files::require_new_operation(&mut backend, &opening, OP)
+            .unwrap_err()
+            .to_string(),
+        "This operation ID was already used. Choose another, or leave out --operation. Nothing was copied."
+    );
+    assert_eq!(backend.reached[0]["action"], "status");
+    assert!(backend.reached[0]["destination"].is_null());
+    backend.outcomes.push_back(Ok(outcome(State::Unknown)));
+    files::require_new_operation(&mut backend, &opening, OP).unwrap();
+}
+
+#[test]
+fn a_safe_open_while_storage_is_not_writable_is_ram_only() {
+    let opening = Opening {
+        slot: 1u8,
+        safe_id: ID.into(),
+        nonce: NONCE.into(),
+    };
+    let mut ram = current();
+    ram["idle_lock"]["writable"] = json!(false);
+    ram["idle_lock"]["storage"] = json!("defaults");
+    let mut backend = Files::new(vec![status(&current()), status(&ram)]);
+    assert!(!files::ram_only(&mut backend, &opening));
+    assert!(files::ram_only(&mut backend, &opening));
+    backend.controller.finished();
+    // No answer is not RAM-only: the advice to grow stays.
+    let mut backend = Files::new(vec![support::rejected(
+        Operation::Status,
+        "runtime_unavailable",
+    )]);
+    assert!(!files::ram_only(&mut backend, &opening));
+    backend.controller.finished();
 }

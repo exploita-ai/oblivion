@@ -913,6 +913,11 @@ fn share_import_finish_is_independent_of_cancel_and_precedes_data_lease_close() 
 }
 
 fn copy_preflight(pipe: &mut File) {
+    copy_status(pipe);
+    copy_attach(pipe);
+}
+
+fn copy_status(pipe: &mut File) {
     let mut status: Value = serde_json::from_str(&state(4)).unwrap();
     status["idle_lock"] = json!({"preferences":{"version":1,"safe_minutes":15,"host_minutes":30},
         "host":{"nonce":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","remaining_seconds":100,"closing":false},
@@ -935,6 +940,9 @@ fn copy_preflight(pipe: &mut File) {
         .unwrap();
         disconnect(pipe);
     }
+}
+
+fn copy_attach(pipe: &mut File) {
     let request = connect(pipe);
     assert_eq!(request["operation"], json!(Operation::FileAttach));
     assert_eq!(request["slot"], 4);
@@ -1000,9 +1008,21 @@ fn complete_windows_import_command_sends_only_selected_manifest_and_verified_pay
     let (id, mut data) = listener();
     let release_id = id.clone();
     let server = std::thread::spawn(move || {
-        copy_preflight(&mut data);
+        copy_status(&mut data);
+        // A chosen operation ID is checked unused before the review.
+        copy_attach(&mut data);
         // A second available instance could accept a preflight Status request.
         let mut release = instance(&release_id, false);
+        let metadata: Value =
+            serde_json::from_slice(&frame::read(&mut data, 1..=8192).unwrap()).unwrap();
+        assert_eq!(
+            metadata,
+            json!({"operation":"status","safe_id":SAFE,"opening":COPY_OPENING,"id":COPY_OPERATION})
+        );
+        let unused = json!({"operation_id":COPY_OPERATION,"safe_id":SAFE,"opening":COPY_OPENING,"source_opening":null,"state":"unknown","receipt":null,"can_recover":false,"can_discard":false});
+        frame::write(&mut data, &serde_json::to_vec(&unused).unwrap(), 1..=8192).unwrap();
+        copy_release(&mut data, &mut release, false);
+        copy_attach(&mut data);
         let dispatch: Value = read_message(&mut data, 8192).unwrap();
         assert_eq!(
             dispatch,
@@ -1053,6 +1073,7 @@ fn complete_windows_import_command_sends_only_selected_manifest_and_verified_pay
                 expected_opening: Some(COPY_OPENING.into()),
                 events_output: false,
                 confirmed: true,
+                json: false,
             }
         )
         .unwrap(),
@@ -1159,6 +1180,7 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
                 expected_opening: Some(COPY_OPENING.into()),
                 events_output: false,
                 confirmed: true,
+                json: false,
             },
         );
         if refused {

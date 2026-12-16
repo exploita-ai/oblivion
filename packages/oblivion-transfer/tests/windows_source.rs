@@ -245,9 +245,29 @@ fn actual_junction_roots_children_and_intermediate_parents_are_never_traversed()
     let folder = source.0.join("selected");
     fs::create_dir(&folder).unwrap();
     fs::write(target.0.join("secret.txt"), b"not selected").unwrap();
+    fs::write(folder.join("note.txt"), b"selected").unwrap();
     let link = folder.join("linked");
     junction(&link, &target.0).unwrap();
-    for path in [folder, link.clone(), link.join("secret.txt")] {
+    // Inside a selected folder a junction is left out, as other imports
+    // leave out links, and the review says so.
+    let selected = SourceSelection::prepare(&[folder], limits(), &mut || Ok(())).unwrap();
+    assert_eq!(selected.manifest().skipped_links(), 1);
+    assert!(
+        selected
+            .manifest()
+            .entries()
+            .iter()
+            .all(|entry| !entry.path().contains("linked") && !entry.path().contains("secret"))
+    );
+    assert_eq!(
+        Summary::from_manifest(selected.manifest(), selected.plan())
+            .unwrap()
+            .skipped_links,
+        1
+    );
+    drop(selected);
+    // Chosen directly, or through it, it is never followed.
+    for path in [link.clone(), link.join("secret.txt")] {
         assert!(SourceSelection::prepare(&[path], limits(), &mut || Ok(())).is_err());
     }
     fs::remove_dir(link).unwrap();
@@ -255,6 +275,28 @@ fn actual_junction_roots_children_and_intermediate_parents_are_never_traversed()
         fs::read(target.0.join("secret.txt")).unwrap(),
         b"not selected"
     );
+}
+
+#[test]
+fn a_file_added_to_a_reviewed_folder_is_a_changed_selection_not_a_size_limit() {
+    let tree = Tree::new();
+    let folder = tree.0.join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("one.txt"), b"one").unwrap();
+    fs::write(folder.join("two.txt"), b"two").unwrap();
+    let selected = SourceSelection::prepare(&[folder.clone()], limits(), &mut || Ok(())).unwrap();
+    selected.verify().unwrap();
+    for added in ["three.txt", "four.txt"] {
+        fs::write(folder.join(added), b"added").unwrap();
+        assert_eq!(
+            selected.verify().unwrap_err().to_string(),
+            "selection_changed"
+        );
+    }
+    // Reviewed files stay pinned; the added ones can go again.
+    fs::remove_file(folder.join("three.txt")).unwrap();
+    fs::remove_file(folder.join("four.txt")).unwrap();
+    selected.verify().unwrap();
 }
 
 #[test]

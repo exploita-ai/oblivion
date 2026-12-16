@@ -1,8 +1,9 @@
 //! Windows Files orchestration. The filesystem authorities, transfer protocol
 //! and consent flow are shared with the existing native Files implementation.
 use crate::controller::Result;
-use crate::file_copy::{CopyCommand, CopyInput};
+use crate::file_copy::{CopyCommand, CopyInput, export_outcome};
 use crate::windows::{FileAttachment, Runtime};
+use crate::windows_ctrl::CtrlStop;
 use crate::windows_file_events::Control;
 use crate::{file_review, files, run};
 use oblivion_transfer::copy_protocol;
@@ -17,12 +18,24 @@ use oblivion_wire::slot::Slot;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
     if !command.events_output && !command.confirmed && !std::io::stdin().is_terminal() {
         return Err("A file copy needs review in a terminal, --yes for an explicit unattended copy, or --events for the manager".into());
+    }
+    // Said before an operation exists, so no record is left to inspect.
+    let typed = match &command.selection {
+        CopyInput::Upload(paths) => paths.iter().collect::<Vec<_>>(),
+        CopyInput::Download { destination, .. } => vec![destination],
+        _ => vec![],
+    };
+    if typed
+        .iter()
+        .any(|path| crate::file_copy::windows_network_path(path))
+    {
+        return Err(crate::file_copy::NETWORK_PATH.into());
     }
     // Lexical resolution does not follow a reparse point or contact a network
     // share. The Windows endpoint admits only local, handle-pinned drive paths.
@@ -42,9 +55,13 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
             destination: std::path::absolute(destination)?,
         },
     };
-    // Said before an operation exists, so no record is left to inspect.
     if let Selection::Upload(paths) = &selection
         && let Some(reason) = crate::file_copy::unreadable_windows_source(paths)
+    {
+        return Err(reason.into());
+    }
+    if let Selection::Download { destination, .. } = &selection
+        && let Some(reason) = crate::file_copy::missing_destination(destination)
     {
         return Err(reason.into());
     }
@@ -52,6 +69,11 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
     let target = files::target(runtime, &command.safe)?;
     let opening = files::opening(runtime, &target, command.expected_opening.as_deref())?;
     let id = match command.operation_id {
+        // A Safe refuses a used ID only after the review and the copy began.
+        Some(id) if matches!(selection, Selection::Upload(_)) => {
+            files::require_new_operation(runtime, &opening, &id)?;
+            id
+        }
         Some(id) => id,
         None => {
             let mut bytes = [0; 16];
@@ -82,8 +104,10 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         &opening,
         &context,
         &selection,
+        &command.safe,
         command.events_output,
         command.confirmed,
+        command.json,
     )
 }
 
@@ -131,6 +155,8 @@ enum Copied {
     /// An export keeps its records until the command can report it complete.
     Exported(Received),
     Cancelled,
+    /// Ctrl-C stopped the copy after approval.
+    Stopped,
 }
 
 fn copy(
@@ -138,8 +164,10 @@ fn copy(
     opening: &Opening<Slot>,
     context: &Context,
     selection: &Selection,
+    safe: &str,
     events_output: bool,
     confirmed: bool,
+    json: bool,
 ) -> Result<i32> {
     let mut events = events_output
         .then(|| {
@@ -157,6 +185,8 @@ fn copy(
     // This owner outlives preparation and its borrowed download stream. Even
     // cancelled I/O retains the quiet lease until explicit controller release.
     let mut attachment = None;
+    // The manager's cancellation, or else the flag Ctrl-C raises while copying.
+    let stop = cancellation(&events);
     let result = match selection {
         Selection::Upload(paths) => import(
             runtime,
@@ -167,12 +197,13 @@ fn copy(
             &mut events,
             confirmed,
             &mut attachment,
+            &stop,
         ),
         Selection::Download {
             selected,
             destination,
         } => (|| -> Result<Copied> {
-            attachment = Some(runtime.attach_file_export(opening, cancellation(&events))?);
+            attachment = Some(runtime.attach_file_export(opening, Arc::clone(&stop))?);
             let prepared = PreparedDownload::prepare(
                 attachment
                     .as_mut()
@@ -194,19 +225,22 @@ fn copy(
             )? {
                 return Ok(Copied::Cancelled);
             }
-            let removed = prepared.remove_leftovers()?;
-            if removed > 0 {
-                eprintln!(
-                    "Oblivion removed unfinished files that {} left in {}. That export was stopped before it finished.",
-                    if removed == 1 { "an earlier export".to_string() } else { format!("{removed} earlier exports") },
-                    destination.join(".oblivion-transfers").display()
-                );
+            for line in
+                crate::file_copy::leftovers_removed(prepared.remove_leftovers()?, destination)
+            {
+                eprintln!("{line}");
             }
             let mut previous = None;
-            Ok(Copied::Exported(prepared.receive(
-                &summary.manifest_sha256,
-                &mut |phase, bytes| progress(&mut events, &summary, &mut previous, phase, bytes),
-            )?))
+            // Ctrl-C ends the copy at its next read; receive removes its staging.
+            let ctrl = events.is_none().then(|| CtrlStop::install(&stop));
+            let received = prepared.receive(&summary.manifest_sha256, &mut |phase, bytes| {
+                progress(&mut events, &summary, &mut previous, phase, bytes)
+            });
+            drop(ctrl);
+            match received {
+                Err(_) if ctrl_stopped(&events, &stop) => Ok(Copied::Stopped),
+                received => Ok(Copied::Exported(received?)),
+            }
         })(),
     };
     let released = attachment
@@ -259,14 +293,60 @@ fn copy(
         "Inspect its status; do not recopy automatically."
     };
     match result.map_err(|error| {
-        crate::explain::file_copy(&error.to_string()).unwrap_or_else(|| {
+        if let Selection::Upload(_) = selection
+            && let Some(text) = crate::file_copy::import_does_not_fit(error.as_ref(), safe, || {
+                files::ram_only(runtime, opening)
+            })
+        {
+            return text;
+        }
+        let error = error.to_string();
+        if let Selection::Download { destination, .. } = selection
+            && files::cut_by_stop(&error)
+        {
+            return crate::file_copy::export_stopped(destination, &context.name, &context.id);
+        }
+        crate::file_copy::refusal(&error).unwrap_or_else(|| {
             format!("File operation {} outcome could not be confirmed ({error}). {recovery}", context.id)
         })
     })? {
-        Copied::Complete(receipt) => { println!("{}", files::completed(&receipt, std::io::stdout().is_terminal())?); Ok(0) },
-        Copied::Exported(received) => { println!("{}", files::completed(&received.finish(), std::io::stdout().is_terminal())?); Ok(0) },
-        Copied::Cancelled => { eprintln!("Cancelled before copying."); Ok(130) },
+        Copied::Complete(receipt) => {
+            println!("{}", files::completed(&receipt, json)?);
+            Ok(0)
+        }
+        Copied::Exported(received) => {
+            println!("{}", files::completed(&received.finish(), json)?);
+            Ok(0)
+        }
+        Copied::Cancelled => {
+            eprintln!("{}", crate::file_copy::CANCELLED);
+            Ok(130)
+        }
+        Copied::Stopped => {
+            eprintln!("{}", stopped_text(selection, context));
+            Ok(130)
+        }
     }
+}
+
+/// What Ctrl-C during the copy left, and what to do next.
+fn stopped_text(selection: &Selection, context: &Context) -> String {
+    match selection {
+        Selection::Download { destination, .. } => format!(
+            "Export stopped. {}",
+            export_outcome(destination, &context.name, &context.id)
+        ),
+        Selection::Upload(_) => format!(
+            "Import stopped. Nothing was published. `oblivion files status --safe {0} --operation {1}` shows what is left in the Safe; remove it with `oblivion files discard --safe {0} --operation {1}`.",
+            context.safe_id, context.id
+        ),
+    }
+}
+
+/// Ctrl-C raised the copy's stop flag. With the manager the flag is its own
+/// cancellation, which reports through events instead.
+fn ctrl_stopped(events: &Option<Control>, stop: &AtomicBool) -> bool {
+    events.is_none() && stop.load(Ordering::Acquire)
 }
 
 fn import(
@@ -278,6 +358,7 @@ fn import(
     events: &mut Option<Control>,
     confirmed: bool,
     attachment: &mut Option<FileAttachment>,
+    stop: &Arc<AtomicBool>,
 ) -> Result<Copied> {
     let mut source = SourceSelection::prepare(
         paths,
@@ -299,6 +380,9 @@ fn import(
     )? {
         return Ok(Copied::Cancelled);
     }
+    // A folder that changed during the review is refused before the Safe
+    // receives anything, so no record is left to remove.
+    source.verify()?;
     // Preparing and declining an import never contacts the guest receiver.
     *attachment = Some(runtime.attach_file(
         opening,
@@ -308,10 +392,12 @@ fn import(
             opening: context.opening.clone(),
             name: context.name.clone(),
         },
-        cancellation(events),
+        Arc::clone(stop),
     )?);
     let mut previous = None;
-    Ok(Copied::Complete(copy_protocol::send(
+    // Ctrl-C ends the copy at its next write instead of the process.
+    let ctrl = events.is_none().then(|| CtrlStop::install(stop));
+    let sent = copy_protocol::send(
         attachment
             .as_mut()
             .ok_or("file_attachment_missing")?
@@ -320,7 +406,12 @@ fn import(
         &context.id,
         &summary.manifest_sha256,
         &mut |phase, bytes| progress(events, &summary, &mut previous, phase, bytes),
-    )?))
+    );
+    drop(ctrl);
+    match sent {
+        Err(_) if ctrl_stopped(events, stop) => Ok(Copied::Stopped),
+        sent => Ok(Copied::Complete(sent?)),
+    }
 }
 
 fn cancellation(events: &Option<Control>) -> Arc<AtomicBool> {

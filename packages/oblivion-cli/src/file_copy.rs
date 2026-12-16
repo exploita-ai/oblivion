@@ -23,6 +23,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
     let mut device = None;
     let mut events_output = false;
     let mut confirmed = false;
+    let mut json = false;
     let mut options = args.iter().skip(1);
     while let Some(value) = options.next() {
         match value.as_str() {
@@ -32,7 +33,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
                 }
                 safe = Some(options.next().ok_or("Missing Safe name")?.clone());
             }
-            "--json" => {}
+            "--json" => json = true,
             "--events" => events_output = true,
             "--yes" => confirmed = true,
             "--operation" => {
@@ -178,6 +179,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
         expected_opening,
         events_output,
         confirmed,
+        json,
     })
 }
 
@@ -191,6 +193,8 @@ pub struct CopyCommand {
     pub expected_opening: Option<String>,
     pub events_output: bool,
     pub confirmed: bool,
+    /// A finished copy prints its receipt instead of a sentence.
+    pub json: bool,
 }
 
 impl CopyCommand {
@@ -247,6 +251,173 @@ pub enum CopyInput {
         selected: Vec<String>,
         destination: String,
     },
+}
+
+/// A copy declined at its review, or stopped by Ctrl-C there.
+pub const CANCELLED: &str = "Cancelled. Nothing was copied.";
+
+/// Said for a path on another computer, and for a Windows device or verbatim
+/// path: the native endpoints open only folders on this computer's drives.
+pub const NETWORK_PATH: &str = "Oblivion copies only from and to folders on this computer's drives, not network paths. Use a path that starts with a drive letter, such as C:\\Users. Nothing was copied. (local_drive_path_required)";
+
+/// A Windows path that names a network share (\\server\share), a device or
+/// a verbatim path (\\?\, \\.\): checked before an operation exists.
+pub fn windows_network_path(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+}
+
+/// An export into a folder that is not there, checked before an operation
+/// exists, so no record is left to inspect.
+pub fn missing_destination(path: &std::path::Path) -> Option<String> {
+    let shown = crate::file_review::shown(&path.to_string_lossy());
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(
+            "There is no folder {shown}. Create it or choose an existing folder. Nothing was copied. (destination_not_found)"
+        )),
+        Ok(metadata) if !metadata.is_dir() => Some(format!(
+            "{shown} is not a folder. Choose the folder to export into. Nothing was copied. (destination_not_folder)"
+        )),
+        _ => None,
+    }
+}
+
+/// Why a copy published nothing, for refusals that leave no record: the
+/// shared Files texts, and these.
+pub fn refusal(error: &str) -> Option<String> {
+    match error {
+        "selection_changed" => Some(
+            "A selected folder changed after the review. Nothing was copied. Run the same command to review it again. (selection_changed)"
+                .into(),
+        ),
+        "local_drive_path_required" => Some(NETWORK_PATH.into()),
+        _ => crate::explain::file_copy(error),
+    }
+}
+
+/// What a person needs to know after an export that did not finish. It looks
+/// at the destination itself, so it never claims a removal that failed.
+pub fn export_outcome(destination: &std::path::Path, name: &str, operation: &str) -> String {
+    let published = destination.join(name);
+    if std::fs::symlink_metadata(&published).is_ok() {
+        return format!(
+            "{} exists. Check it with oblivion files status before you use it.",
+            published.display()
+        );
+    }
+    let inbox = destination.join(".oblivion-transfers");
+    if [
+        inbox.join(operation),
+        inbox.join("operations").join(operation),
+    ]
+    .iter()
+    .any(|path| std::fs::symlink_metadata(path).is_ok())
+    {
+        return format!(
+            "Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
+            inbox.display()
+        );
+    }
+    "Nothing was exported. Oblivion removed the unfinished files.".into()
+}
+
+/// An import that does not fit in the Safe: what it needs, what is free when
+/// the Safe said so, and how to make room. `ram_only` is asked only then.
+pub fn import_does_not_fit(
+    error: &(dyn std::error::Error + 'static),
+    safe: &str,
+    ram_only: impl FnOnce() -> bool,
+) -> Option<String> {
+    use oblivion_transfer::copy_protocol::DestinationFull;
+    let full = DestinationFull::of(error);
+    if full.is_none() && error.to_string() != "safe_full" {
+        return None;
+    }
+    let room = |what: &str| {
+        if ram_only() {
+            format!("Delete files in {what}: a RAM-only Safe cannot grow.")
+        } else {
+            let name = if !safe.is_empty()
+                && safe
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            {
+                safe.to_owned()
+            } else {
+                "SAFE".into()
+            };
+            format!(
+                "Delete files in {what}, or close it and make it larger with oblivion safe grow {name} MIB."
+            )
+        }
+    };
+    Some(match full {
+        Some(full) => {
+            let needed = full.needed.div_ceil(1024 * 1024);
+            let start = match full.free_mib {
+                Some(free) => {
+                    format!("These files need {needed} MiB and the Safe has {free} MiB free.")
+                }
+                None => format!("These files need {needed} MiB, more than the Safe has free."),
+            };
+            format!(
+                "{start} Nothing was copied. {} (insufficient_destination_space)",
+                room("the Safe")
+            )
+        }
+        None => format!(
+            "This Safe is full. Nothing was copied. {} (safe_full)",
+            room("it")
+        ),
+    })
+}
+
+/// An export cut because Oblivion stopped, was locked, or the Safe closed.
+pub fn export_stopped(destination: &std::path::Path, name: &str, operation: &str) -> String {
+    format!(
+        "Oblivion stopped, was locked, or the Safe was closed before the export finished. {}",
+        export_outcome(destination, name, operation)
+    )
+}
+
+/// What an export removed of what earlier exports left in its folder. One
+/// killed after its copy reached the folder had finished: only its working
+/// files were left.
+pub fn leftovers_removed(
+    leftovers: oblivion_transfer::stream::Leftovers,
+    destination: &std::path::Path,
+) -> Vec<String> {
+    let earlier = |count: usize| {
+        if count == 1 {
+            "an earlier export".to_string()
+        } else {
+            format!("{count} earlier exports")
+        }
+    };
+    let mut lines = Vec::new();
+    if leftovers.unfinished > 0 {
+        lines.push(format!(
+            "Oblivion removed unfinished files that {} left in {}. {} stopped before {} finished.",
+            earlier(leftovers.unfinished),
+            destination.join(".oblivion-transfers").display(),
+            if leftovers.unfinished == 1 {
+                "That export was"
+            } else {
+                "Those exports were"
+            },
+            if leftovers.unfinished == 1 {
+                "it"
+            } else {
+                "they"
+            },
+        ));
+    }
+    if leftovers.finished > 0 {
+        lines.push(format!(
+            "Oblivion removed the working files of {} that had finished.",
+            earlier(leftovers.finished)
+        ));
+    }
+    lines
 }
 
 /// What a Windows import leaves behind, said in its review.

@@ -359,19 +359,32 @@ impl<T: Transport> PreparedDownload<T> {
     }
 
     /// Remove what earlier exports to this folder left in .oblivion-transfers
-    /// when a crash, a kill or a power loss stopped them. Returns how many.
-    /// Call it only after approval; receive does the same without counting.
-    pub fn remove_leftovers(&self) -> io::Result<usize> {
+    /// when a crash, a kill or a power loss stopped them, and say how many had
+    /// finished: one stopped after its copy reached the folder leaves only
+    /// its records. Call it only after approval; receive does the same
+    /// without counting.
+    pub fn remove_leftovers(&self) -> io::Result<Leftovers> {
         let inbox = match self.target.directory(INBOX) {
             Ok(inbox) => inbox,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Leftovers::default());
+            }
             Err(error) => return Err(error),
         };
         inbox.require_private()?;
         crate::lock_copy(&inbox, "destination_busy")?;
+        let finished = inbox
+            .names(crate::MAX_ENTRIES)?
+            .iter()
+            .filter(|id| validate_id(id).is_ok() && finished(&inbox, &self.target, id))
+            .count();
         let removed = operations::remove_all(&inbox)?;
         remove_empty_inbox(&self.target, &inbox);
-        Ok(removed)
+        let finished = finished.min(removed);
+        Ok(Leftovers {
+            unfinished: removed - finished,
+            finished,
+        })
     }
 
     /// The export leaves nothing in the destination but its published copy.
@@ -476,6 +489,15 @@ impl<T: Transport> PreparedDownload<T> {
     }
 }
 
+/// What earlier exports left in a destination and an export removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    /// Exports stopped before their copy reached the folder.
+    pub unfinished: usize,
+    /// Exports whose copy is in the folder: they left only their records.
+    pub finished: usize,
+}
+
 /// A verified export, published in the destination. Its records stay, under
 /// the inbox lock, until the command can report the export complete: when the
 /// controller refuses to release the copy, status still has to find it.
@@ -536,6 +558,16 @@ fn reached_destination(inbox: &Directory, target: &Directory, id: &str) -> bool 
             .and_then(|output| publication.source.matches(&output))
             .unwrap_or(false)
     })
+}
+
+/// Whether this operation published its copy: it marked the publication, or
+/// its verified copy is in the destination.
+fn finished(inbox: &Directory, target: &Directory, id: &str) -> bool {
+    inbox
+        .directory(id)
+        .and_then(|transaction| transaction.record("published", 0))
+        .is_ok()
+        || reached_destination(inbox, target, id)
 }
 
 /// An empty inbox goes too, so the folder shows no trace of the export. Only
@@ -691,8 +723,10 @@ pub fn receive_directory<T: Transport>(
     require_free_name(&target, name)?;
     // Reject an import that already exceeds its staging filesystem before the
     // sender starts writing to the virtio channel.
-    if !guard.has_space(manifest.bytes())? {
-        channel.write_all(copy_protocol::DESTINATION_FULL)?;
+    let free = guard.free_space()?;
+    if manifest.bytes() > free {
+        // The sender tells the person how much is free.
+        channel.write_all(&copy_protocol::destination_full(free))?;
         channel.flush()?;
         return Err(invalid("insufficient_destination_space"));
     }

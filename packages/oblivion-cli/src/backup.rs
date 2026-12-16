@@ -162,8 +162,8 @@ where
                 .prepare_import(&path)
                 .map_err(|error| unusable_source(&path).map_or(error, Into::into))?;
             let bytes = R::source_bytes(&source);
-            if !backup::volume_size(bytes) {
-                return Err("invalid_backup_source".into());
+            if !safe_volume(bytes) {
+                return Err(INCOMPLETE_BACKUP.into());
             }
             let slot = crate::run::free_slot(runtime, &state)?;
             writeln!(
@@ -540,6 +540,28 @@ pub fn unusable_source(path: &str) -> Option<String> {
     }
 }
 
+/// A backup file is the Safe's whole LUKS2 volume. Its header keeps no total
+/// size, but every Safe is a whole number of MiB within the Safe size range,
+/// and the restore refuses any other size only after the copy and the
+/// password. A file cut short or with bytes added almost never has such a
+/// size, so it is refused before anything is copied or asked.
+fn safe_volume(bytes: u64) -> bool {
+    use oblivion_wire::volume::{MIB, size};
+    bytes % MIB == 0 && size(bytes / MIB).is_ok()
+}
+
+const INCOMPLETE_BACKUP: &str = "This backup file is incomplete or damaged: it is shorter or longer than a complete backup. Nothing was copied or restored. Export the backup again from the original Safe. (backup_incomplete)";
+
+/// The restore starts the Safe without a network to read its files. These
+/// codes say it did not finish starting: with a backup cut on a whole MiB,
+/// its files cannot be opened.
+const UNOPENED: [&str; 4] = [
+    "documents_not_ready",
+    "documents_guest_not_ready",
+    "documents_channel_closed",
+    "documents_vm_failed",
+];
+
 /// What a discard removed. The controller keeps no export's destination: an
 /// export leaves its file, or its unfinished hidden file, where it wrote it.
 fn discarded(kind: Kind, outcome: Outcome, transaction: &str) -> String {
@@ -611,6 +633,8 @@ fn attempt<C: Controller>(
         "invalid_session_size" => Some(format!(
             "Nothing was restored. Remove the copy with `oblivion backup discard {transaction}`."
         )),
+        // Its own error below says what happened and what to do next.
+        error if UNOPENED.contains(&error) => None,
         _ => Some(format!(
             "Personal backup transaction {transaction}. Inspect `oblivion backup status --json`; do not repeat an uncertain restore."
         )),
@@ -663,6 +687,14 @@ fn attempt<C: Controller>(
             "Backup cleanup needs review: {}",
             crate::explain::explain(&error)
         )?;
+    }
+    // The restore publishes only after it read the Safe's files, so nothing
+    // was restored. Not a Safe to open again or grow: the backup itself.
+    if kind == Kind::Import && UNOPENED.contains(&error.as_str()) {
+        return Err(format!(
+            "Oblivion could not open the files in this backup, so nothing was restored. The backup file may be incomplete or damaged. Remove the copy with `oblivion backup discard {transaction}`, then export the backup again from the original Safe. If you are sure the file is complete, try again with `oblivion backup finish {transaction}`. ({error})"
+        )
+        .into());
     }
     result
 }

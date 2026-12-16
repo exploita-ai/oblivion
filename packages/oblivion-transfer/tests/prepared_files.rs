@@ -118,10 +118,45 @@ fn sender_does_not_write_payload_when_the_receiver_lacks_space() {
         assert_eq!(receiver.read(&mut [0]).unwrap(), 0);
     });
     let mut sender = channel(sender);
-    assert_eq!(
-        upload.send(&mut sender, &digest, &mut |_, _| Ok(())).unwrap_err().to_string(),
-        "insufficient_destination_space"
-    );
+    let error = upload
+        .send(&mut sender, &digest, &mut |_, _| Ok(()))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "insufficient_destination_space");
+    let full = oblivion_transfer::copy_protocol::DestinationFull::of(&error).unwrap();
+    assert_eq!((full.needed, full.free_mib), (17, None));
+    drop(sender);
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_receiver_without_space_says_how_much_is_free_before_any_payload() {
+    let source = Tree::new();
+    let path = source.0.join("note");
+    fs::write(&path, b"reviewed contents").unwrap();
+    let upload =
+        stream::PreparedUpload::prepare(&[path], context(Direction::Import), &mut || Ok(()))
+            .unwrap();
+    let digest = upload.summary().unwrap().manifest_sha256;
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    let peer = std::thread::spawn(move || {
+        let mut receiver = channel(receiver);
+        let request: endpoint::ReceiveRequest =
+            endpoint::read_message(&mut receiver, 1024).unwrap();
+        oblivion_transfer::Manifest::read(&mut receiver, request.limits).unwrap();
+        // 300 MiB free, as the guest receiver reports it.
+        let mut frame = *b"nsp0000\n";
+        frame[3..7].copy_from_slice(&300u32.to_le_bytes());
+        receiver.write_all(&frame).unwrap();
+        assert_eq!(receiver.read(&mut [0]).unwrap(), 0);
+    });
+    let mut sender = channel(sender);
+    let error: Box<dyn std::error::Error> = upload
+        .send(&mut sender, &digest, &mut |_, _| Ok(()))
+        .unwrap_err()
+        .into();
+    assert_eq!(error.to_string(), "insufficient_destination_space");
+    let full = oblivion_transfer::copy_protocol::DestinationFull::of(error.as_ref()).unwrap();
+    assert_eq!((full.needed, full.free_mib), (17, Some(300)));
     drop(sender);
     peer.join().unwrap();
 }

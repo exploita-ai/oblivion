@@ -8,6 +8,8 @@ use zeroize::Zeroizing;
 
 const TRANSACTION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SAFE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/// The smallest Safe: 128 MiB.
+const SAFE_BYTES: u64 = 134_217_728;
 struct Sent {
     operation: Operation,
     slot: Option<u8>,
@@ -47,7 +49,7 @@ impl Runtime {
         let mut runtime = Self::new(responses);
         runtime.copy_slots = Some(vec![3]);
         runtime.endpoint = Some(Endpoint {
-            bytes: 33_554_432,
+            bytes: SAFE_BYTES,
             fault: None,
             hooks: vec![],
         });
@@ -547,7 +549,7 @@ fn preparation(export: bool) -> Value {
     if export {
         return json!({"transaction":TRANSACTION,"safe_id":SAFE,"bytes":33554432});
     }
-    json!({"transaction":TRANSACTION,"maximum":33554432})
+    json!({"transaction":TRANSACTION,"maximum":SAFE_BYTES})
 }
 fn copy_status(export: bool, outcome: &str, active: bool) -> Value {
     let mut value = status(outcome, active);
@@ -631,7 +633,7 @@ fn full_import_finishes_once_with_the_original_password_after_the_verified_recei
     assert_eq!(runtime.sent[1].slot, Some(3));
     assert_eq!(
         serde_json::from_slice::<Value>(&runtime.sent[1].body).unwrap(),
-        json!({"bytes":33554432})
+        json!({"bytes":SAFE_BYTES})
     );
     assert_eq!(runtime.sent[3].operation, Operation::BackupImportFinish);
     assert_eq!(runtime.sent[3].slot, Some(3));
@@ -1067,4 +1069,67 @@ fn a_missing_backup_or_a_folder_is_named_before_any_restore_starts() {
         assert_eq!(runtime.sent.len(), 1);
     }
     std::fs::remove_dir(&folder).unwrap();
+}
+
+#[test]
+fn a_backup_cut_short_or_with_extra_bytes_is_refused_before_any_copy_or_password() {
+    const MIB: u64 = 1024 * 1024;
+    let refused = "This backup file is incomplete or damaged: it is shorter or longer than a complete backup. Nothing was copied or restored. Export the backup again from the original Safe. (backup_incomplete)";
+    for bytes in [
+        // A stopped export: 342 MB of a 2304 MiB backup.
+        342_000_000,
+        // Cut on a whole MiB, but shorter than any Safe.
+        96 * MIB,
+        // A complete 2304 MiB backup with bytes added.
+        2304 * MIB + 7,
+        // Longer than the largest Safe.
+        1024 * 1024 * MIB + MIB,
+    ] {
+        let mut runtime = Runtime::copy(vec![state("persistent")]);
+        runtime.endpoint.as_mut().unwrap().bytes = bytes;
+        let mut diagnostics = vec![];
+        let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
+        let error = backup::run(&mut runtime, command, &mut vec![], &mut diagnostics).unwrap_err();
+        assert_eq!(error.to_string(), refused, "{bytes}");
+        // Only the state was read: no transaction, copy or password.
+        assert_eq!(runtime.sent.len(), 1, "{bytes}");
+        assert_eq!(runtime.endpoint.as_ref().unwrap().hooks, ["prepare-import"]);
+        assert!(runtime.prompts.is_empty() && diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn a_backup_whose_files_cannot_be_opened_says_so_and_not_to_grow_a_safe() {
+    // 768 of 2304 MiB: a Safe size, so only opening its files shows the cut.
+    let mut runtime = Runtime::copy(vec![
+        state("persistent"),
+        preparation(false),
+        copy_status(false, "copied", false),
+    ]);
+    runtime.endpoint.as_mut().unwrap().bytes = SAFE_BYTES;
+    runtime.responses.extend([
+        Err("documents_guest_not_ready"),
+        Ok(copy_status(false, "copied", false).to_string()),
+        Ok(String::new()),
+    ]);
+    let mut diagnostics = vec![];
+    let command = backup::parse(&args(&["import", "backup.luks"])).unwrap();
+    let error = backup::run(&mut runtime, command, &mut vec![], &mut diagnostics)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        format!(
+            "Oblivion could not open the files in this backup, so nothing was restored. The backup file may be incomplete or damaged. Remove the copy with `oblivion backup discard {TRANSACTION}`, then export the backup again from the original Safe. If you are sure the file is complete, try again with `oblivion backup finish {TRANSACTION}`. (documents_guest_not_ready)"
+        )
+    );
+    let diagnostics = String::from_utf8(diagnostics).unwrap();
+    assert!(!diagnostics.contains("do not repeat"), "{diagnostics}");
+    assert!(!error.contains("safe grow") && !diagnostics.contains("safe grow"));
+    assert_eq!(runtime.prompts, ["Original Safe password"]);
+    assert_eq!(
+        runtime.sent.last().unwrap().operation,
+        Operation::BackupCancel
+    );
+    assert!(runtime.responses.is_empty());
 }
