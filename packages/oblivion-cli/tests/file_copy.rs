@@ -41,12 +41,19 @@ fn copy_selectors_are_explicit_and_never_reuse_the_positional_grammar() {
             "workspace/project",
         ],
     ] {
+        // Each operation names its own form, without Live's --usb.
+        let usage = if args[0] == "import" {
+            "Use files import --safe SAFE --source PATH"
+        } else {
+            "Use files export --safe SAFE --path workspace/PATH --destination DIR"
+        };
+        let error = parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
-            parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
-                .err()
-                .unwrap()
-                .to_string()
-                .starts_with("Use files import --safe SAFE --source PATH")
+            error.starts_with(usage) && !error.contains("--usb"),
+            "{error}"
         );
     }
 }

@@ -94,6 +94,9 @@ pub fn explain(error: &str) -> String {
             "This file is not a personal backup of a Safe. Nothing was imported."
         }
         "proxy_profile_not_found" => "There is no saved proxy with this name. Run oblivion proxy list.",
+        "invalid_proxy_profile_name" => {
+            "Choose a proxy name of 1 to 64 characters, without / or \\ and without spaces at the start or the end."
+        }
         "invalid_session_title" => "Choose a name of 1 to 80 characters, without spaces at the start or the end.",
         "invalid_idle_preferences" => "Use whole minutes from 0 to 1440. 0 turns that automatic lock off.",
         "general_not_open" => "Oblivion is locked. Run oblivion unlock first.",
@@ -483,6 +486,9 @@ mod tests {
         assert!(windows("destination_not_controlled").ends_with("(destination_not_controlled)"));
         assert!(explain("destination_not_controlled").contains("Nothing was written."));
         assert!(explain("runtime_not_installed").ends_with("(runtime_not_installed)"));
+        assert!(
+            explain("invalid_proxy_profile_name").starts_with("Choose a proxy name of 1 to 64")
+        );
         // Other setup codes keep their own text.
         assert_eq!(windows_setup("setup_timeout"), windows("setup_timeout"));
         assert_eq!(

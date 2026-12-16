@@ -95,7 +95,13 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
                 || !sources.is_empty()
                 || device.is_some() == destination.is_some())
     {
-        return Err("Use files import --safe SAFE --source PATH, or files export --safe SAFE --path workspace/PATH with either --destination DIRECTORY or --usb ID".into());
+        // USB transfers exist only in Live, whose help lists --usb ID.
+        return Err(if operation == "import" {
+            "Use files import --safe SAFE --source PATH [--source PATH...]. See oblivion --help."
+        } else {
+            "Use files export --safe SAFE --path workspace/PATH --destination DIR. See oblivion --help."
+        }
+        .into());
     }
     if usb_export && (confirmed || name.is_some()) {
         return Err("USB export requires manifest approval and uses its own operation folder. Omit --yes and --name.".into());
