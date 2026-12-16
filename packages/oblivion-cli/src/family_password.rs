@@ -79,6 +79,11 @@ pub fn parse(args: &[String]) -> Result<Command> {
 }
 
 impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(self.action, Action::Status { .. })
+    }
+
     /// A change ends with a JSON receipt on standard output. A person at a
     /// terminal reads the sentence instead.
     pub fn prints_receipt(&self) -> bool {

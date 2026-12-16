@@ -10,6 +10,13 @@ use zeroize::Zeroizing;
 pub struct Command {
     action: Action,
 }
+
+impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(self.action, Action::List { .. })
+    }
+}
 enum Action {
     List {
         json: bool,

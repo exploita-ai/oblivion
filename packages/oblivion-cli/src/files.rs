@@ -29,6 +29,18 @@ pub struct Command {
 }
 
 impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            &self.action,
+            CommandAction::List(_)
+                | CommandAction::Transfers {
+                    destination: None,
+                    ..
+                }
+        )
+    }
+
     /// Native frontends without a local publication endpoint reject these
     /// commands before runtime discovery. Guest metadata uses only its lease.
     pub fn needs_local_filesystem(&self) -> bool {

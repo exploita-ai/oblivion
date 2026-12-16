@@ -12,6 +12,13 @@ pub struct Command {
     json: bool,
 }
 
+impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        self.safe.is_none() && self.host.is_none()
+    }
+}
+
 pub fn parse(args: &[String]) -> std::result::Result<Command, &'static str> {
     if args.first().map(String::as_str) != Some("idle") {
         return Err("Use oblivion settings idle [--safe-minutes N] [--host-minutes N] [--json]");

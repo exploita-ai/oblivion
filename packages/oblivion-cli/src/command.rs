@@ -256,6 +256,23 @@ fn spaced(args: &[String], error: Box<dyn std::error::Error>) -> Box<dyn std::er
 }
 
 impl<F, S> Command<F, S> {
+    /// Commands that only read what an open Oblivion holds: its Safes and
+    /// their settings. A stopped desktop runtime holds nothing open, so the
+    /// launcher says Oblivion is locked instead of starting it (L-107).
+    pub fn only_reads(&self) -> bool {
+        match self {
+            Self::Controller(controller::Command::Safes) => true,
+            Self::Network(command) => command.only_reads(),
+            Self::Proxy(command) => command.only_reads(),
+            Self::Settings(command) => command.only_reads(),
+            Self::FamilyPassword(command) => command.only_reads(),
+            Self::ChildTask(command) => command.only_reads(),
+            Self::Backup(command) => command.only_reads(),
+            Self::Files(Files::Inspect(command)) => command.only_reads(),
+            _ => false,
+        }
+    }
+
     /// A storage choice is made only for commands which already specified it.
     /// Runtime setup and the actual encrypted-storage admission stay native.
     pub fn live_storage(&self) -> Option<bool> {

@@ -2375,6 +2375,17 @@ pub fn ensure_status() -> Result<bool> {
     )
 }
 
+/// Whether a desktop runtime is stopped. Its archive and Safes live only in
+/// the running controller, so a stopped runtime means Oblivion is locked:
+/// commands that only read can say so without starting it (L-107). The
+/// manager starts and keeps its runtime itself, so its commands never ask.
+pub fn locked_while_stopped() -> Result<bool> {
+    if mode()? != Mode::Desktop || from_manager() {
+        return Ok(false);
+    }
+    lifecycle::found_stopped(&prepare_connection()?)
+}
+
 /// Returns false only when a look found the runtime stopped. Every other
 /// caller starts the runtime or fails.
 fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {

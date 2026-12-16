@@ -562,3 +562,37 @@ fn usb_commands_are_known_before_their_options_are_checked() {
         command::USB_LIVE_ONLY.starts_with("USB transfers are available only on Oblivion Live.")
     );
 }
+
+#[test]
+fn only_reading_commands_may_answer_locked_without_starting_the_runtime() {
+    // L-107: each of these started a stopped runtime only to say that
+    // Oblivion is locked. Anything that changes, unlocks or opens still
+    // starts it.
+    for args in [
+        &["safes"][..],
+        &["network", "status", "--safe", "Work"],
+        &["proxy", "list"],
+        &["proxy", "list", "--json"],
+        &["settings", "idle"],
+        &["settings", "idle", "--json"],
+        &["safe", "password", "status"],
+        &["safe", "task", "status", "Work"],
+        &["backup", "status"],
+        &["files", "list", "--safe", "Work"],
+    ] {
+        assert!(parse(args).unwrap().only_reads(), "{args:?}");
+    }
+    for args in [
+        &[][..],
+        &["status"],
+        &["unlock"],
+        &["init"],
+        &["lock"],
+        &["settings", "idle", "--safe-minutes", "5"],
+        &["proxy", "remove", "home"],
+        &["safe", "task", "start", "Work"],
+        &["run", "--safe", "Work", "claude"],
+    ] {
+        assert!(!parse(args).map(|command| command.only_reads()).unwrap_or(false), "{args:?}");
+    }
+}

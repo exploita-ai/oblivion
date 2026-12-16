@@ -400,6 +400,12 @@ fn manager(
     }
 }
 
+/// Whether the runtime is stopped, found without starting it or recording
+/// anything. A runtime that stops right after still lets a command start it.
+pub(super) fn found_stopped(settings: &Settings) -> Result<bool> {
+    Ok(Registry::new(settings)?.look(Duration::from_secs(10))?.is_none())
+}
+
 /// Returns false, and records nothing, when a look finds the runtime stopped.
 pub(super) fn register(settings: &Settings, kind: Kind) -> Result<bool> {
     if INTENT.get().is_some() {

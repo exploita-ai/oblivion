@@ -15,6 +15,13 @@ pub struct Command {
     expected: Option<String>,
 }
 
+impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(self.action, Action::Status | Action::Review)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Status,

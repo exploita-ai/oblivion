@@ -19,6 +19,16 @@ pub enum Command {
     Control(Control),
 }
 impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        matches!(
+            self,
+            Self::Control(Control {
+                action: Action::Status { .. }
+            })
+        )
+    }
+
     /// A finished copy prints its receipt for scripts. The diagnostics already
     /// say the same to a person at a terminal.
     pub fn prints_receipt(&self) -> bool {

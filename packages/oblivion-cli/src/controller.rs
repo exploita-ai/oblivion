@@ -222,7 +222,7 @@ impl<S> State<S> {
         if self.backing_recovery_required {
             "The encrypted archive needs a repair. Run oblivion repair-backing."
         } else if self.general_present {
-            "Oblivion is locked. Run oblivion unlock."
+            LOCKED
         } else {
             "No encrypted archive yet. Run oblivion to create it."
         }
@@ -332,6 +332,9 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
 
 /// What `status` says when the runtime is stopped. A status request only
 /// looks: it never starts the runtime, so it reports it as stopped.
+/// What a command that needs an open Oblivion says while it is locked.
+pub const LOCKED: &str = "Oblivion is locked. Run oblivion unlock.";
+
 pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
     if *command == Command::StatusJson {
         writeln!(output, r#"{{"runtime":"stopped"}}"#)?;

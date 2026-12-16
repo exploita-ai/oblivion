@@ -267,6 +267,11 @@ fn run(
                     return controller::stopped(status, &mut std::io::stdout().lock());
                 }
             }
+            _ if command.only_reads()
+                && oblivion_host::native_runtime::locked_while_stopped()? =>
+            {
+                return Err(controller::LOCKED.into());
+            }
             _ if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
             _ => oblivion_host::native_runtime::ensure()?,
         }

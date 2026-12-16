@@ -18,6 +18,13 @@ pub struct Command {
     json: bool,
 }
 
+impl Command {
+    /// Only reads what an open Oblivion holds (L-107).
+    pub fn only_reads(&self) -> bool {
+        self.change.is_none()
+    }
+}
+
 enum Change {
     Transport(Option<proxy::Request>),
     Profile(String),
