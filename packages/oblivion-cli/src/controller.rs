@@ -167,8 +167,10 @@ impl Command {
             Some("close") if args.len() == 2 => Ok(Some(Self::Close {
                 name: args[1].clone(),
             })),
-            Some("status" | "safes" | "close") => {
-                Err("Use oblivion status, status --json, safes, or close NAME".into())
+            Some("status") => Err("Use oblivion status, or oblivion status --json".into()),
+            Some("safes") => Err("oblivion safes takes no options. Use oblivion safes".into()),
+            Some("close") => {
+                Err("Name one Safe: oblivion close NAME. See its name with oblivion safes".into())
             }
             _ => Ok(None),
         }
