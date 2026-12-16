@@ -50,7 +50,8 @@ running guest and the trusted controller, outer operating system and hypervisor.
 
 Desktop use trusts the outer operating system and hypervisor. A bare-metal Live
 boot leaves the machine's installed desktop operating system inactive.
-Debian's tmpfs/no-swap policy cannot prevent outer-host swap, dumps, display
+Debian's tmpfs and no-disk-swap policy (a Safe's only swap is compressed
+memory, zram, with no backing disk) cannot prevent outer-host swap, dumps, display
 capture or saved VM memory. Snapshots and suspend files may retain plaintext
 and unlocked keys after a volume is closed. The qualified VM profile must
 avoid automatic memory-state saving and shared host integration; this is not

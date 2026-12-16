@@ -313,6 +313,11 @@ write memory to swap. When your swap is on a disk that is not encrypted, or
 Oblivion cannot tell, the runtime prints a warning each time it starts. Use
 encrypted swap, zram or no swap.
 
+Inside each Safe, Oblivion never swaps to a disk. When the programs in a Safe
+need more than its share of memory, the pages they use least are compressed
+in the Safe's own RAM (zram); if that is not enough, the largest program stops
+and the Safe stays open.
+
 Oblivion can also lock its memory so that it never goes to swap. This needs
 QEMU 10.0 or newer and an unlimited memory lock limit for your account.
 Debian's default limit is 8 MiB, so by default Oblivion does not lock and the

@@ -1,0 +1,15 @@
+[Unit]
+Description=Compressed memory for this Safe
+DefaultDependencies=no
+ConditionKernelCommandLine=!oblivion.resize=1
+After=systemd-modules-load.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/oblivion/guest/zram.sh
+
+[Install]
+WantedBy=sysinit.target

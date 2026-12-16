@@ -2,7 +2,7 @@
 set -eu
 umask 077
 test "$(id -u)" = 0
-test "$(wc -l < /proc/swaps)" = 1
+/usr/lib/oblivion/guest/memory-only-swap.sh
 # This channel carries only a fresh local tool-proxy token. Native provider
 # authentication remains in the Safe's own encrypted profile, not this channel.
 # RuntimeDirectory is a tmpfs-backed, root-owned directory.

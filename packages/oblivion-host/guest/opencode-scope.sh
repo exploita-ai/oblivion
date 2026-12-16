@@ -24,7 +24,6 @@ exec /usr/bin/systemd-run --system --scope --quiet --expand-environment=no \
     --property=RequiresMountsFor=/vault \
     --property=KillMode=control-group \
     --property=TimeoutStopSec=5 \
-    --property=MemorySwapMax=0 \
     --property=OOMPolicy=continue \
     -- /usr/bin/setpriv --reuid=1000 --regid=1000 --clear-groups \
     -- /usr/lib/oblivion/guest/opencode-exec.sh "$@"
