@@ -1141,17 +1141,19 @@ fn serve_connection(mut stream: UnixStream, config: std::path::PathBuf, uid: u32
 }
 
 /// Operations that name one Safe, or one transaction, besides their own slot.
-const NAMES_SESSION: [Operation; 15] = [
+const NAMES_SESSION: [Operation; 16] = [
     Operation::OpenDocuments, Operation::OpenChildDocuments, Operation::PrepareAgent, Operation::DiscardSessionPending,
     Operation::DeleteSession, Operation::AgentRelease, Operation::ShareRelease, Operation::ShareExportSourceOpen,
     Operation::ShareExportLease, Operation::ShareImportFinish, Operation::BackupExportBegin, Operation::BackupAttach,
     Operation::BackupCancel, Operation::BackupDiscard, Operation::FamilyPasswordPreview,
+    Operation::FamilyPasswordCheck,
 ];
 
 /// The storage worker's name for an operation, unless the controller answers it.
 fn worker_operation(operation: &Operation) -> Option<&'static str> {
     Some(match operation {
         Operation::FamilyPasswordPreview => "family-password-preview",
+        Operation::FamilyPasswordCheck => "family-password-check",
         Operation::FamilyPasswordChange => "family-password-change",
         Operation::FamilyPasswordStatus => "family-password-status",
         Operation::FamilyPasswordRecover => "family-password-recover",
@@ -1238,7 +1240,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
         frame::Error::Io(_) => Error("invalid_frame"),
     })?;
     let request: Request = serde_json::from_slice(&header).map_err(|_| Error("invalid_request"))?;
-    require(!matches!(request.operation, Operation::FamilyPasswordPreview)
+    require(!matches!(request.operation, Operation::FamilyPasswordPreview | Operation::FamilyPasswordCheck)
         || request.session.is_some() && request.session == request.expected_session, "expected_session_required")?;
     require(!matches!(request.operation, Operation::FamilyPasswordChange | Operation::FamilyPasswordStatus | Operation::FamilyPasswordRecover)
         || request.session.is_none() && request.expected_session.is_none(), "invalid_family_password_request")?;
@@ -1282,7 +1284,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
     let needs_secret = matches!(
         request.operation,
         Operation::InitGeneral
-            | Operation::FamilyPasswordChange | Operation::FamilyPasswordRecover
+            | Operation::FamilyPasswordChange | Operation::FamilyPasswordRecover | Operation::FamilyPasswordCheck
             | Operation::BackupExportBegin | Operation::BackupImportBegin | Operation::BackupImportFinish
 
             | Operation::Unlock

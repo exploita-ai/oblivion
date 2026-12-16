@@ -97,6 +97,19 @@ pub(crate) fn preview(id: &str) -> Result<wire::Plan> {
     plan(&host, &sources)
 }
 
+/// Whether a password unlocks this Safe's family, with no effect at all.
+pub(crate) fn check(id: &str, password: &[u8]) -> Result<()> {
+    storage::validate_id(id)?;
+    unlocks(storage::rotation_sources()?.into_iter().find(|source| source.id == id).ok_or(Error("safe_not_found"))?, password)
+}
+
+/// Reads the Safe's header and unwraps its family token, writing nothing.
+fn unlocks(source: Source, password: &[u8]) -> Result<()> {
+    let observed = observe(source)?;
+    storage::rotation_admit_kdf()?;
+    family::unlock_descriptor(&observed.token.descriptor, password).map(drop).map_err(Error)
+}
+
 pub(crate) fn change(request: wire::Change) -> Result<wire::Entry> {
     let host = storage::rotation_host()?;
     require_opening(&host, &request.host_opening)?;
@@ -132,7 +145,11 @@ pub(crate) fn change(request: wire::Change) -> Result<wire::Entry> {
 
 pub(crate) fn status() -> Result<wire::Status> {
     let host_opening = storage::rotation_host()?;
-    Ok(wire::Status { host_opening, transactions: Repository::new(Path::new(DIRECTORY)).read_all()?.into_iter().map(entry).collect() })
+    let repository = Repository::new(Path::new(DIRECTORY));
+    Ok(wire::Status { host_opening, transactions: repository.read_all()?.into_iter().map(|journal| {
+        let updated = repository.updated(&journal.transaction);
+        wire::Entry { updated, ..entry(journal) }
+    }).collect() })
 }
 
 pub(crate) fn recover(request: wire::Recover) -> Result<wire::Entry> {
@@ -216,7 +233,8 @@ fn command(path: &Path, args: &[&str], input: &[u8]) -> Result<()> {
 }
 
 fn entry(journal: Journal) -> wire::Entry {
-    wire::Entry { transaction: journal.transaction, family_id: journal.family_id, members: journal.members, outcome: journal.outcome }
+    let updated = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|since| since.as_secs());
+    wire::Entry { transaction: journal.transaction, family_id: journal.family_id, members: journal.members, outcome: journal.outcome, updated }
 }
 
 struct Repository<'a> { root: &'a Path }
@@ -237,6 +255,12 @@ impl<'a> Repository<'a> {
         }
         journals.sort_by(|left, right| left.transaction.cmp(&right.transaction));
         Ok(journals)
+    }
+
+    /// When the journal was last written; the journal itself records no time.
+    fn updated(&self, id: &str) -> Option<u64> {
+        let modified = fs::symlink_metadata(self.root.join(format!("{id}.json"))).ok()?.modified().ok()?;
+        Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
     }
 
     fn read(&self, id: &str) -> Result<Journal> {
@@ -394,6 +418,23 @@ mod tests {
         assert!(serde_json::from_value::<wire::Recover>(serde_json::json!({
             "transaction":"b".repeat(32),"host_opening":"a".repeat(32),"direction":"complete","paths":["/not-authorized"]
         })).is_err());
+    }
+
+    #[test]
+    #[ignore = "isolated root tmpfs /run and real cryptsetup, no mappings or VM"]
+    fn a_password_check_tells_right_from_wrong_and_writes_nothing() {
+        // M-202: the CLI checks the current password before asking the new
+        // one. The check must never change the Safe's header.
+        let root = setup();
+        let (descriptor, capability) = family::new_family(PASSWORD).unwrap();
+        let source = image(&root, &"3".repeat(32), &descriptor, &capability);
+        let path = source.path.clone();
+        let before = fs::read(&path).unwrap();
+        let again = |source: &Source| Source { id: source.id.clone(), title: source.title.clone(), path: source.path.clone() };
+        checked(unlocks(again(&source), PASSWORD));
+        assert_eq!(unlocks(again(&source), NEW_PASSWORD).err().unwrap().0, "family_unlock_failed");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_dir_all("/run/oblivion").unwrap();
     }
 
     #[test]

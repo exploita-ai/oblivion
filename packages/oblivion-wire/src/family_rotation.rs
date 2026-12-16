@@ -62,6 +62,10 @@ pub struct Entry {
     pub family_id: String,
     pub members: Vec<Member>,
     pub outcome: Outcome,
+    /// When the change was last written, in seconds since the Unix epoch:
+    /// several changes of one Safe are told apart by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]

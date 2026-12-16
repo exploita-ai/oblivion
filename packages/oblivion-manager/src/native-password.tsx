@@ -11,7 +11,7 @@ const identity = z.string().regex(/^[a-f0-9]{32}$/)
 const members = z.array(z.object({ safe_id: identity, title: z.string().refine((value) => !!value.trim() && value.trim() === value && Buffer.byteLength(value) <= 256 && Array.from(value).length <= 80 && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value)) }).strict()).min(1).max(256)
   .refine((value) => new Set(value.map((member) => member.safe_id)).size === value.length)
 const planSchema = z.object({ host_opening: identity, family_id: identity, members, sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
-const entrySchema = z.object({ transaction: identity, family_id: identity, members, outcome: z.enum(["pending", "complete", "rolled-back"]) }).strict()
+const entrySchema = z.object({ transaction: identity, family_id: identity, members, outcome: z.enum(["pending", "complete", "rolled-back"]), updated: z.number().int().nonnegative().optional() }).strict()
 const statusSchema = z.object({ host_opening: identity, transactions: z.array(entrySchema).max(128).refine((value) => new Set(value.map((entry) => entry.transaction)).size === value.length) }).strict()
 type Confirmation = { kind: "change"; plan: z.infer<typeof planSchema> } | { kind: "complete" | "rollback"; entry: z.infer<typeof entrySchema> }
 

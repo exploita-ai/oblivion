@@ -755,6 +755,7 @@ pub(crate) fn names_session(op: &str) -> bool {
         op,
         "open" | "enter" | "enter-documents" | "prepare-agent" | "discard-session-pending" | "delete-session" | "agent-release"
             | "live-media-release" | "branch-recover" | "backup-export-begin" | "backup-discard" | "family-password-preview"
+            | "family-password-check"
             | "open-child-documents" | "open-agent-child" | "share-export-source-open" | "share-release" | "share-import-finish"
     )
 }
@@ -849,11 +850,11 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     inherit_lock(&lock)?;
     // A delayed view callback cannot operate on a new session which reused
     // its old slot. Verify under the same lock as the operation itself.
-    require(!matches!(op, "share-export-source-open" | "backup-export-begin" | "family-password-preview") || expected.is_some(), "expected_session_required")?;
+    require(!matches!(op, "share-export-source-open" | "backup-export-begin" | "family-password-preview" | "family-password-check") || expected.is_some(), "expected_session_required")?;
     require(!matches!(op, "share-import-open" | "share-import-finish") || expected.is_some(), "expected_session_required")?;
     require(!matches!(op, "open-child-documents" | "open-agent-child") || expected == args.get(3).map(String::as_str), "expected_session_required")?;
     if let Some(id) = expected {
-        if op == "family-password-preview" {
+        if matches!(op, "family-password-preview" | "family-password-check") {
             require(args[3] == id, "session_changed")?;
         } else if matches!(op, "share-export-source-open" | "open-child-documents" | "open-agent-child" | "backup-export-begin") {
             crate::share_host::require_closed_target(&args[3], id, session_info()?.as_ref().map(|entry| entry.0.as_str()))?;
@@ -943,6 +944,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
         require(!recovery_required()?, "recovery_required")?;
     }
     match op {
+        // Says that the current password is wrong before the new one is
+        // asked (M-202); the change verifies it again.
+        "family-password-check" => crate::family_rotation_host::check(&args[3], &password(false)?),
         "family-password-preview" => {
             let plan = crate::family_rotation_host::preview(&args[3])?;
             println!("{}", serde_json::to_string(&plan).map_err(|_| Error("encode_failed"))?);

@@ -10,6 +10,8 @@ pub const NATIVE_VERSION: u8 = 1;
 #[serde(rename_all = "kebab-case")]
 pub enum Operation {
     FamilyPasswordPreview,
+    /// Verifies a Safe's current password, with no effect.
+    FamilyPasswordCheck,
     FamilyPasswordChange,
     FamilyPasswordStatus,
     FamilyPasswordRecover,

@@ -120,8 +120,15 @@ pub fn execute<R: Runtime>(
                 )?;
             }
             // Changes that did not finish come first: they block their Safes.
+            // Then the most recent: several changes of one Safe are told
+            // apart by their time (W-220).
             let mut transactions = status.transactions;
-            transactions.sort_by_key(|entry| entry.outcome != family_rotation::Outcome::Pending);
+            transactions.sort_by_key(|entry| {
+                (
+                    entry.outcome != family_rotation::Outcome::Pending,
+                    std::cmp::Reverse(entry.updated),
+                )
+            });
             for entry in transactions {
                 let count = entry.members.len();
                 let mut titles = entry
@@ -136,9 +143,10 @@ pub fn execute<R: Runtime>(
                 }
                 writeln!(
                     output,
-                    "{}\t{}\t{count} {}: {titles}",
+                    "{}\t{}\t{}\t{count} {}: {titles}",
                     entry.transaction,
                     label(entry.outcome),
+                    entry.updated.map_or("time unknown".to_owned(), utc),
                     if count == 1 { "Safe" } else { "Safes" }
                 )?;
             }
@@ -279,6 +287,23 @@ pub fn execute<R: Runtime>(
                     .map_err(|_| "invalid_secret_encoding")?
                     .to_owned(),
             );
+            // A wrong password is said now, not after the new one was typed
+            // twice (M-202). The change itself checks it again.
+            runtime
+                .request(Call {
+                    operation: Operation::FamilyPasswordCheck,
+                    slot: None,
+                    session: Some(&id),
+                    expected_session: Some(&id),
+                    secret: &current,
+                })
+                .map_err(|error| -> Box<dyn std::error::Error> {
+                    if error.to_string() == "family_unlock_failed" {
+                        WRONG_CURRENT.into()
+                    } else {
+                        error
+                    }
+                })?;
             let new = runtime.new_password("New Safe password")?;
             let new_password = Zeroizing::new(
                 std::str::from_utf8(&new)
@@ -304,6 +329,30 @@ pub fn execute<R: Runtime>(
         }
     }
 }
+
+/// A time as a date and minute in UTC, as "2026-12-16 18:02 UTC".
+fn utc(seconds: u64) -> String {
+    // Days to a civil date: Howard Hinnant's days_from_civil, inverted.
+    let days = (seconds / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let minutes = seconds % 86_400 / 60;
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+const WRONG_CURRENT: &str =
+    "The current Safe password is wrong. Nothing was changed. (family_unlock_failed)";
 
 fn global<R: Runtime>(runtime: &mut R, operation: Operation, secret: &[u8]) -> Result<String> {
     runtime.request(Call {
@@ -382,10 +431,7 @@ fn finish(
         Err(error) => {
             let code = error.to_string();
             if code == "family_unlock_failed" {
-                return Err(
-                    "The current Safe password is wrong. Nothing was changed. (family_unlock_failed)"
-                        .into(),
-                );
+                return Err(WRONG_CURRENT.into());
             }
             if NOT_STARTED.contains(&code.as_str()) {
                 return Err(error);

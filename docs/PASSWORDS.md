@@ -32,7 +32,9 @@ Passwords never enter process arguments. The manager uses the preview's digest
 with `--confirmed-plan SHA`; a changed family or header requires a fresh review.
 The controller also binds the operation to the current unlocked Oblivion opening.
 
-Before writing, the controller checks each real volume keyslot. It journals
+The current password is checked on its own, with no effect, before the new
+one is asked: a wrong one is said at once. Before writing, the controller
+checks each real volume keyslot. It journals
 the old and new encrypted wrappers inside the encrypted general archive, then
 replaces and reads back each LUKS2 token. The journal contains no plaintext
 password or family capability. Once complete, obsolete wrappers are removed
@@ -49,7 +51,9 @@ oblivion safe password recover TRANSACTION --complete
 oblivion safe password recover TRANSACTION --rollback
 ```
 
-Choose one recovery direction. Completion requires private `COMPLETE`
+`status` lists unfinished changes first, then the most recent, each with the
+time it was last written (UTC); `--json` gives it as `updated`, in seconds
+since the Unix epoch. Choose one recovery direction. Completion requires private `COMPLETE`
 confirmation; rollback requires `ROLLBACK`. Recovery checks the entire original
 member set and every current header before any writes. A replaced volume or
 unknown header stops the operation for inspection. There is no automatic replay

@@ -205,6 +205,7 @@ fn change_sends_only_a_zeroizing_private_body_bound_to_the_reviewed_plan() {
         state("persistent"),
         plan(),
         current(HOST),
+        json!({}),
         entry("complete"),
     ]);
     runtime.passwords.extend([
@@ -219,7 +220,12 @@ fn change_sends_only_a_zeroizing_private_body_bound_to_the_reviewed_plan() {
         runtime.prompts,
         ["Current Safe password", "New Safe password"]
     );
-    let sent = &runtime.sent[3];
+    // The current password is checked on its own first (M-202).
+    let check = &runtime.sent[3];
+    assert_eq!(check.operation, Operation::FamilyPasswordCheck);
+    assert_eq!((check.session.as_deref(), check.expected.as_deref()), (Some(SAFE), Some(SAFE)));
+    assert_eq!(&**check.body, b"CURRENT_SECRET_CANARY");
+    let sent = &runtime.sent[4];
     assert_eq!(sent.operation, Operation::FamilyPasswordChange);
     assert!(sent.session.is_none() && sent.expected.is_none());
     assert_eq!(
@@ -236,6 +242,7 @@ fn invalid_secret_encoding_has_no_echo_debug_source_or_mutation() {
     for invalid_new in [false, true] {
         let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST)]);
         if invalid_new {
+            runtime.responses.push_back(Ok("{}".into()));
             runtime
                 .passwords
                 .push_back(Zeroizing::new(b"CURRENT_SECRET_CANARY".to_vec()));
@@ -247,7 +254,7 @@ fn invalid_secret_encoding_has_no_echo_debug_source_or_mutation() {
         assert_eq!(error.to_string(), "invalid_secret_encoding");
         assert!(error.source().is_none());
         assert!(!format!("{error:?}").contains("CANARY"));
-        assert_eq!(runtime.sent.len(), 3);
+        assert_eq!(runtime.sent.len(), if invalid_new { 4 } else { 3 });
     }
 }
 
@@ -309,7 +316,7 @@ fn status_is_bound_to_host_and_malformed_peer_values_have_static_errors() {
 
 #[test]
 fn failed_change_reports_recovery_instead_of_claiming_success_or_retrying() {
-    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST)]);
+    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST), json!({})]);
     runtime
         .responses
         .push_back(Err("family_password_update_incomplete"));
@@ -333,7 +340,7 @@ fn failed_change_reports_recovery_instead_of_claiming_success_or_retrying() {
             .unwrap()
             .contains("safe password status")
     );
-    assert_eq!(runtime.sent.len(), 4);
+    assert_eq!(runtime.sent.len(), 5);
 }
 
 #[test]
@@ -375,7 +382,7 @@ fn safes_named_like_password_commands_stay_reachable() {
 }
 
 fn failed_change(error: &'static str) -> (String, String, usize) {
-    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST)]);
+    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST), json!({})]);
     runtime.responses.push_back(Err(error));
     runtime.passwords.extend([
         Zeroizing::new(b"CURRENT".to_vec()),
@@ -396,6 +403,24 @@ fn failed_change(error: &'static str) -> (String, String, usize) {
         String::from_utf8(diagnostics).unwrap(),
         runtime.sent.len(),
     )
+}
+
+#[test]
+fn a_wrong_current_password_is_said_before_the_new_one_is_asked() {
+    // M-202, W-202, L-104: it was said only after the new password was
+    // typed twice.
+    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST)]);
+    runtime.responses.push_back(Err("family_unlock_failed"));
+    runtime
+        .passwords
+        .push_back(Zeroizing::new(b"WRONG".to_vec()));
+    let error = invoke(&mut runtime, &["GB"]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The current Safe password is wrong. Nothing was changed. (family_unlock_failed)"
+    );
+    assert_eq!(runtime.prompts, ["Current Safe password"]);
+    assert_eq!(runtime.sent.last().unwrap().operation, Operation::FamilyPasswordCheck);
 }
 
 #[test]
@@ -421,7 +446,7 @@ fn status_counts_one_safe_and_a_pending_change_refuses_before_any_prompt() {
     let (_, output, _) = invoke(&mut runtime, &["status"]).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        format!("{TRANSACTION}\tCompleted\t1 Safe: GB\n")
+        format!("{TRANSACTION}\tCompleted\ttime unknown\t1 Safe: GB\n")
     );
     let mut pending = state("persistent");
     pending["family_password_pending"] = json!([SAFE]);
@@ -457,15 +482,21 @@ fn a_locked_or_ram_only_oblivion_says_how_to_reach_password_changes() {
 fn status_lists_unfinished_changes_first_with_their_safes() {
     let mut done = entry("complete");
     done["transaction"] = json!("0".repeat(32));
+    done["updated"] = json!(1_797_356_520u64);
+    let mut later = entry("complete");
+    later["transaction"] = json!("1".repeat(32));
+    later["updated"] = json!(1_797_443_100u64);
     let mut pending = entry("pending");
     pending["transaction"] = json!("f".repeat(32));
-    let listed = json!({"host_opening":HOST,"transactions":[done, pending]});
+    let listed = json!({"host_opening":HOST,"transactions":[done, pending, later]});
     let mut runtime = Runtime::new(vec![state("persistent"), listed, current(HOST)]);
     let (_, output, _) = invoke(&mut runtime, &["status"]).unwrap();
     let output = String::from_utf8(output).unwrap();
     let lines = output.lines().collect::<Vec<_>>();
-    assert_eq!(lines[0], format!("{}\tNot finished\t1 Safe: GB", "f".repeat(32)));
-    assert_eq!(lines[1], format!("{}\tCompleted\t1 Safe: GB", "0".repeat(32)));
+    // W-220: unfinished first, then the most recent, each with its time.
+    assert_eq!(lines[0], format!("{}\tNot finished\ttime unknown\t1 Safe: GB", "f".repeat(32)));
+    assert_eq!(lines[1], format!("{}\tCompleted\t2026-12-16 17:45 UTC\t1 Safe: GB", "1".repeat(32)));
+    assert_eq!(lines[2], format!("{}\tCompleted\t2026-12-15 17:42 UTC\t1 Safe: GB", "0".repeat(32)));
 }
 
 #[test]
