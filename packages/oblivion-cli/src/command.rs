@@ -273,6 +273,15 @@ fn runtime(args: &[String]) -> Result<RuntimeCommand> {
         Some("uninstall") if args.len() == 1 => Uninstall,
         Some("atomic") if args.len() == 1 => Atomic,
         Some("atomic") => return Err("Use oblivion runtime atomic for an interactive review".into()),
+        Some(name @ ("install-bundle" | "deploy" | "install" | "update")) => {
+            return Err(format!(
+                "Use oblivion runtime {name} FOLDER, with the folder where you extracted Oblivion"
+            )
+            .into());
+        }
+        Some(name @ ("start" | "stop" | "recover" | "gc" | "uninstall")) => {
+            return Err(format!("Use oblivion runtime {name}, without other words").into());
+        }
         _ => {
             return Err(
                 "Unknown runtime command. Run oblivion --help for commands on this installation."

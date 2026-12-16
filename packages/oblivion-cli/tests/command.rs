@@ -60,6 +60,18 @@ fn entrypoints_and_runtime_grammar_are_shared_without_platform_effects() {
     ] {
         assert!(parse(&values).is_err());
     }
+    // A known runtime command says what it needs, not "Unknown".
+    assert_eq!(
+        parse(&["runtime", "update"]).err().unwrap().to_string(),
+        "Use oblivion runtime update FOLDER, with the folder where you extracted Oblivion"
+    );
+    assert_eq!(
+        parse(&["runtime", "stop", "now"])
+            .err()
+            .unwrap()
+            .to_string(),
+        "Use oblivion runtime stop, without other words"
+    );
 }
 
 #[test]
