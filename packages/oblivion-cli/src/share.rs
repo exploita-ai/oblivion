@@ -51,10 +51,10 @@ where
     let state = writable_state(runtime)?;
     let selector = match selector {
         Selector::Safe(name) => ExportSelection::Safe {
-            safe_id: state.safe(&name)?,
+            safe_id: available(&state, &name)?,
         },
         Selector::Branch(name) => ExportSelection::Branch {
-            safe_id: state.safe(&name)?,
+            safe_id: available(&state, &name)?,
         },
         Selector::All { include_settings } => ExportSelection::All { include_settings },
     };
@@ -585,4 +585,10 @@ pub(super) fn share_password(secret: Zeroizing<Vec<u8>>) -> Result<SecretString>
 }
 pub(super) fn as_io(error: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(error.to_string())
+}
+
+fn available<S>(state: &controller::State<S>, name: &str) -> Result<String> {
+    let id = state.safe(name)?;
+    state.require_no_password_recovery(&id)?;
+    Ok(id)
 }

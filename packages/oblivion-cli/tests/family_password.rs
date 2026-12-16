@@ -357,3 +357,82 @@ fn safes_named_like_password_commands_stay_reachable() {
     );
     assert!(runtime.confirmations.is_empty() && runtime.prompts.is_empty());
 }
+
+fn failed_change(error: &'static str) -> (String, String, usize) {
+    let mut runtime = Runtime::new(vec![state("persistent"), plan(), current(HOST)]);
+    runtime.responses.push_back(Err(error));
+    runtime.passwords.extend([
+        Zeroizing::new(b"CURRENT".to_vec()),
+        Zeroizing::new(b"NEW".to_vec()),
+    ]);
+    let mut output = vec![];
+    let mut diagnostics = vec![];
+    let error = family_password::execute(
+        &mut runtime,
+        family_password::parse(&args(&["GB"])).unwrap(),
+        &mut output,
+        &mut diagnostics,
+    )
+    .unwrap_err();
+    assert!(output.is_empty());
+    (
+        error.to_string(),
+        String::from_utf8(diagnostics).unwrap(),
+        runtime.sent.len(),
+    )
+}
+
+#[test]
+fn a_wrong_current_password_or_a_stop_says_what_happened() {
+    let (error, diagnostics, _) = failed_change("family_unlock_failed");
+    assert_eq!(
+        error,
+        "The current Safe password is wrong. Nothing was changed. (family_unlock_failed)"
+    );
+    assert!(!diagnostics.contains("did not finish"));
+    let (error, diagnostics, _) = failed_change("failed to fill whole buffer");
+    assert!(error.starts_with("Oblivion stopped before it confirmed the password change."));
+    assert!(error.contains("oblivion safe password status"));
+    assert!(!diagnostics.contains("did not finish"));
+    let (error, diagnostics, _) = failed_change("family_plan_changed");
+    assert_eq!(error, "family_plan_changed");
+    assert!(!diagnostics.contains("did not finish"));
+}
+
+#[test]
+fn status_counts_one_safe_and_a_pending_change_refuses_before_any_prompt() {
+    let mut runtime = Runtime::new(vec![state("persistent"), status("complete"), current(HOST)]);
+    let (_, output, _) = invoke(&mut runtime, &["status"]).unwrap();
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!("{TRANSACTION}\tCompleted\t1 Safe\n")
+    );
+    let mut pending = state("persistent");
+    pending["family_password_pending"] = json!([SAFE]);
+    let mut runtime = Runtime::new(vec![pending]);
+    let error = invoke(&mut runtime, &["GB"]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("A password change for this Safe did not finish")
+    );
+    assert!(runtime.prompts.is_empty());
+    assert!(runtime.confirmations.is_empty());
+    assert_eq!(runtime.sent.len(), 1);
+}
+
+#[test]
+fn a_locked_or_ram_only_oblivion_says_how_to_reach_password_changes() {
+    let mut runtime = Runtime::new(vec![state("locked")]);
+    assert_eq!(
+        invoke(&mut runtime, &["status"]).unwrap_err().to_string(),
+        "Oblivion is locked. Run oblivion unlock."
+    );
+    let mut runtime = Runtime::new(vec![state("ram-only")]);
+    assert!(
+        invoke(&mut runtime, &["status"])
+            .unwrap_err()
+            .to_string()
+            .contains("not in RAM-only or read-only mode")
+    );
+}

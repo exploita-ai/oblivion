@@ -484,3 +484,26 @@ fn rejected_grow_does_not_report_success_and_invalid_peer_id_is_static() {
     runtime.finished();
     assert!(runtime.events.is_empty());
 }
+
+#[test]
+fn a_safe_with_an_unfinished_password_change_is_refused_before_any_prompt() {
+    let mut pending = closed();
+    pending["family_password_pending"] = json!([ID]);
+    for words in [
+        &["open", "GB"][..],
+        &["grow", "GB", "2048"],
+        &["delete", "GB"],
+    ] {
+        let mut runtime = Runtime::new(vec![status(&pending), status(&pending)]);
+        let mut output = Vec::new();
+        let error = safe::execute(&mut runtime, command(words), &mut output).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("A password change for this Safe did not finish"),
+            "{words:?}: {error}"
+        );
+        assert!(runtime.events.is_empty());
+        assert!(output.is_empty());
+    }
+}

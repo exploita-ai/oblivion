@@ -37,6 +37,9 @@ pub struct State<S> {
     pub session_titles: BTreeMap<String, String>,
     pub open_sessions: Vec<Opened<S>>,
     pub agent_safes: Vec<AgentSafe>,
+    /// Safes whose family password change did not finish.
+    #[serde(default)]
+    pub family_password_pending: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -106,6 +109,19 @@ impl<S> State<S> {
             1 => Ok(ids.first().map(|id| (*id).clone())),
             _ => Err("Ambiguous Safe name. Use its full identifier.".into()),
         }
+    }
+
+    /// Refuse, before any prompt, to use a Safe whose family password change
+    /// did not finish: the controller keeps it closed until it is recovered.
+    pub fn require_no_password_recovery(&self, id: &str) -> Result<()> {
+        if self
+            .family_password_pending
+            .iter()
+            .any(|pending| pending == id)
+        {
+            return Err(crate::explain::explain("family_password_recovery_required").into());
+        }
+        Ok(())
     }
 
     /// What to do while the archive is not open: repair it, unlock it, or

@@ -23,6 +23,9 @@ pub fn explain(error: &str) -> String {
         "safe_already_exists" => {
             "This Safe is already in the archive. Nothing was replaced."
         }
+        "family_password_recovery_required" => {
+            "A password change for this Safe did not finish, so Oblivion keeps it and the Safes that share its password closed. Nothing was done. Run oblivion safe password status, then finish the change with oblivion safe password recover TRANSACTION --complete, or undo it with --rollback."
+        }
         "backup_active" => {
             "A personal backup or restore of this Safe is running or starting. Wait for it to finish: one stopped while it was starting lets go of the Safe within two minutes. oblivion backup status lists them."
         }
@@ -600,6 +603,7 @@ mod tests {
 
     #[test]
     fn known_codes_are_explained_and_other_errors_are_unchanged() {
+        assert!(explain("family_password_recovery_required").starts_with("A password change for this Safe did not finish"));
         assert!(explain("backup_active").ends_with("oblivion backup status lists them. (backup_active)"));
         assert_eq!(
             explain("volume_unlock_failed"),

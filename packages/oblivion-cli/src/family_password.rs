@@ -93,10 +93,11 @@ pub fn execute<R: Runtime>(
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
     let state = controller::status(runtime)?;
-    if !state.app_open || state.app_mode != AppMode::Persistent {
-        return Err(
-            "Run oblivion unlock before changing a password".into(),
-        );
+    if !state.app_open {
+        return Err(state.closed().into());
+    }
+    if state.app_mode != AppMode::Persistent {
+        return Err("Safe passwords can be changed only while Oblivion is unlocked normally, not in RAM-only or read-only mode.".into());
     }
     match command.action {
         Action::Status { json } => {
@@ -119,12 +120,13 @@ pub fn execute<R: Runtime>(
                 )?;
             }
             for entry in status.transactions {
+                let count = entry.members.len();
                 writeln!(
                     output,
-                    "{}\t{}\t{} Safes",
+                    "{}\t{}\t{count} {}",
                     entry.transaction,
                     label(entry.outcome),
-                    entry.members.len()
+                    if count == 1 { "Safe" } else { "Safes" }
                 )?;
             }
             Ok(0)
@@ -181,6 +183,9 @@ pub fn execute<R: Runtime>(
             let id = state.safe(&safe)?;
             if !valid_id(&id) {
                 return Err("invalid_safe_id".into());
+            }
+            if matches!(command.action, Action::Change { .. }) {
+                state.require_no_password_recovery(&id)?;
             }
             if !state.sessions.contains(&id) {
                 return Err(
@@ -300,6 +305,18 @@ fn show(members: &[family_rotation::Member], diagnostics: &mut impl Write) -> Re
     Ok(())
 }
 
+/// Errors the controller returns before it writes anything for a change.
+const NOT_STARTED: [&str; 8] = [
+    "family_opening_changed",
+    "family_plan_changed",
+    "family_journal_limit",
+    "invalid_password_length",
+    "family_password_recovery_required",
+    "family_keyslot_mismatch",
+    "safe_must_be_closed",
+    "family_rotation_finished",
+];
+
 fn label(outcome: family_rotation::Outcome) -> &'static str {
     match outcome {
         family_rotation::Outcome::Pending => "Not finished",
@@ -317,6 +334,19 @@ fn finish(
     let response = match result {
         Ok(response) => response,
         Err(error) => {
+            let code = error.to_string();
+            if code == "family_unlock_failed" {
+                return Err(
+                    "The current Safe password is wrong. Nothing was changed. (family_unlock_failed)"
+                        .into(),
+                );
+            }
+            if NOT_STARTED.contains(&code.as_str()) {
+                return Err(error);
+            }
+            if crate::backup::ended_by_stop(&code) {
+                return Err("Oblivion stopped before it confirmed the password change. Unlock it and run oblivion safe password status: it shows whether the change finished, and how to complete or undo it.".into());
+            }
             writeln!(
                 diagnostics,
                 "Run oblivion safe password status before trying again. A change that did not finish must be completed or undone first."

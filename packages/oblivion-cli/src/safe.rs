@@ -109,6 +109,9 @@ pub fn execute<R: run::Runtime>(
     if !valid_id(&id) {
         return Err("invalid_safe_id".into());
     }
+    if !matches!(command.action, Action::Rename { .. }) {
+        state.require_no_password_recovery(&id)?;
+    }
     let active = state
         .open_sessions
         .iter()

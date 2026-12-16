@@ -82,6 +82,7 @@ where
     match command {
         Command::Export { safe, path } => {
             let id = state.safe(&safe)?;
+            state.require_no_password_recovery(&id)?;
             if !state.sessions.contains(&id) {
                 return Err("Personal backups require a persistent Safe".into());
             }
@@ -487,13 +488,20 @@ pub const EXPORT_STOPPED: &str = "Backup export stopped. No backup file was save
 
 /// Answers to the cleanup request when Oblivion was locked or stopped while
 /// the copy ran: the cleanup then cannot run, and needs no review.
-const ENDED_BY_LOCK: [&str; 5] = [
+const ENDED_BY_LOCK: [&str; 7] = [
     "general_not_writable",
     "general_not_open",
     "failed to fill whole buffer",
     "Connection reset by peer (os error 104)",
     "Broken pipe (os error 32)",
+    "The pipe has been ended. (os error 109)",
+    "An existing connection was forcibly closed by the remote host. (os error 10054)",
 ];
+
+/// The error says that Oblivion stopped or was locked during a request.
+pub(crate) fn ended_by_stop(error: &str) -> bool {
+    ENDED_BY_LOCK.contains(&error)
+}
 
 fn attempt<C: Controller>(
     controller: &mut C,

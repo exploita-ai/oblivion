@@ -296,6 +296,9 @@ pub fn execute<R: Runtime>(
     if options.safe.is_some() && existing.is_none() {
         return Err("Safe not found. Create it explicitly with --name NAME.".into());
     }
+    if let Some(id) = existing.as_deref() {
+        state.require_no_password_recovery(id)?;
+    }
     if let Some(name) = options.name.as_deref()
         && state.find_safe(name)?.is_some()
     {

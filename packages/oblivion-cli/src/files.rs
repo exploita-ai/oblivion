@@ -303,13 +303,15 @@ impl<S: Copy> Target<S> {
 
 /// Answers to the end of an import when Oblivion stopped or was locked, or
 /// the Safe was closed, while it copied.
-const ENDED_BY_LOCK: [&str; 6] = [
+const ENDED_BY_LOCK: [&str; 8] = [
     "session_changed",
     "general_not_open",
     "general_not_writable",
     "failed to fill whole buffer",
     "Connection reset by peer (os error 104)",
     "Broken pipe (os error 32)",
+    "The pipe has been ended. (os error 109)",
+    "An existing connection was forcibly closed by the remote host. (os error 10054)",
 ];
 
 /// What to say when a stop, a lock or a closed Safe cut an import that did
