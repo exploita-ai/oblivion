@@ -405,7 +405,7 @@ fn status_counts_one_safe_and_a_pending_change_refuses_before_any_prompt() {
     let (_, output, _) = invoke(&mut runtime, &["status"]).unwrap();
     assert_eq!(
         String::from_utf8(output).unwrap(),
-        format!("{TRANSACTION}\tCompleted\t1 Safe\n")
+        format!("{TRANSACTION}\tCompleted\t1 Safe: GB\n")
     );
     let mut pending = state("persistent");
     pending["family_password_pending"] = json!([SAFE]);
@@ -435,4 +435,19 @@ fn a_locked_or_ram_only_oblivion_says_how_to_reach_password_changes() {
             .to_string()
             .contains("not in RAM-only or read-only mode")
     );
+}
+
+#[test]
+fn status_lists_unfinished_changes_first_with_their_safes() {
+    let mut done = entry("complete");
+    done["transaction"] = json!("0".repeat(32));
+    let mut pending = entry("pending");
+    pending["transaction"] = json!("f".repeat(32));
+    let listed = json!({"host_opening":HOST,"transactions":[done, pending]});
+    let mut runtime = Runtime::new(vec![state("persistent"), listed, current(HOST)]);
+    let (_, output, _) = invoke(&mut runtime, &["status"]).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let lines = output.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0], format!("{}\tNot finished\t1 Safe: GB", "f".repeat(32)));
+    assert_eq!(lines[1], format!("{}\tCompleted\t1 Safe: GB", "0".repeat(32)));
 }

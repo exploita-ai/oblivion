@@ -119,11 +119,24 @@ pub fn execute<R: Runtime>(
                     "No Safe password changes in progress or recorded."
                 )?;
             }
-            for entry in status.transactions {
+            // Changes that did not finish come first: they block their Safes.
+            let mut transactions = status.transactions;
+            transactions.sort_by_key(|entry| entry.outcome != family_rotation::Outcome::Pending);
+            for entry in transactions {
                 let count = entry.members.len();
+                let mut titles = entry
+                    .members
+                    .iter()
+                    .take(3)
+                    .map(|member| member.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if count > 3 {
+                    titles.push_str(&format!(" and {} more", count - 3));
+                }
                 writeln!(
                     output,
-                    "{}\t{}\t{count} {}",
+                    "{}\t{}\t{count} {}: {titles}",
                     entry.transaction,
                     label(entry.outcome),
                     if count == 1 { "Safe" } else { "Safes" }
