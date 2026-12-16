@@ -40,6 +40,9 @@ pub struct State<S> {
     /// Safes whose family password change did not finish.
     #[serde(default)]
     pub family_password_pending: Vec<String>,
+    /// Free bytes in the archive, reported while it is open for writing.
+    #[serde(default)]
+    pub available_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

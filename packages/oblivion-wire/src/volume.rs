@@ -5,6 +5,8 @@ use zeroize::Zeroizing;
 
 pub const MIB: u64 = 1024 * 1024;
 pub const MAX_MIB: u64 = 1024 * 1024;
+/// Free space the archive keeps after a Safe is created, imported or grown.
+pub const RESERVE_BYTES: u64 = 64 * MIB;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {

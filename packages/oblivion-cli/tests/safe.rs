@@ -507,3 +507,22 @@ fn a_safe_with_an_unfinished_password_change_is_refused_before_any_prompt() {
         assert!(output.is_empty());
     }
 }
+
+#[test]
+fn growth_without_room_for_the_copy_is_refused_before_the_password() {
+    let mut value = closed();
+    value["available_bytes"] = json!(2172_u64 * 1024 * 1024);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    assert_eq!(
+        safe::execute(
+            &mut runtime,
+            command(&["grow", "GB", "3584"]),
+            &mut Vec::new()
+        )
+        .unwrap_err()
+        .to_string(),
+        "Growing this Safe to 3584 MiB needs 3648 MiB free in the encrypted archive, because Oblivion keeps the old copy until the new one is checked, and 2172 MiB are free. Nothing was changed. Delete a Safe you no longer need, or choose a smaller size."
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty());
+}

@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub use oblivion_wire::volume::{MIB, MAX_MIB, Request, size};
-
-pub const RESERVE_BYTES: u64 = 64 * MIB;
+pub use oblivion_wire::volume::{MAX_MIB, MIB, RESERVE_BYTES, Request, size};
 
 pub fn growth(current: u64, mib: u64, available: u64) -> Result<u64, &'static str> {
     let target = size(mib)?;

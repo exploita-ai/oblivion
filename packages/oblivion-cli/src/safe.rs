@@ -218,6 +218,21 @@ pub fn execute<R: run::Runtime>(
             if active.is_some() {
                 return Err("Close the Safe before increasing its storage".into());
             }
+            // Growing writes an enlarged copy and keeps the original until the
+            // copy is verified, so the archive needs the whole new size free.
+            if let Some(available) = state.available_bytes {
+                let needed = mib
+                    .saturating_mul(volume::MIB)
+                    .saturating_add(volume::RESERVE_BYTES);
+                if available < needed {
+                    return Err(format!(
+                        "Growing this Safe to {mib} MiB needs {} MiB free in the encrypted archive, because Oblivion keeps the old copy until the new one is checked, and {} MiB are free. Nothing was changed. Delete a Safe you no longer need, or choose a smaller size.",
+                        needed / volume::MIB,
+                        available / volume::MIB
+                    )
+                    .into());
+                }
+            }
             // The Linux worker temporarily owns this slot's mapper and resize
             // VM. A closed target must not reuse another Safe's active slot.
             let slot = run::free_slot(runtime, &state)?;
