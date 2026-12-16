@@ -79,6 +79,8 @@ test.each([
   try {
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain(age ? "STATUS UNKNOWN" : "OFFLINE · NO NETWORK DEVICE")
+    // Without a network device a saved policy cannot apply now: say so.
+    expect(app.captureCharFrame().replace(/\s+/g, " ").includes("so it stays offline")).toBe(!age)
     if (reason) {
       expect(app.captureCharFrame()).toContain(`Unavailable: ${reason}`)
       await app.mockInput.pressEnter()

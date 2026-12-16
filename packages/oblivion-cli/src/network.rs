@@ -411,6 +411,16 @@ pub fn execute<R: run::Runtime>(
         )?;
         return Ok(1);
     }
+    // Saved, but this opening has no network device to use it.
+    if changed
+        && status.network_status.label == "OFFLINE · NO NETWORK DEVICE"
+        && !matches!(status.safe_access.current, Access::Offline)
+    {
+        writeln!(
+            diagnostics,
+            "This Safe was opened without a network device, so it stays offline. The new setting applies after you close it and open it online, for example with oblivion shell."
+        )?;
+    }
     Ok(0)
 }
 

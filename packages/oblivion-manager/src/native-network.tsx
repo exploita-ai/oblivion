@@ -302,7 +302,10 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
       submit={(values) => { void command(["network", "rule", ruleAction(), "--safe", props.safe, ruleTarget({ destination: values.destination, port: Number(values.port) })], "rules") }} /></Show>
     <Show when={view() === "forget" && forgetting()}>{(rule) => <FormView form={{ title: "Remove this rule?", description: `${ruleLabel(rule())} · ${ruleTarget(rule())}\n${rule().action === "allow" ? "In Strict, this Safe can no longer reach it." : "Open Internet can reach it again."}\nAgents running in this Safe lose their open connections while the rules change.`, fields: [], submit: "Remove rule", run: async () => {} }}
       cancel={() => setView("rules")} submit={() => { void command(["network", "rule", "remove", "--safe", props.safe, ruleTarget(rule())], "rules") }} />}</Show>
-    <Show when={view() === "policy"}><Menu title="Network access" description={`${props.name} · ${transportLabel()} · Applies to every agent in this Safe.`}
+    <Show when={view() === "policy"}><Menu title="Network access" description={`${props.name} · ${transportLabel()} · ${transportLabel() === "OFFLINE · NO NETWORK DEVICE"
+      // The policy is saved, but this opening has no network device to use it.
+      ? "Opened without a network device, so it stays offline: a new policy applies after you close this Safe and open it online."
+      : "Applies to every agent in this Safe."}`}
       toolbar={[{ title: "Change route", key: "T", run: () => { setView("transport"); void loadProfiles() } }, { title: "Edit rules", key: "E", run: openRules }, { title: "Refresh", key: "R", run: () => { void refresh() } }]}
       items={policies.map((policy, index) => ({ name: policy.name, description: policy.value === "strict" && allowed() ? `Only destinations with an allow rule. This Safe allows ${allowed()} destination${allowed() === 1 ? "" : "s"}; everything else is blocked. Press E to edit the rules.` : policy.description,
         disabled: unavailable(policy), badge: snapshot()?.safe_access.current === policy.value ? "Current" : undefined, action: "Apply policy", run: () => apply(index) }))}

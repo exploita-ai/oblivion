@@ -350,6 +350,11 @@ fn a_change_that_leaves_a_safe_without_a_connection_is_not_a_success() {
         assert_eq!(network::execute(&mut runtime, command, &mut vec![], &mut diagnostics).unwrap(), code);
         let diagnostics = String::from_utf8(diagnostics).unwrap();
         assert_eq!(diagnostics.contains("open it again"), code == 1);
+        // A Safe opened without a network device says the change waits.
+        assert_eq!(
+            diagnostics.contains("opened without a network device, so it stays offline"),
+            label == "OFFLINE · NO NETWORK DEVICE"
+        );
     }
 }
 
