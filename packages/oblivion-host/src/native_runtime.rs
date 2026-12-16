@@ -695,7 +695,17 @@ pub fn install(path: &Path) -> Result<()> {
     install_runtime(path, false, false)
 }
 pub fn update(path: &Path) -> Result<()> {
-    install_runtime(path, true, false)
+    // The command and the runtime image it starts change together. Updating
+    // only the image left the old command unable to start it ("Desktop binary
+    // and runtime image differ"), so an update installs the whole bundle.
+    require_desktop()?;
+    let root = directory()?;
+    if installed_settings(&root)?.is_none() && pending(&root)?.is_none() {
+        return Err("Oblivion is not installed yet. Run install.sh from the new folder.".into());
+    }
+    install_desktop(path)?;
+    println!("Oblivion updated. Encrypted data and runtime identity were preserved.");
+    Ok(())
 }
 pub fn deploy(path: &Path) -> Result<()> {
     install_runtime(path, true, true)
@@ -1827,19 +1837,25 @@ pub fn gc() -> Result<()> {
 /// boot activation are retryable; the encrypted persistence file is never copied
 /// into a release, replaced, or removed by this operation.
 pub fn install_bundle(path: &Path) -> Result<()> {
-    require_desktop()?;
-    let bundle = Bundle::read(path)?;
-    preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
-    let desktop = DesktopPaths::current()?;
-    let _installation = desktop.lock_installation()?;
-    publish_bundle(&directory()?, &socket_directory()?, &desktop, &bundle)?;
-    clients::ensure(&directory()?, clients::RETRY);
-    if desktop.manage_entry {
+    if install_desktop(path)?.manage_entry {
         eprintln!(
             "Development bundle installed. Run ~/.local/bin/oblivion; add ~/.local/bin to PATH if needed."
         );
     }
     Ok(())
+}
+
+/// Install a bundle's command and runtime image together, first install or update.
+fn install_desktop(path: &Path) -> Result<DesktopPaths> {
+    require_desktop()?;
+    let bundle = Bundle::read(path)?;
+    preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
+    let desktop = DesktopPaths::current()?;
+    let installation = desktop.lock_installation()?;
+    publish_bundle(&directory()?, &socket_directory()?, &desktop, &bundle)?;
+    clients::ensure(&directory()?, clients::RETRY);
+    drop(installation);
+    Ok(desktop)
 }
 
 fn publish_bundle(
