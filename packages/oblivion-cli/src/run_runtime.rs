@@ -294,6 +294,9 @@ pub fn execute<R: Runtime>(
         .transpose()?
         .flatten();
     if options.safe.is_some() && existing.is_none() {
+        if state.app_mode != AppMode::Persistent {
+            return Err(state.not_found().into());
+        }
         return Err("Safe not found. Create it explicitly with --name NAME.".into());
     }
     if let Some(id) = existing.as_deref() {

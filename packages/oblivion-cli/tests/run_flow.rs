@@ -492,3 +492,20 @@ fn a_proxy_for_a_safe_saved_offline_is_refused_before_anything_changes() {
     .unwrap();
     runtime.finished();
 }
+
+#[test]
+fn a_saved_safe_named_in_read_only_mode_says_it_needs_a_normal_unlock() {
+    let readonly = state("read-only");
+    let mut runtime = Runtime::new(vec![status(&readonly), status(&readonly)]);
+    let error = run::execute(
+        &mut runtime,
+        options(&["--safe", "research", "claude"]),
+        run::Context::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("Safe not found. Saved Safes cannot be used in RAM-only or read-only mode")
+    );
+}

@@ -199,3 +199,25 @@ fn status_reports_a_stopped_runtime_instead_of_starting_it() {
         json!({"runtime":"stopped"})
     );
 }
+
+#[test]
+fn ram_only_and_read_only_modes_say_that_saved_safes_need_a_normal_unlock() {
+    for mode in ["read-only", "ram-only"] {
+        let mut value = state();
+        value["app_mode"] = json!(mode);
+        value["sessions"] = json!([]);
+        value["session_titles"] = json!({});
+        value["open_sessions"] = json!([]);
+        value["agent_safes"] = json!([]);
+        let state = serde_json::from_value::<State<u8>>(value).unwrap();
+        assert_eq!(
+            state.safe("research").unwrap_err().to_string(),
+            "Safe not found. Saved Safes cannot be used in RAM-only or read-only mode: lock Oblivion, then unlock it normally. Here you can start a temporary Safe with oblivion run --ephemeral AGENT."
+        );
+    }
+    let state = serde_json::from_value::<State<u8>>(state()).unwrap();
+    assert_eq!(
+        state.safe("research").unwrap_err().to_string(),
+        "Safe not found"
+    );
+}

@@ -159,15 +159,29 @@ impl<S> State<S> {
         }
     }
 
-    /// The Safe a command names. A locked archive does not list its Safes, so
+    /// The Safe a command names. A locked archive does not list its Safes, and
+    /// RAM-only and read-only modes list only the Safes open in them, so
     /// saying that this one does not exist would be wrong.
     pub fn safe(&self, name: &str) -> Result<String> {
         if !self.app_open {
             return Err(self.closed().into());
         }
-        Ok(self.resolve_safe(name)?.ok_or("Safe not found")?)
+        Ok(self.resolve_safe(name)?.ok_or_else(|| self.not_found())?)
+    }
+
+    /// Why a named Safe is not among those this mode lists.
+    pub fn not_found(&self) -> String {
+        if self.app_mode == AppMode::Persistent {
+            "Safe not found".into()
+        } else {
+            format!("Safe not found. {SAVED_SAFES_CLOSED}")
+        }
     }
 }
+
+/// RAM-only and read-only modes neither list nor open the Safes saved in the
+/// archive.
+pub const SAVED_SAFES_CLOSED: &str = "Saved Safes cannot be used in RAM-only or read-only mode: lock Oblivion, then unlock it normally. Here you can start a temporary Safe with oblivion run --ephemeral AGENT.";
 
 pub fn status<C: Controller>(controller: &mut C) -> Result<State<C::Slot>> {
     status_at(controller, None)
@@ -285,9 +299,13 @@ pub fn execute<C: Controller>(
             }
             // Standard output stays empty for scripts; the person reads why.
             if state.safe_ids().is_empty() {
-                eprintln!(
-                    "No Safes yet. Create one with oblivion run --name NAME AGENT, for example oblivion run --name research --tor claude."
-                );
+                if state.app_mode == AppMode::Persistent {
+                    eprintln!(
+                        "No Safes yet. Create one with oblivion run --name NAME AGENT, for example oblivion run --name research --tor claude."
+                    );
+                } else {
+                    eprintln!("No Safe is open. {}", SAVED_SAFES_CLOSED);
+                }
             }
             for id in state.safe_ids() {
                 let name = state
