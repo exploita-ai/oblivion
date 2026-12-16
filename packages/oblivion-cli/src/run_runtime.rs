@@ -296,15 +296,13 @@ pub fn execute<R: Runtime>(
     if options.safe.is_some() && existing.is_none() {
         return Err("Safe not found. Create it explicitly with --name NAME.".into());
     }
-    if options
-        .name
-        .as_deref()
-        .map(|name| state.find_safe(name))
-        .transpose()?
-        .flatten()
-        .is_some()
+    if let Some(name) = options.name.as_deref()
+        && state.find_safe(name)?.is_some()
     {
-        return Err("A Safe with this name already exists".into());
+        return Err(format!(
+            "A Safe named {name} already exists. --name creates a new Safe; to use this one, run the same command with --safe {name}."
+        )
+        .into());
     }
     if let Some(opened) = state
         .open_sessions

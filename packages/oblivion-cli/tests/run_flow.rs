@@ -193,6 +193,23 @@ fn an_existing_safe_request_never_initializes_missing_encrypted_storage() {
 }
 
 #[test]
+fn a_new_safe_name_that_is_taken_says_how_to_use_that_safe() {
+    let mut runtime = Runtime::new(vec![status(&active()), status(&active())]);
+    assert_eq!(
+        run::execute(
+            &mut runtime,
+            options(&["--name", "GB", "codex"]),
+            run::Context::default()
+        )
+        .unwrap_err()
+        .to_string(),
+        "A Safe named GB already exists. --name creates a new Safe; to use this one, run the same command with --safe GB."
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty() && runtime.attached.is_none());
+}
+
+#[test]
 fn run_prepares_a_closed_root_safe_and_keeps_its_identity_when_retrying_a_slot() {
     let mut closed = active();
     closed["open_sessions"] = json!([]);
