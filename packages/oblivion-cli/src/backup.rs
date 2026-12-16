@@ -299,8 +299,11 @@ where
     C::Slot: Default,
 {
     let state = controller::status_at(controller, Some(Default::default()))?;
-    if !state.app_open || state.app_mode != controller::AppMode::Persistent {
-        return Err("Run oblivion unlock before using personal backups".into());
+    if !state.app_open {
+        return Err(state.closed().into());
+    }
+    if state.app_mode != controller::AppMode::Persistent {
+        return Err("Personal backups work only while Oblivion is unlocked normally, not in RAM-only or read-only mode.".into());
     }
     Ok(state)
 }

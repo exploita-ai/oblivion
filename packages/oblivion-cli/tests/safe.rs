@@ -392,7 +392,7 @@ fn grow_rejects_ineligible_storage_and_exhausted_slots_before_password_entry() {
         (active(), "Close the Safe before increasing its storage"),
         (
             readonly,
-            "Safe storage growth requires writable persistent storage",
+            "Safes can grow only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",
         ),
         (
             ram_child,

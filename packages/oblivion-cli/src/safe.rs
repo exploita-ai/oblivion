@@ -201,14 +201,18 @@ pub fn execute<R: run::Runtime>(
             Ok(0)
         }
         Action::Grow { mib, .. } => {
-            if state
-                .agent_safes
-                .iter()
-                .any(|safe| safe.id == id && safe.ephemeral)
+            if state.app_mode == AppMode::RamOnly
+                || state
+                    .agent_safes
+                    .iter()
+                    .any(|safe| safe.id == id && safe.ephemeral)
             {
                 return Err("RAM-only Safe storage cannot be grown. Create a Safe with sufficient capacity.".into());
             }
-            if state.app_mode != AppMode::Persistent || !state.sessions.contains(&id) {
+            if state.app_mode != AppMode::Persistent {
+                return Err("Safes can grow only while Oblivion is unlocked normally, not in RAM-only or read-only mode.".into());
+            }
+            if !state.sessions.contains(&id) {
                 return Err("Safe storage growth requires writable persistent storage".into());
             }
             if active.is_some() {

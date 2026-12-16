@@ -225,8 +225,11 @@ where
     R::Slot: Default,
 {
     let state = controller::status_at(runtime, Some(Default::default()))?;
-    if !state.app_open || state.app_mode != AppMode::Persistent {
-        return Err("Run oblivion unlock before sharing Safes".into());
+    if !state.app_open {
+        return Err(state.closed().into());
+    }
+    if state.app_mode != AppMode::Persistent {
+        return Err("Safes can be shared only while Oblivion is unlocked normally, not in RAM-only or read-only mode.".into());
     }
     if state.recovery_required {
         return Err("Complete recovery before sharing Safes".into());

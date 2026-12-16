@@ -896,3 +896,22 @@ fn full_import_reconciles_lost_commit_reply_without_a_second_copy_or_finish_requ
             .contains("it was not repeated")
     );
 }
+
+#[test]
+fn backups_outside_a_normal_unlock_say_how_to_reach_them() {
+    for (mode, message) in [
+        ("locked", "Oblivion is locked. Run oblivion unlock."),
+        (
+            "ram-only",
+            "Personal backups work only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",
+        ),
+        (
+            "read-only",
+            "Personal backups work only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",
+        ),
+    ] {
+        let mut runtime = Runtime::new(vec![state(mode)]);
+        let error = invoke(&mut runtime, &["status"]).unwrap_err();
+        assert_eq!(error.to_string(), message, "{mode}");
+    }
+}

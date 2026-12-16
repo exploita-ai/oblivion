@@ -424,3 +424,48 @@ fn reviewed_export_reopens_the_same_plan_and_publishes_only_after_all_releases()
         );
     }
 }
+
+#[test]
+fn sharing_outside_a_normal_unlock_says_how_to_reach_it() {
+    for (mode, message) in [
+        ("locked", "Oblivion is locked. Run oblivion unlock."),
+        (
+            "ram-only",
+            "Safes can be shared only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",
+        ),
+        (
+            "read-only",
+            "Safes can be shared only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",
+        ),
+    ] {
+        let scope = Scope::new();
+        let output = scope.0.join("research.oblivion-share");
+        let mut frontend = Frontend {
+            rpc: support::Runtime::new(vec![status(&state(mode))]),
+            root: scope.0.clone(),
+            output: output.clone(),
+            changed: false,
+            without_note: None,
+            choices: VecDeque::new(),
+            attached: 0,
+            confirmed: false,
+            first_plan: Arc::new(Mutex::new(None)),
+            payload_completed: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(AtomicUsize::new(0)),
+            lease_closed: Arc::new(AtomicBool::new(false)),
+            peers: vec![],
+        };
+        let command = share::parse(&[
+            "export".into(),
+            "--safe".into(),
+            "GB".into(),
+            output.to_str().unwrap().into(),
+        ])
+        .unwrap();
+        let error = share::run(&mut frontend, command, &mut Vec::new(), &mut Vec::new())
+            .unwrap_err();
+        assert_eq!(error.to_string(), message, "{mode}");
+        frontend.rpc.finished();
+        assert!(!output.exists());
+    }
+}
