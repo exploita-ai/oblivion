@@ -37,6 +37,9 @@ fn maintenance_success_requires_the_filesystem_to_fill_the_expanded_mapping() {
     assert!(!resized(2048 * MIB, 496 * MIB, 496 * MIB));
     assert!(!resized(2048 * MIB, 0, 0));
     assert!(!resized(2048 * MIB, 2032 * MIB, 2032 * MIB + 1));
+    // The last block group that resize2fs leaves out (W-401).
+    assert!(resized(658 * MIB, 642 * MIB, 640 * MIB));
+    assert!(!resized(2048 * MIB, 2032 * MIB, 2016 * MIB));
     assert!(
         Usage {
             capacity: 100,

@@ -207,10 +207,12 @@ fn run(
             };
             if let Some(launcher) = launcher {
                 // Like the manager's, these stay off the command line.
-                return Err(Command::new(launcher)
-                    .env(command::ARGUMENTS, serde_json::to_string(&args)?)
-                    .exec()
-                    .into());
+                let mut release = Command::new(launcher);
+                release.env(command::ARGUMENTS, serde_json::to_string(&args)?);
+                if oblivion_host::native_runtime::memory_warned() {
+                    release.env(oblivion_host::native_runtime::MEMORY_WARNED, "1");
+                }
+                return Err(release.exec().into());
             }
         }
         if let command::Command::Runtime(command) = &command {

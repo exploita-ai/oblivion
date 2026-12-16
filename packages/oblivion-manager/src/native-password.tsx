@@ -226,13 +226,14 @@ export function NativePassword(props: {
   // As oblivion safe password status: unfinished first, then newest first,
   // with the time of the last step in UTC (L-303).
   const recoveryEntries = () => [...status()?.transactions ?? []].sort((a, b) => Number(b.outcome === "pending") - Number(a.outcome === "pending") || (b.updated ?? -1) - (a.updated ?? -1))
-  const memberTitle = (member: { safe_id: string; title: string }) => props.known && !props.known.includes(member.safe_id) ? `${member.title} (deleted)` : member.title
+  const deleted = (id: string) => !!props.known && !props.known.includes(id)
+  const memberTitle = (member: { safe_id: string; title: string }) => deleted(member.safe_id) ? `${member.title} (deleted)` : member.title
   const items = () => page() === "recovery" ? recoveryEntries().map((entry) => ({
     name: `${changedAt(entry.updated)} · ${entry.transaction.slice(0, 8)}`, badge: label(entry.outcome), description: `Password change ${entry.transaction.slice(0, 8)}. For ${entry.members.map(memberTitle).join(", ")}.${entry.outcome === "pending" ? " Complete it or undo it." : ""}`, action: "Show Safes",
     run: () => { setTransaction(entry.transaction); setPage("members"); setSelected(0); setArea("list") },
   })) : shownMembers().map((member) => ({
-    name: memberTitle(member), badge: props.openIds.includes(member.safe_id) ? "Open · must close" : "Closed",
-    description: `Safe ${member.safe_id}\n${props.openIds.includes(member.safe_id) ? "Close this Safe before changing its password." : "Uses this password."}`, run: () => {},
+    name: memberTitle(member), badge: deleted(member.safe_id) ? "Deleted" : props.openIds.includes(member.safe_id) ? "Open · must close" : "Closed",
+    description: `Safe ${member.safe_id}\n${deleted(member.safe_id) ? "This Safe was deleted after the change." : props.openIds.includes(member.safe_id) ? "Close this Safe before changing its password." : "Uses this password."}`, run: () => {},
   }))
   const toolbar = () => page() === "members" ? [
     ...(current()?.outcome === "pending" ? [{ title: "Complete", key: "C", disabled: !!recoveryBlocked(), run: () => { void prepare("complete") } }, { title: "Undo", key: "B", disabled: !!recoveryBlocked(), run: () => { void prepare("rollback") } }] : []),
@@ -271,7 +272,7 @@ export function NativePassword(props: {
   return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
     <Show when={page() === "confirm" && confirmation()} fallback={<Menu title={page() === "recovery" ? "Password recovery" : page() === "members" ? `Password change · ${current() ? label(current()!.outcome) : "Unavailable"}` : "Change password"}
       description={page() === "recovery" ? "Password changes made in this archive. One that did not finish must be completed or undone."
-        : page() === "members" ? `${changedAt(current()?.updated)}. Safes in this change: ${shownMembers().length}. Keep them closed until it is finished.`
+        : page() === "members" ? `${changedAt(current()?.updated)}. Safes in this change: ${shownMembers().length}.${current()?.outcome === "pending" ? " Keep them closed until it is finished." : ""}`
         : `${props.safe?.name ?? "Choose a persistent Safe"} · ${pendingEntry() ? `A password change for the Safes listed here (${shownMembers().length}) did not finish. Open Recovery (T) to complete or undo it.`
           : plan() ? `The new password applies to every Safe listed here (${shownMembers().length}): this Safe and the ones created from it. Backups you exported keep their old password.`
           : familyOpen() ? "The new password applies to this Safe and the ones created from it. All of them must be closed to change it."

@@ -15,13 +15,15 @@ pub fn growth(current: u64, mib: u64, available: u64) -> Result<u64, &'static st
 }
 
 pub fn resized(target: u64, device: u64, filesystem: u64) -> bool {
-    // LUKS2 reserves its header; ext4 can leave a final partial block unused.
+    // LUKS2 reserves its header. resize2fs leaves out a last block group too
+    // small for its own tables: resize.py accepts exactly that gap, which
+    // stays under 13 MiB for any Safe filesystem (W-401).
     device > 0
         && device < target
         && target - device <= 32 * MIB
         && filesystem > 0
         && filesystem <= device
-        && device - filesystem < 4096
+        && device - filesystem < 16 * MIB
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

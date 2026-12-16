@@ -290,15 +290,30 @@ fn preflight_with(helper: &Path) -> Result<()> {
             }
         } else { "This Mac does not advertise the nested virtual machines required by Oblivion. Run oblivion-vm capabilities; hardware acceptance remains separate." }.into());
     }
-    // Installation and the first start both check; say it once.
+    // Installation and the first start both check; say it once, also when
+    // the packaged command hands over to the release it installed (L-402).
     #[cfg(target_os = "linux")]
     if let Some(warning) = memory_warning(&value["memory"]) {
-        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && std::env::var_os(MEMORY_WARNED).is_none()
+        {
             eprintln!("{warning}");
         }
     }
     Ok(())
+}
+
+/// Set for the release a packaged command hands over to, once that command
+/// has shown the swap warning.
+#[cfg(target_os = "linux")]
+pub const MEMORY_WARNED: &str = "OBLIVION_MEMORY_WARNED";
+#[cfg(target_os = "linux")]
+static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process has shown the swap warning.
+#[cfg(target_os = "linux")]
+pub fn memory_warned() -> bool {
+    WARNED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A plain warning when the controller's memory, with the keys of open Safes,

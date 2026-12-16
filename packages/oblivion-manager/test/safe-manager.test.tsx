@@ -597,3 +597,33 @@ test.each([[60, 20], [80, 24]])("a small terminal keeps header words apart and s
     await shown(app, "2 of 6 · ↑↓ for more")
   } finally { await app.dispose() }
 })
+
+test("a lock made elsewhere clears the result line of an earlier command", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const refreshed = Promise.withResolvers<void>()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, status: async () => {
+    const status = await fixture.status()
+    refreshed.resolve()
+    return status
+  }, run: async (_args, _report, explain) => {
+    explain?.("Oblivion: A new Safe needs 2112 MiB free in the encrypted archive and 264 MiB are free. (insufficient_space)")
+    return 1
+  } }} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await refreshed.promise
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("(insufficient_space)")
+    // Another terminal locks Oblivion (W-402).
+    await fixture.run(["lock"])
+    await app.mockInput.pressKey("r")
+    await Bun.sleep(0)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Unlock Oblivion")
+    expect(app.captureCharFrame()).not.toContain("(insufficient_space)")
+  } finally { await app.dispose() }
+})

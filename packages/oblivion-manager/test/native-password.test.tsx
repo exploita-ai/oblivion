@@ -351,6 +351,12 @@ test("password recovery lists unfinished changes first, then the newest, with UT
     expect(frame).toContain("Password change 44444444. For Unfinished.")
     for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
     await visible(app, "Password change 22222222. For Gone (deleted).")
+    // A finished change asks nothing of its Safes; a deleted one is not "Closed" (L-401).
+    await app.mockInput.pressEnter()
+    await visible(app, "Safes in this change: 1.")
+    expect(app.captureCharFrame()).not.toContain("Keep them closed")
+    expect(app.captureCharFrame()).toContain("Deleted")
+    expect(app.captureCharFrame()).not.toContain("Closed")
   } finally {
     app.renderer.destroy()
   }

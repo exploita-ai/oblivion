@@ -99,6 +99,8 @@ pub const NO_PUBLIC_IPV4: &str = "This proxy name leads only to a private, local
 /// The lookup of a proxy name failed. A computer without IPv6 may answer
 /// so for a name that has only IPv6 addresses, too (W-206).
 pub const NOT_FOUND: &str = "Could not find an IPv4 address for this proxy name. Nothing was changed. Check the name and this computer's connection: a name with only IPv6 addresses cannot be used. Or give the proxy's IPv4 address as a number.";
+/// A proxy name under a suffix kept for local or test use (W-206).
+pub const RESERVED_NAME: &str = "This proxy name ends in a name kept for local networks or tests, such as .local, .lan, .invalid or .example, so it cannot lead to a proxy on the internet. Nothing was changed. For a proxy on your local network, give its address as a number, as in socks5h://192.168.1.20:1080.";
 
 /// The public IPv4 address a proxy name leads to. Which addresses a name may
 /// use is Destination's rule; this only says why none was found.
@@ -152,9 +154,13 @@ impl Endpoint {
             .validate()?;
             return Ok(Self::Ip(endpoint));
         }
-        Ok(Self::Hostname(
-            Destination::new(host, port).map_err(|_| Self::INVALID)?,
-        ))
+        Ok(Self::Hostname(Destination::new(host, port).map_err(|error| {
+            if error == "reserved_destination" {
+                RESERVED_NAME
+            } else {
+                Self::INVALID
+            }
+        })?))
     }
 
     fn request(self, authentication: Option<Authentication>) -> Result<Request, &'static str> {
@@ -334,9 +340,21 @@ fn decode(value: &str) -> Result<Zeroizing<String>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_IPV4, NO_PUBLIC_IPV4, NOT_FOUND, Request, parse, read_piped};
+    use super::{NO_IPV4, NO_PUBLIC_IPV4, NOT_FOUND, RESERVED_NAME, Request, parse, read_piped};
     use oblivion_transport::Transport;
     use std::net::SocketAddr;
+
+    #[test]
+    fn a_reserved_proxy_name_is_named_as_such() {
+        // It is a hostname and port, so the generic sentence would be wrong (W-206).
+        for value in ["socks5h://nonexistent-host.invalid:1080", "proxy.lan:1080:user:pass"] {
+            assert_eq!(parse(value).err().map(|error| error.to_string()), Some(RESERVED_NAME.into()), "{value}");
+        }
+        assert_eq!(
+            parse("socks5h://bad_host.com:1080").err().map(|error| error.to_string()),
+            Some("Proxy endpoint must be an IPv4 address or hostname and port".into())
+        );
+    }
 
     #[test]
     fn provider_entry_resolves_only_the_proxy_and_pins_a_public_ipv4() {

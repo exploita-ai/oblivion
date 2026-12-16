@@ -212,12 +212,14 @@ fn repeated_start_or_cancel_returns_existing_terminal_attempt_without_new_work()
             response(Operation::ChildTaskStatus, terminal.to_string()),
         ]);
         let mut output = vec![];
-        child_task::execute(
+        let code = child_task::execute(
             &mut runtime,
             command(&[action, "GB", "--json"]),
             &mut output,
         )
         .unwrap();
+        // Nothing was cancelled, whatever the output form (W-403).
+        assert_eq!(code, if action == "cancel" { 1 } else { 0 });
         assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), terminal);
         assert!(runtime.events.is_empty());
         runtime.finished();

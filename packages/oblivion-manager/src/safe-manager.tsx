@@ -142,10 +142,13 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       const next = await props.runtime.status()
       if (stopped) return
       const closedByTimer = automaticallyClosed(state(), next)
+      // A lock or unlock made elsewhere ends the state an old result line
+      // describes (W-402).
+      const lockedElsewhere = !afterCommand && !!state() && state()!.app_open !== next.app_open
       setState(next)
       setHostReceived(performance.now())
       setError("")
-      if (notice() === notRunning) setNotice("")
+      if (notice() === notRunning || lockedElsewhere) setNotice("")
       // After a command of this manager, its own result line stays.
       if (closedByTimer && !afterCommand) setNotice(closedByTimer)
       // The cursor stays on the same Safe. When that Safe is gone, it stays
