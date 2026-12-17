@@ -386,6 +386,7 @@ fn export_messages_say_what_was_removed_and_what_is_left() {
             Leftovers {
                 unfinished,
                 finished,
+                discarded: 0,
             },
             &folder,
         )
@@ -406,6 +407,25 @@ fn export_messages_say_what_was_removed_and_what_is_left() {
     );
     assert!(!removed(0, 2).concat().contains("stopped"));
     assert_eq!(removed(2, 1).len(), 2);
+    // L-504: a discarded export is neither unfinished nor stopped.
+    let discarded = |discarded| {
+        leftovers_removed(
+            Leftovers {
+                discarded,
+                ..Leftovers::default()
+            },
+            &folder,
+        )
+    };
+    assert_eq!(
+        discarded(1),
+        ["Oblivion removed the record of an earlier export that was discarded."]
+    );
+    assert_eq!(
+        discarded(2),
+        ["Oblivion removed the records of 2 earlier exports that were discarded."]
+    );
+    assert!(!discarded(1).concat().contains("unfinished"));
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

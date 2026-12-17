@@ -2403,20 +2403,69 @@ pub fn ensure_status() -> Result<bool> {
 /// starting it: the answer its controller would give (L-107, M-104, W-303).
 pub use oblivion_wire::runtime_storage::Stopped;
 
+/// A stopped desktop runtime, found without starting it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StoppedRuntime {
+    /// What its storage holds. None: it could not be read or understood.
+    pub storage: Option<Stopped>,
+    /// It ended without the stop its supervisor records, as after kill -9,
+    /// and left what only oblivion runtime recover clears: no start, and so
+    /// no repair or unlock, succeeds before that (L-501).
+    pub recover: bool,
+}
+
+impl StoppedRuntime {
+    /// What it needs before Oblivion can unlock again, in order.
+    pub fn need(&self) -> Option<oblivion_cli::controller::Need> {
+        use oblivion_cli::controller::Need;
+        match (self.recover, self.storage) {
+            (true, Some(Stopped::NeedsRepair)) => Some(Need::RecoverThenRepair),
+            (true, _) => Some(Need::Recover),
+            (false, Some(Stopped::NeedsRepair)) => Some(Need::Repair),
+            (false, _) => None,
+        }
+    }
+}
+
 /// A stopped desktop runtime, found without starting it. Its archive and
 /// Safes live only in the running controller, so commands that only read can
 /// say that Oblivion is locked instead of starting it (L-107), that no
-/// archive exists yet, or that the archive needs a repair (M-104). The
-/// manager starts and keeps its runtime itself, so its commands never ask.
-pub fn stopped_desktop() -> Result<Option<Stopped>> {
-    if mode()? != Mode::Desktop || from_manager() {
+/// archive exists yet, that the archive needs a repair (M-104), or that
+/// oblivion runtime recover comes first (L-501). The manager starts and keeps
+/// its runtime itself, so its commands never ask.
+pub fn stopped_desktop() -> Result<Option<StoppedRuntime>> {
+    if from_manager() {
+        return Ok(None);
+    }
+    stopped_status()
+}
+
+/// The same for status, which only reports: the manager's status reads it
+/// too, so that it names the same step (L-502).
+pub fn stopped_status() -> Result<Option<StoppedRuntime>> {
+    if mode()? != Mode::Desktop {
         return Ok(None);
     }
     let settings = prepare_connection()?;
-    if !lifecycle::found_stopped(&settings)? {
+    let left = || sockets_left(&settings.control_socket);
+    let Some(recover) = lifecycle::found_stopped(&settings, left)? else {
         return Ok(None);
+    };
+    Ok(Some(StoppedRuntime {
+        storage: stopped_storage(&settings.disks[1].path),
+        recover,
+    }))
+}
+
+/// What a start says when the runtime ended without the stop its supervisor
+/// records, as after kill -9, and left what only oblivion runtime recover
+/// clears: that step first, then the repair its storage needs (L-501, M-104).
+/// Its supervisor is gone, so no backend keeps using the storage.
+fn stopped_unexpectedly(settings: &Settings) -> &'static str {
+    match stopped_storage(&settings.disks[1].path) {
+        Some(Stopped::NeedsRepair) => oblivion_cli::controller::RECOVER_THEN_REPAIR,
+        _ => oblivion_cli::controller::RECOVER_RUNTIME,
     }
-    Ok(stopped_storage(&settings.disks[1].path))
 }
 
 /// Reads the runtime's storage as its next start would find it: the ext4
@@ -2515,19 +2564,9 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
                 preflight()?;
                 bundle.verify_native()?;
                 verify_boot(&settings)?;
-                // Linux never silently adopts an old QMP/control socket. Recovery
-                // is an explicit command under both election and lifetime locks.
-                if backend() == "qemu-kvm"
-                    && [
-                        socket.clone(),
-                        sidecar(socket, ".qmp"),
-                        sidecar(socket, ".auth"),
-                        sidecar(socket, ".media"),
-                    ]
-                    .iter()
-                    .any(|path| fs::symlink_metadata(path).is_ok())
-                {
-                    return Err("Run oblivion runtime recover to inspect and remove disconnected runtime sockets".into());
+                // This start holds the backend lock: no backend runs.
+                if sockets_left(socket) {
+                    return Err(stopped_unexpectedly(&settings).into());
                 }
                 protect_from_backup(&settings.disks[1].path);
                 write_projection(&root, &settings)
@@ -2562,6 +2601,28 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The sockets the backend binds: its control socket and, on Linux, its QMP,
+/// auth and media sockets beside it.
+fn backend_sockets(socket: &Path) -> Vec<PathBuf> {
+    let mut sockets = vec![socket.to_owned()];
+    if backend() == "qemu-kvm" {
+        sockets.extend([".qmp", ".auth", ".media"].map(|suffix| sidecar(socket, suffix)));
+    }
+    sockets
+}
+
+/// Whether a backend that ended before its cleanup, as after kill -9, left
+/// sockets that no start adopts. Linux never silently adopts an old QMP or
+/// control socket: oblivion runtime recover removes them, under both election
+/// and lifetime locks (L-501). The macOS helper itself replaces a control
+/// socket whose listener is gone, under its exclusive runtime lock.
+fn sockets_left(socket: &Path) -> bool {
+    backend() == "qemu-kvm"
+        && backend_sockets(socket)
+            .iter()
+            .any(|path| fs::symlink_metadata(path).is_ok())
+}
+
 /// Explicitly recover sockets only after all owners and listeners have gone.
 pub fn recover() -> Result<()> {
     let settings = prepare_connection()?;
@@ -2571,17 +2632,7 @@ pub fn recover() -> Result<()> {
     if !try_lock(&startup)? || !try_lock(&running)? {
         return Err("runtime_still_running".into());
     }
-    let paths = if backend() == "qemu-kvm" {
-        vec![
-            settings.control_socket.clone(),
-            sidecar(&settings.control_socket, ".qmp"),
-            sidecar(&settings.control_socket, ".auth"),
-            sidecar(&settings.control_socket, ".media"),
-        ]
-    } else {
-        vec![settings.control_socket.clone()]
-    };
-    recover_sockets(&paths)?;
+    recover_sockets(&backend_sockets(&settings.control_socket))?;
     lifecycle::recovered(&settings)
 }
 
@@ -3862,6 +3913,10 @@ mod tests {
         assert_eq!(changed(&|disk| disk[1024 + 0x60] |= 0x4), repair);
         assert_eq!(changed(&|disk| disk[1024 + 0x66] |= 0x1), repair);
         assert_eq!(changed(&|disk| disk[1024 + 0xe8] = 1), repair);
+        // L-501: a start refused for what a killed runtime left names
+        // oblivion runtime recover first, then this repair.
+        let refused = || stopped_unexpectedly(&settings(&fixture.0));
+        assert_eq!(refused(), oblivion_cli::controller::RECOVER_THEN_REPAIR);
         // Other features say nothing about a repair.
         assert_eq!(changed(&|disk| disk[1024 + 0x64] |= 0x1), locked);
         // Another filesystem is not this runtime's storage.
@@ -3875,5 +3930,43 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert_eq!(stopped_storage(&link), None);
         assert_eq!(stopped_storage(&path), locked);
+        assert_eq!(refused(), oblivion_cli::controller::RECOVER_RUNTIME);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(refused(), oblivion_cli::controller::RECOVER_RUNTIME);
+    }
+
+    /// L-501: oblivion runtime recover comes before the repair, since the
+    /// repair starts the runtime; a stopped runtime that needs neither says
+    /// what its storage holds instead.
+    #[test]
+    fn a_stopped_runtime_needs_recover_before_its_repair() {
+        use oblivion_cli::controller::Need;
+        let need = |recover, storage| StoppedRuntime { storage, recover }.need();
+        for storage in [None, Some(Stopped::Locked), Some(Stopped::NoArchive)] {
+            assert_eq!(need(false, storage), None);
+            assert_eq!(need(true, storage), Some(Need::Recover));
+        }
+        let repair = Some(Stopped::NeedsRepair);
+        assert_eq!(need(false, repair), Some(Need::Repair));
+        assert_eq!(need(true, repair), Some(Need::RecoverThenRepair));
+    }
+
+    /// L-501: Linux refuses to start beside any socket its backend left,
+    /// and oblivion runtime recover removes the same ones. The macOS helper
+    /// replaces its own control socket, so it leaves nothing for recover.
+    #[test]
+    fn only_sockets_a_linux_backend_left_need_recover() {
+        let fixture = Fixture::new();
+        let socket = fixture.0.join("control.sock");
+        let linux = backend() == "qemu-kvm";
+        assert_eq!(backend_sockets(&socket).len(), if linux { 4 } else { 1 });
+        assert!(!sockets_left(&socket));
+        for path in backend_sockets(&socket) {
+            // A listener gone without its cleanup leaves its socket.
+            drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+            assert_eq!(sockets_left(&socket), linux);
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(!sockets_left(&socket));
     }
 }

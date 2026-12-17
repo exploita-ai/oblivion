@@ -230,3 +230,32 @@ test("Share all with one Safe counts it in the singular", async () => {
     expect(app.captureCharFrame()).not.toContain("All 1 persistent Safes")
   } finally { await app.dispose(); await rm(directory, { recursive: true }) }
 })
+
+// L-503: Include conversations is the manager's switch; the launcher's
+// --no-chats is not offered on this screen.
+test("an unreadable conversation names the manager's switch, not --no-chats, at 60x20 (L-503)", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const calls: string[][] = []
+  const runtime = { ...fixture, run: async (args: string[], report?: Parameters<typeof fixture.run>[1], explain?: (reason: string) => void) => {
+    calls.push(args)
+    if (args[0] !== "share") return fixture.run(args, report, explain)
+    explain?.("A saved conversation in this Safe could not be read, so nothing was shared. Your Safe is unchanged. Turn off Include conversations, or add --no-chats, to share only files. (unsupported_claude_format)")
+    return 1
+  } }
+  const app = await testRender(() => <SafeManager runtime={runtime} />, { width: 60, height: 20, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await visible(app, "Your Safes")
+    await app.mockInput.pressKey("s")
+    await reviewExport(app)
+    await app.mockInput.pressEnter()
+    await visible(app, "Share did not complete")
+    const deadline = performance.now() + 2000
+    while (!app.captureCharFrame().includes("unsupported_claude_format") && performance.now() < deadline) { await Bun.sleep(5); await app.renderOnce() }
+    const frame = app.captureCharFrame().replace(/\s+/g, " ")
+    expect(frame).toContain("Your Safe is unchanged. Turn off Include conversations to share only files.")
+    expect(frame).toContain("unsupported_claude_format)")
+    expect(frame).not.toContain("--no-chats")
+    expect(calls.filter((args) => args[0] === "share")).toHaveLength(1)
+  } finally { await app.dispose() }
+})

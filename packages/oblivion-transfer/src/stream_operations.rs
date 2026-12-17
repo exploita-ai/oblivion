@@ -123,6 +123,32 @@ pub(super) fn remove(root: &Directory, id: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// How many operations in an export inbox were discarded on request. Each
+/// left only its record, with the mark that lets status say it was removed.
+/// L-504: the next export must not call them unfinished.
+pub(super) fn discarded(root: &Directory) -> io::Result<usize> {
+    let Some(operations) = optional(root.directory("operations"))? else {
+        return Ok(0);
+    };
+    operations.require_private()?;
+    let mut ids = Vec::new();
+    operations.visit(|name| {
+        if let Some(name) = name.to_str().ok().filter(|name| validate_id(name).is_ok()) {
+            ids.push(name.to_owned());
+        }
+        Ok(())
+    })?;
+    Ok(ids
+        .iter()
+        .filter(|id| {
+            operations
+                .directory(id)
+                .and_then(|operation| operation.record("discarded", 0))
+                .is_ok()
+        })
+        .count())
+}
+
 fn read<T: serde::de::DeserializeOwned>(
     directory: &Directory,
     name: &str,

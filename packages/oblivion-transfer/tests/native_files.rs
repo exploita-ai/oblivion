@@ -729,7 +729,8 @@ fn the_next_export_removes_what_a_killed_export_left_and_says_how_many() {
         prepared.remove_leftovers().unwrap(),
         stream::Leftovers {
             unfinished: 2,
-            finished: 1
+            finished: 1,
+            discarded: 0
         }
     );
     assert!(!inbox.exists());
@@ -926,4 +927,80 @@ fn status_removes_only_the_records_of_an_export_it_finds_published() {
     );
     assert_eq!(status(&target).unwrap().state, State::Published);
     assert!(!target.0.join(".oblivion-transfers").exists());
+}
+
+#[test]
+fn the_next_export_counts_a_discarded_export_apart_from_unfinished_ones() {
+    // L-504: a discard the person ran keeps only the record that lets status
+    // say the export was removed. The next export removes it too, and does
+    // not call it an unfinished export.
+    use std::os::unix::fs::DirBuilderExt;
+    let private = |path: &std::path::Path| {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(path)
+            .unwrap()
+    };
+    let target = Tree::new();
+    let inbox = target.0.join(".oblivion-transfers");
+    // What an export killed while copying leaves: its record and staging.
+    private(&inbox);
+    stream::operations::begin(&inbox, &target.0, &context(Direction::Export)).unwrap();
+    private(&inbox.join(ID).join("files/project"));
+    fs::write(inbox.join(ID).join("files/project/note.txt"), b"CANARY_LEFT").unwrap();
+    let manage = |action| {
+        stream::operations::manage(
+            &inbox,
+            &target.0,
+            ID,
+            SAFE,
+            OPENING,
+            Direction::Export,
+            action,
+        )
+        .unwrap()
+    };
+    let stopped = manage(Action::Status);
+    assert!(stopped.state == State::Incomplete && stopped.can_discard);
+    assert_eq!(manage(Action::Discard).state, State::Discarded);
+    assert_eq!(manage(Action::Status).state, State::Discarded);
+    assert!(!contains(&inbox, b"CANARY_LEFT"));
+
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    let sender = export_source(sender, source(), |channel, selection| {
+        selection.send_data(channel).unwrap();
+        let _: oblivion_transfer::Receipt = read_message(channel, 1024).unwrap();
+        channel.write_all(b"copied\n").unwrap();
+    });
+    let prepared = stream::PreparedDownload::prepare(
+        channel(receiver),
+        &["workspace/project".into()],
+        &target.0,
+        Context {
+            id: "e".repeat(32),
+            ..context(Direction::Export)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        prepared.remove_leftovers().unwrap(),
+        stream::Leftovers {
+            unfinished: 0,
+            finished: 0,
+            discarded: 1
+        }
+    );
+    assert!(!inbox.exists());
+    let summary = prepared.summary().unwrap();
+    prepared
+        .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+        .unwrap()
+        .finish();
+    sender.join().unwrap();
+    assert_eq!(
+        fs::read(target.0.join("project/note.txt")).unwrap(),
+        b"original"
+    );
+    assert!(!inbox.exists());
 }

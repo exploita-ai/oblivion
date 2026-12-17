@@ -361,7 +361,8 @@ impl<T: Transport> PreparedDownload<T> {
     /// Remove what earlier exports to this folder left in .oblivion-transfers
     /// when a crash, a kill or a power loss stopped them, and say how many had
     /// finished: one stopped after its copy reached the folder leaves only
-    /// its records. Call it only after approval; receive does the same
+    /// its records. A discarded export leaves its record too, and is counted
+    /// apart (L-504). Call it only after approval; receive does the same
     /// without counting.
     pub fn remove_leftovers(&self) -> io::Result<Leftovers> {
         let inbox = match self.target.directory(INBOX) {
@@ -378,12 +379,15 @@ impl<T: Transport> PreparedDownload<T> {
             .iter()
             .filter(|id| validate_id(id).is_ok() && finished(&inbox, &self.target, id))
             .count();
+        let discarded = operations::discarded(&inbox)?;
         let removed = operations::remove_all(&inbox)?;
         remove_empty_inbox(&self.target, &inbox);
         let finished = finished.min(removed);
+        let discarded = discarded.min(removed - finished);
         Ok(Leftovers {
-            unfinished: removed - finished,
+            unfinished: removed - finished - discarded,
             finished,
+            discarded,
         })
     }
 
@@ -497,6 +501,8 @@ pub struct Leftovers {
     pub unfinished: usize,
     /// Exports whose copy is in the folder: they left only their records.
     pub finished: usize,
+    /// Exports discarded on request: they left only a record that says so.
+    pub discarded: usize,
 }
 
 /// A verified export, published in the destination. Its records stay, under

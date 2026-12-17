@@ -367,8 +367,6 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// What `status` says when the runtime is stopped. A status request only
-/// looks: it never starts the runtime, so it reports it as stopped.
 /// What a command that needs an open Oblivion says while it is locked.
 pub const LOCKED: &str = "Oblivion is locked. Run oblivion unlock.";
 /// The same before the first archive exists.
@@ -377,25 +375,77 @@ pub const NO_ARCHIVE: &str = "No encrypted archive yet. Run oblivion to create i
 /// a crash. A stopped runtime says it too, without starting (M-104).
 pub const REPAIR_BACKING: &str =
     "The encrypted archive needs a repair. Run oblivion repair-backing.";
+/// What every command says once the runtime ended without the stop its
+/// supervisor records, as after kill -9, and left what only oblivion runtime
+/// recover clears: no start, and so no repair or unlock, succeeds before it
+/// (L-501).
+pub const RECOVER_RUNTIME: &str = "Oblivion stopped unexpectedly. Run oblivion runtime recover.";
+/// The same while its storage also needs the repair, which starts the
+/// runtime and so comes second (M-104, L-501).
+pub const RECOVER_THEN_REPAIR: &str =
+    "Oblivion stopped unexpectedly. Run oblivion runtime recover, then oblivion repair-backing.";
 
-pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
-    if *command == Command::StatusJson {
-        writeln!(output, r#"{{"runtime":"stopped"}}"#)?;
-    } else {
-        writeln!(output, "Oblivion is not running. Run oblivion to start it.")?;
-    }
-    Ok(0)
+/// What a stopped runtime needs before Oblivion can unlock again, found
+/// without starting it (M-104, L-501).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Need {
+    /// oblivion runtime recover.
+    Recover,
+    /// oblivion repair-backing.
+    Repair,
+    /// Both, in this order.
+    RecoverThenRepair,
 }
 
-/// What `status` says when the runtime stopped with its storage needing a
-/// repair, as after a crash (M-104). Starting it would not unlock Oblivion,
-/// so status names the repair instead. The JSON stays the same: the manager
-/// reads it strictly and starts its runtime itself.
-pub fn stopped_needing_repair(command: &Command, output: &mut impl Write) -> Result<i32> {
-    if *command == Command::StatusJson {
-        return stopped(command, output);
+impl Need {
+    /// What a command that cannot start the runtime says.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Recover => RECOVER_RUNTIME,
+            Self::Repair => REPAIR_BACKING,
+            Self::RecoverThenRepair => RECOVER_THEN_REPAIR,
+        }
     }
-    writeln!(output, "Oblivion is not running. {REPAIR_BACKING}")?;
+
+    /// Its name in the JSON of status (L-502).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recover => "recover",
+            Self::Repair => "repair",
+            Self::RecoverThenRepair => "recover-then-repair",
+        }
+    }
+}
+
+/// What `status` says when the runtime is stopped. A status request only
+/// looks: it never starts the runtime, so it reports it as stopped.
+pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
+    stopped_needing(command, None, output)
+}
+
+/// The same when the stopped runtime needs a step before Oblivion can unlock,
+/// as after a crash: starting it as usual would fail, so status names that
+/// step (M-104, L-501). The JSON adds "needs" only then, and the manager reads
+/// it (L-502).
+pub fn stopped_needing(
+    command: &Command,
+    need: Option<Need>,
+    output: &mut impl Write,
+) -> Result<i32> {
+    match (*command == Command::StatusJson, need) {
+        (true, None) => writeln!(output, r#"{{"runtime":"stopped"}}"#)?,
+        (true, Some(need)) => writeln!(
+            output,
+            r#"{{"runtime":"stopped","needs":"{}"}}"#,
+            need.name()
+        )?,
+        (false, None) => writeln!(output, "Oblivion is not running. Run oblivion to start it.")?,
+        (false, Some(Need::Repair)) => {
+            writeln!(output, "Oblivion is not running. {REPAIR_BACKING}")?
+        }
+        // Stopped unexpectedly already says that it is not running.
+        (false, Some(need)) => writeln!(output, "{}", need.text())?,
+    }
     Ok(0)
 }
 

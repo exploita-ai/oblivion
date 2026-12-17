@@ -241,7 +241,8 @@ fn a_stopped_runtime_says_a_repair_is_needed_as_oblivion_safes_does() {
     let said = |command: Command| {
         let mut output = Vec::new();
         assert_eq!(
-            controller::stopped_needing_repair(&command, &mut output).unwrap(),
+            controller::stopped_needing(&command, Some(controller::Need::Repair), &mut output)
+                .unwrap(),
             0
         );
         String::from_utf8(output).unwrap()
@@ -250,10 +251,53 @@ fn a_stopped_runtime_says_a_repair_is_needed_as_oblivion_safes_does() {
         said(Command::Status),
         format!("Oblivion is not running. {safes}\n")
     );
-    // The manager reads this JSON strictly.
+    assert_eq!(controller::Need::Repair.text(), safes);
+    // L-502: the manager reads this JSON strictly, and names the repair.
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&said(Command::StatusJson)).unwrap(),
-        json!({"runtime":"stopped"})
+        json!({"runtime":"stopped","needs":"repair"})
+    );
+}
+
+#[test]
+fn a_runtime_that_stopped_unexpectedly_names_runtime_recover_first() {
+    // L-501: after kill -9 no start succeeds before oblivion runtime recover,
+    // so neither oblivion repair-backing nor oblivion unlock does. Status and
+    // every command name that step first.
+    let said = |command: Command, need| {
+        let mut output = Vec::new();
+        assert_eq!(
+            controller::stopped_needing(&command, Some(need), &mut output).unwrap(),
+            0
+        );
+        String::from_utf8(output).unwrap()
+    };
+    for (need, text, name) in [
+        (
+            controller::Need::Recover,
+            "Oblivion stopped unexpectedly. Run oblivion runtime recover.",
+            "recover",
+        ),
+        (
+            controller::Need::RecoverThenRepair,
+            "Oblivion stopped unexpectedly. Run oblivion runtime recover, then oblivion repair-backing.",
+            "recover-then-repair",
+        ),
+    ] {
+        assert_eq!(need.text(), text);
+        assert_eq!(said(Command::Status, need), format!("{text}\n"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&said(Command::StatusJson, need)).unwrap(),
+            json!({"runtime":"stopped","needs":name})
+        );
+    }
+    assert_eq!(
+        controller::RECOVER_RUNTIME,
+        controller::Need::Recover.text()
+    );
+    assert_eq!(
+        controller::RECOVER_THEN_REPAIR,
+        controller::Need::RecoverThenRepair.text()
     );
 }
 

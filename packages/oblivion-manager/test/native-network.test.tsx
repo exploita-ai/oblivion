@@ -250,6 +250,69 @@ test.each([[80, 24], [48, 24], [160, 50]])("an onion address blocked for want of
   } finally { await app.dispose() }
 })
 
+// L-503: the launcher's advice names options of its own command line; the
+// manager says it in its own words, and shows a sentence it does not know as
+// the launcher wrote it.
+test("a rule removed elsewhere and the rule limit are said in the manager's words at 60x20 (L-503)", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const safe = (await fixture.status()).sessions[0]!
+  await fixture.run(["safe", "open", safe])
+  await fixture.run(["network", "set", "--safe", safe, "--policy", "strict"])
+  await fixture.run(["network", "rule", "allow", "--safe", safe, "api.example.com:443"])
+  const commands: string[][] = []
+  let limit = 128
+  const runtime = { ...fixture, run: async (args: string[], report?: Parameters<typeof fixture.run>[1], explain?: (reason: string) => void) => {
+    commands.push(args)
+    if (args[1] === "rule" && args[2] === "remove") {
+      // Another terminal removed it first.
+      await fixture.run(args)
+      explain?.("This Safe has no rule for that destination and port. Run oblivion network rule list --safe SAFE to see its rules.")
+      return 1
+    }
+    if (args[1] === "rule" && args[2] === "allow") {
+      explain?.(`A Safe can have at most ${limit} network rules. Remove one with oblivion network rule remove, then retry.`)
+      return 1
+    }
+    return fixture.run(args, report, explain)
+  } }
+  const app = await testRender(() => <SafeManager runtime={runtime} />, { width: 60, height: 20, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await shows(app, "Your Safes")
+    await app.mockInput.pressKey("\x1b[20~")
+    await shows(app, "Network access")
+    await app.mockInput.pressKey("e")
+    await shows(app, "api.example.com:443")
+    await app.mockInput.pressEnter()
+    await shows(app, "Remove this rule?")
+    await app.mockInput.pressEnter()
+    await shows(app, "This rule is no longer there. It may have been removed elsewhere. The list of rules has been refreshed.")
+    // Back on the rules, as they are now.
+    await shows(app, "Network rules")
+    await hides(app, "api.example.com:443")
+    expect(app.captureCharFrame()).not.toContain("--safe")
+    expect(app.captureCharFrame()).toContain("Back Esc")
+    await app.mockInput.pressKey("a")
+    await shows(app, "Allow a destination")
+    await app.mockInput.typeText("api.example.org")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shows(app, "A Safe can have at most 128 network rules. Removing one on this page frees a place: press Esc for the list of rules.")
+    expect(app.captureCharFrame()).not.toContain("oblivion network rule remove")
+    expect(app.captureCharFrame()).toContain("Allow destination Enter")
+    // A sentence the manager does not know is shown as the launcher wrote it.
+    limit = 256
+    await app.mockInput.pressEnter()
+    await shows(app, "A Safe can have at most 256 network rules. Remove one with oblivion network rule remove, then retry.")
+    expect(commands.filter((args) => args[1] === "rule")).toEqual([
+      ["network", "rule", "remove", "--safe", safe, "api.example.com:443"],
+      ["network", "rule", "allow", "--safe", safe, "api.example.org:443"],
+      ["network", "rule", "allow", "--safe", safe, "api.example.org:443"],
+    ])
+  } finally { await app.dispose() }
+})
+
 test("internal proxy addresses never reach the launcher", async () => {
   const { fixture, safe, commands, run } = await openedFixture("open-internet")
   const app = await testRender(() => <NativeNetwork safe={safe} name="Research" open runtime={fixture} run={run} observed={() => {}} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })

@@ -5,7 +5,7 @@ import path from "node:path"
 import { testRender } from "@opentui/solid"
 import { ManualClock } from "@opentui/core/testing"
 import { SafeManager } from "../src/safe-manager"
-import { leaveManager, nativePreview, readNativeStatus, RuntimeStopped } from "../src/native-control"
+import { leaveManager, nativePreview, readNativeStatus, RuntimeStopped, type StoppedNeed } from "../src/native-control"
 
 test.each([[80, 24], [160, 50]])("existing Safe agents distinguish New conversation and native Continue latest at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {})
@@ -264,6 +264,66 @@ test("a refresh shows a stopped runtime locked and starts it only when asked", a
     await app.renderOnce()
     expect(commands).toEqual([["unlock"]])
     expect(app.captureCharFrame()).not.toContain("Oblivion is not running")
+  } finally { await app.dispose() }
+})
+
+// L-502: after a crash the launcher names what the stopped runtime needs, and
+// the parser stays strict about it.
+test.skipIf(process.platform === "win32")("a status request reports what a stopped runtime needs (L-502)", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "oblivion-stopped-needs-"))
+  try {
+    const launcher = path.join(root, "oblivion")
+    const status = async (json: string) => {
+      await writeFile(launcher, `#!/bin/sh\necho '${json}'\n`, { mode: 0o755 })
+      return readNativeStatus(launcher).then(() => undefined, (failure: unknown) => failure)
+    }
+    for (const needs of ["recover", "repair", "recover-then-repair"] as const) {
+      const failure = await status(JSON.stringify({ runtime: "stopped", needs }))
+      expect(failure).toBeInstanceOf(RuntimeStopped)
+      expect((failure as RuntimeStopped).needs).toBe(needs)
+    }
+    expect((await status('{"runtime":"stopped"}') as RuntimeStopped).needs).toBeUndefined()
+    for (const json of ['{"runtime":"stopped","needs":"reboot"}', '{"runtime":"stopped","needs":"repair","more":1}']) {
+      expect(await status(json)).not.toBeInstanceOf(RuntimeStopped)
+    }
+  } finally { await rm(root, { recursive: true }) }
+})
+
+// L-501, L-502: a runtime that stopped unexpectedly is shown locked with the
+// step it needs first: runtime recover, typed in a terminal, or the repair
+// the locked view offers. The note goes once a refresh finds it running.
+test("a refresh names what a runtime that stopped unexpectedly needs (L-502)", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  let needs: StoppedNeed | undefined
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, status: async () => {
+    if (needs) throw new RuntimeStopped(needs)
+    return fixture.status()
+  }, run: async () => { throw new Error("nothing starts the runtime here") } }} />, { width: 160, height: 30, kittyKeyboard: true, exitOnCtrlC: false })
+  const refreshed = async (next: StoppedNeed | undefined) => {
+    needs = next
+    await app.mockInput.pressKey("r")
+    await Bun.sleep(0)
+    await app.renderOnce()
+    return app.captureCharFrame()
+  }
+  try {
+    await app.renderOnce()
+    let frame = await refreshed("recover")
+    expect(frame).toContain("Oblivion stopped unexpectedly. Run oblivion runtime recover in a terminal, then press R.")
+    expect(frame).toContain("Unlock Oblivion")
+    expect(frame).not.toContain("Repair storage backing")
+    frame = await refreshed("recover-then-repair")
+    expect(frame).toContain("Oblivion stopped unexpectedly. Run oblivion runtime recover in a terminal, then press R to repair the storage backing.")
+    expect(frame).toContain("Repair storage backing")
+    frame = await refreshed("repair")
+    expect(frame).toContain("Oblivion stopped unexpectedly. Choose Repair storage backing to unlock it again.")
+    expect(frame).toContain("Repair storage backing")
+    expect(frame).not.toContain("Unlock Oblivion")
+    frame = await refreshed(undefined)
+    expect(frame).not.toContain("stopped unexpectedly")
+    expect(frame).toContain("Research")
   } finally { await app.dispose() }
 })
 
@@ -675,6 +735,44 @@ test("Choose an agent keeps every agent and its action at 60x20, and cuts the de
   } finally { await app.dispose() }
 })
 
+// M-503: at 40x20 the page of an existing Safe has a longer description and
+// a toolbar, so the description of each agent gives way; the rows and the
+// action line stay, for every agent. Two rows shorter, its page description
+// gives way too.
+test.each([["existing", 20], ["new", 20], ["existing", 18]] as const)("Choose an agent for an %s Safe keeps every row and the action line of each agent at 40x%i (M-503)", async (version, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 40, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    if (version === "existing") await app.mockInput.pressEnter()
+    else {
+      await app.mockInput.pressKey("n")
+      await shown(app, "Safe name")
+      await app.mockInput.typeText("Work")
+      await app.mockInput.pressEnter()
+      await app.mockInput.pressEnter()
+    }
+    await shown(app, "Choose an agent")
+    for (const [index, start] of ["Official Codex.", "Open the official Claude", "Open the official OpenCode"].entries()) {
+      if (index) await app.mockInput.pressArrow("down")
+      await shown(app, start)
+      // The description settles over a frame or two.
+      for (let frame = 0; frame < 3; frame++) { await Bun.sleep(5); await app.renderOnce() }
+      const frame = app.captureCharFrame()
+      for (const text of ["Codex", "Claude Code", "OpenCode 2", "New conversation Enter   Back Esc"]) expect(frame).toContain(text)
+      expect(footer(frame)).toEndWith("Lock Oblivion Ctrl+Q")
+      // A description is whole or ends with "…".
+      const whole = ["Its browser callback stays inside.", "npm (130 MB).", "inside this Safe."][index]!
+      if (version === "new" && height === 20) expect(frame.replace(/\s+/g, " ")).toContain(whole)
+      else expect(frame.replace(/\s+/g, " ").includes(whole) !== frame.includes("…")).toBe(true)
+    }
+    if (version === "existing") expect(app.captureCharFrame()).toContain("Continue latest C")
+    if (height === 18) expect(app.captureCharFrame()).toContain("Enter starts a new conversation. C …")
+  } finally { await app.dispose() }
+})
+
 test.each([[60, 20], [80, 24]])("New Safe shows its whole name field, actions and keys at %ix%i (W-225)", async (width, height) => {
   const { fixture, initial } = await sixSafes()
   const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
@@ -690,14 +788,91 @@ test.each([[60, 20], [80, 24]])("New Safe shows its whole name field, actions an
       expect(frame).toContain("Cancel Esc")
       expect(frame).toContain("Tab next · Shift+Tab previous · Enter continue")
       expect(footer(frame)).toEndWith("Lock Oblivion Ctrl+Q")
-      if (refused) expect(frame.replace(/\s+/g, " ")).toContain("Use 1–80 characters without leading or trailing spaces.")
+      if (refused) expect(frame.replace(/\s+/g, " ")).toContain("! Remove the spaces at the start or the end of the name.")
       else {
         // A refused name adds its reason; the field keeps its place.
         await app.mockInput.typeText(" Work")
         await app.mockInput.pressEnter()
-        await shown(app, "Use 1–80 characters")
+        await shown(app, "Remove the spaces at the start")
       }
     }
+  } finally { await app.dispose() }
+})
+
+// L-503: New Safe refuses, in its form, every name the launcher refuses as in
+// use, and no other: one Unicode spelling (NFC), case and spaces as typed, and
+// the full ID of another Safe.
+test.each([[60, 20], [80, 24]])("New Safe refuses a name in use in its form, before any command or password, at %ix%i (L-503)", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const status = await fixture.status()
+  const initial = { ...status, session_titles: { ...status.session_titles, [status.sessions[0]!]: "Café" } }
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => { commands.push(args); return 0 } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    for (const [typed, refusal] of [
+      ["Development", "! A Safe with this name already exists. Choose another name."],
+      // "Café" with a combining accent is the same name.
+      ["Cafe\u0301", "! A Safe with this name already exists. Choose another name."],
+      [status.sessions[1]!, "! This is the ID of another Safe. Choose another name."],
+    ] as const) {
+      await app.mockInput.typeText(typed)
+      await app.mockInput.pressEnter()
+      await shown(app, refusal)
+      expect(app.captureCharFrame()).toContain("New Safe")
+      expect(app.captureCharFrame()).toMatch(/└─+┘/)
+      expect(app.captureCharFrame()).toContain("Choose agent Enter")
+      expect(app.captureCharFrame()).not.toContain("--")
+      for (const _ of Array.from(typed)) await app.mockInput.pressBackspace()
+    }
+    expect(commands).toEqual([])
+    // Case counts: the launcher creates "development" next to "Development".
+    await app.mockInput.typeText("development")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    await app.mockInput.pressEnter()
+    expect(commands).toEqual([["run", "--name", "development", "codex"]])
+  } finally { await app.dispose() }
+})
+
+test("a name taken after the New Safe form is refused before the command, and the launcher's --name advice is never shown (L-503)", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  let current = initial
+  const commands: string[][] = []
+  const clock = new ManualClock()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, status: async () => current, run: async (args, _report, explain) => {
+    commands.push(args)
+    explain?.("A Safe named \"Fresh\" already exists. --name creates a new Safe; to use this one, run the same command with --safe \"Fresh\".")
+    return 1
+  } }} />, { width: 60, height: 20, clock, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    await app.mockInput.typeText("Fresh")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    // Another terminal names a Safe "Fresh" while the agents are listed.
+    current = { ...initial, session_titles: { ...initial.session_titles, [initial.sessions[1]!]: "Fresh" } }
+    clock.advance(5000)
+    await shown(app, "Unavailable: A Safe with this name already exists. Choose another name.")
+    await app.mockInput.pressEnter()
+    expect(commands).toEqual([])
+    // The launcher still refuses a name taken between this check and its own.
+    current = initial
+    clock.advance(5000)
+    await shown(app, "New conversation Enter")
+    await app.mockInput.pressEnter()
+    await shown(app, "A Safe with this name already exists, so no Safe was created. Press N to choose another name.")
+    expect(commands).toEqual([["run", "--name", "Fresh", "codex"]])
+    expect(app.captureCharFrame()).not.toContain("--")
   } finally { await app.dispose() }
 })
 

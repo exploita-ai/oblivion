@@ -112,7 +112,11 @@ pub fn run() -> Result<i32> {
                         Ok(Some(Stopped::NeedsRepair))
                     )
                 {
-                    return controller::stopped_needing_repair(&command, &mut std::io::stdout().lock());
+                    return controller::stopped_needing(
+                        &command,
+                        Some(controller::Need::Repair),
+                        &mut std::io::stdout().lock(),
+                    );
                 }
                 return controller::stopped(&command, &mut std::io::stdout().lock());
             }

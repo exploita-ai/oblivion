@@ -268,6 +268,25 @@ impl Registry {
         Ok(Some(lock))
     }
 
+    /// Whether the runtime ended inside a stop fence without the end its
+    /// supervisor records, as after kill -9: only oblivion runtime recover
+    /// lifts that fence, since no supervisor is left to (L-501). The caller
+    /// holds the lock.
+    fn fenced_without_supervisor(&self) -> Result<bool> {
+        let Some(current) = self.generation()? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            current.phase,
+            Phase::Quiescing | Phase::Recovery | Phase::StopRequested
+        ) && !current
+            .supervisor
+            .as_ref()
+            .map(identity::Identity::alive)
+            .transpose()?
+            .unwrap_or(false))
+    }
+
     fn active(&self) -> Result<Generation> {
         let previous = self.generation()?;
         if let Some(current) = &previous {
@@ -401,9 +420,25 @@ fn manager(
 }
 
 /// Whether the runtime is stopped, found without starting it or recording
-/// anything. A runtime that stops right after still lets a command start it.
-pub(super) fn found_stopped(settings: &Settings) -> Result<bool> {
-    Ok(Registry::new(settings)?.look(Duration::from_secs(10))?.is_none())
+/// anything: None while it runs. A runtime that stops right after still lets
+/// a command start it. Some(true) when no start can succeed before oblivion
+/// runtime recover: the runtime ended inside a stop fence, or `left` finds
+/// what its backend left behind (L-501).
+pub(super) fn found_stopped(
+    settings: &Settings,
+    left: impl FnOnce() -> bool,
+) -> Result<Option<bool>> {
+    let registry = Registry::new(settings)?;
+    if registry.look(Duration::from_secs(10))?.is_some() {
+        return Ok(None);
+    }
+    // Looked at again under the lock that every start takes, so that what is
+    // left is never a start that has just begun.
+    let _lock = registry.lock()?;
+    if registry.running()? {
+        return Ok(None);
+    }
+    Ok(Some(registry.fenced_without_supervisor()? || left()))
 }
 
 /// Returns false, and records nothing, when a look finds the runtime stopped.
@@ -426,6 +461,10 @@ pub(super) fn register(settings: &Settings, kind: Kind) -> Result<bool> {
             registry.settled(Duration::from_secs(15))?
         }
     };
+    // Its own texts would ask to stop a runtime that no longer runs.
+    if registry.fenced_without_supervisor()? {
+        return Err(super::stopped_unexpectedly(settings).into());
+    }
     let generation = registry.active()?;
     let process = identity::current()?;
     let directory = registry.root.join(&generation.id);
@@ -1746,6 +1785,52 @@ mod tests {
         assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)), "stop returned before owned backend exit: {early:?}");
         completion.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
         assert!(stop_disconnected(&fixture.settings(), &fixture.generation.id).unwrap());
+    }
+
+    /// L-501: a runtime whose supervisor ended without recording the stop,
+    /// as after kill -9, is found stopped. Inside a stop fence, or when its
+    /// backend left what oblivion runtime recover clears, it needs that
+    /// command first, and recover alone lifts the fence: no stop is asked of
+    /// a runtime that no longer runs.
+    #[test]
+    fn a_killed_runtime_is_found_stopped_and_needing_recover_only_when_it_does() {
+        let killed = |fixture: &Fixture| {
+            let mut supervisor = Client::new();
+            let identity = supervisor.identity();
+            supervisor.close();
+            let _lock = fixture.registry.lock().unwrap();
+            let mut generation = fixture.registry.generation().unwrap().unwrap();
+            generation.supervisor = Some(identity);
+            fixture.registry.save(&generation).unwrap();
+        };
+        let fixture = Fixture::new(Phase::Ready);
+        let found = |left: bool| found_stopped(&fixture.settings(), move || left).unwrap();
+        // Its supervisor runs: nothing is said, and nothing left is looked at.
+        assert_eq!(
+            found_stopped(&fixture.settings(), || unreachable!()).unwrap(),
+            None
+        );
+        killed(&fixture);
+        assert!(!fixture.registry.fenced_without_supervisor().unwrap());
+        assert_eq!(found(false), Some(false));
+        assert_eq!(found(true), Some(true));
+        for phase in [Phase::Quiescing, Phase::Recovery, Phase::StopRequested] {
+            let fixture = Fixture::new(phase);
+            killed(&fixture);
+            assert!(fixture.registry.fenced_without_supervisor().unwrap());
+            assert_eq!(
+                found_stopped(&fixture.settings(), || false).unwrap(),
+                Some(true)
+            );
+            recovering(&fixture.settings()).unwrap();
+            recovered(&fixture.settings()).unwrap();
+            assert!(!fixture.registry.fenced_without_supervisor().unwrap());
+            assert_eq!(
+                found_stopped(&fixture.settings(), || false).unwrap(),
+                Some(false)
+            );
+            assert_ne!(fixture.registry.active().unwrap().id, fixture.generation.id);
+        }
     }
 
     #[test]

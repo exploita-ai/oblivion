@@ -432,7 +432,7 @@ pub fn export_interrupted(
 
 /// What an export removed of what earlier exports left in its folder. One
 /// killed after its copy reached the folder had finished: only its working
-/// files were left.
+/// files were left. One discarded left only its record.
 pub fn leftovers_removed(
     leftovers: oblivion_transfer::stream::Leftovers,
     destination: &std::path::Path,
@@ -466,6 +466,17 @@ pub fn leftovers_removed(
         lines.push(format!(
             "Oblivion removed the working files of {} that had finished.",
             earlier(leftovers.finished)
+        ));
+    }
+    // L-504: a discard the person ran left only its record. It was no
+    // unfinished export.
+    if leftovers.discarded > 0 {
+        let one = leftovers.discarded == 1;
+        lines.push(format!(
+            "Oblivion removed the {} of {} that {} discarded.",
+            if one { "record" } else { "records" },
+            earlier(leftovers.discarded),
+            if one { "was" } else { "were" },
         ));
     }
     lines

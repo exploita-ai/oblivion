@@ -6,7 +6,7 @@ import { BusyModal } from "./busy-modal"
 import { Menu, type MenuItem } from "./menu"
 import { FormView } from "./form"
 import { palette, theme } from "./theme"
-import { capacity, nativeStatus, RuntimeStopped, stoppedStatus, type NativeOverlay, type NativeRuntime, type NativeStatus } from "./native-control"
+import { capacity, nativeStatus, RuntimeStopped, stoppedStatus, type NativeOverlay, type NativeRuntime, type NativeStatus, type StoppedNeed } from "./native-control"
 import { NativeNetwork, NativeNetworkIndicator, NativeSystem, scopedNetworkObservation, type NetworkObservation } from "./native-network"
 import { NativeFiles } from "./native-files"
 import { createFileTransfers } from "./native-file-transfers"
@@ -34,7 +34,44 @@ const pages = [
   { title: "System", id: "system" as const, key: "F3" },
 ]
 
+// White space at either end of a Safe name, as the launcher trims it: the
+// Unicode White_Space characters. JavaScript's trim also removes U+FEFF,
+// which the launcher keeps in a name (L-503).
+const edgeSpace = /^[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$/
+
+// The launcher's reason for a failed command, in the manager's words where it
+// names options that only a command line types. Each sentence is found by a
+// stable part of it; a sentence that changes is shown as the launcher wrote it.
+// Sentences that name a command stay: this is a terminal, and the command is a
+// next step (L-503).
+function ownWords(args: string[], reason: string) {
+  // A Safe with this name appeared after the New Safe form checked it.
+  if (args[0] === "run" && args.includes("--name") && reason.includes("--name creates a new Safe")) return "A Safe with this name already exists, so no Safe was created. Press N to choose another name."
+  // The Network page then shows the rules again, refreshed.
+  if (args[0] === "network" && args[1] === "rule" && reason.includes("has no rule for that destination and port")) return "This rule is no longer there. It may have been removed elsewhere. The list of rules has been refreshed."
+  if (args[0] === "network" && args[1] === "rule" && reason.includes("at most 128 network rules")) return "A Safe can have at most 128 network rules. Removing one on this page frees a place: press Esc for the list of rules."
+  // Include conversations is the manager's own switch; --no-chats is not.
+  if (args[0] === "share") return reason.replace(", or add --no-chats,", "")
+  return reason
+}
+
 const notRunning = "Oblivion is not running. Choose an option to start it again."
+// What a stopped runtime needs before it can unlock, as after a crash, in the
+// manager's words. It offers the repair itself; runtime recover is typed in a
+// terminal, and no start succeeds before it (L-501, L-502).
+const stoppedNeeding: Record<StoppedNeed, string> = {
+  repair: "Oblivion stopped unexpectedly. Choose Repair storage backing to unlock it again.",
+  recover: "Oblivion stopped unexpectedly. Run oblivion runtime recover in a terminal, then press R.",
+  "recover-then-repair": "Oblivion stopped unexpectedly. Run oblivion runtime recover in a terminal, then press R to repair the storage backing.",
+}
+const stoppedNotices = [notRunning, ...Object.values(stoppedNeeding)]
+// The same before the manager has seen any state, when it has no locked view
+// to offer: the steps are the launcher's.
+const stoppedNeedingCommand: Record<StoppedNeed, string> = {
+  repair: "Oblivion stopped unexpectedly. Leave the manager and run oblivion repair-backing.",
+  recover: "Oblivion stopped unexpectedly. Leave the manager and run oblivion runtime recover.",
+  "recover-then-repair": "Oblivion stopped unexpectedly. Leave the manager and run oblivion runtime recover, then oblivion repair-backing.",
+}
 // Pages opened for one Safe. They keep that Safe by its ID: when it leaves the
 // catalog they say so, and never move to another Safe.
 const targetPages = ["inspect", "task", "network", "files", "rename", "grow", "password", "backups"]
@@ -90,13 +127,24 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   const selectedId = () => page() === "safes" ? safeIds()[selected()] : undefined
   const safe = () => selectedId() ?? context()
   const safeTitle = () => safe() ? state()?.session_titles[safe()!] ?? `Safe ${safe()!.slice(0, 8)}` : "Choose a Safe"
-  // Each problem with a new Safe name, said before the form closes.
-  const renameProblem = (value: string) => !value ? "Enter a name."
-    : value.trim() !== value ? "Remove the spaces at the start or the end of the name."
-    : Array.from(value).length > 80 || Buffer.byteLength(value) > 256 ? "Use at most 80 characters."
-    : /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Remove control and text-direction characters from the name."
-    : Object.entries(state()?.session_titles ?? {}).some(([id, title]) => id !== safe() && title.normalize("NFC") === value.normalize("NFC")) ? "A Safe with this name already exists. Choose another name."
-    : undefined
+  // Each problem with the name of a new or renamed Safe, said in its form
+  // before any command or password. The rules are the launcher's, so the
+  // form refuses exactly what it would: 1 to 80 characters in at most 256
+  // bytes, no white space at either end, no control or text-direction
+  // characters, and not the name or full ID of another Safe it can name.
+  // Names are compared in one Unicode spelling (NFC); case and inner spaces
+  // count, as for the launcher (L-503).
+  const nameProblem = (value: string, except?: string) => {
+    const others = [...new Set([...state()?.sessions ?? [], ...active().flatMap((opened) => opened.id ? [opened.id] : []),
+      ...state()?.agent_safes.filter((entry) => entry.ephemeral).map((entry) => entry.id) ?? []])].filter((id) => id !== except)
+    return !value ? "Enter a name."
+      : edgeSpace.test(value) ? "Remove the spaces at the start or the end of the name."
+      : Array.from(value).length > 80 || Buffer.byteLength(value) > 256 ? "Use at most 80 characters."
+      : /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Remove control and text-direction characters from the name."
+      : others.includes(value) ? "This is the ID of another Safe. Choose another name."
+      : others.some((id) => state()?.session_titles[id]?.normalize("NFC") === value.normalize("NFC")) ? "A Safe with this name already exists. Choose another name."
+      : undefined
+  }
   // A size that is not larger is refused here, before the password is asked.
   const growProblem = (value: string) => {
     const current = safe() ? state()?.session_sizes?.[safe()!] : undefined
@@ -175,7 +223,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       setState(next)
       setHostReceived(performance.now())
       setError("")
-      if (notice() === notRunning || lockedElsewhere) setNotice("")
+      if (stoppedNotices.includes(notice()) || lockedElsewhere) setNotice("")
       // After a command of this manager, its own result line stays.
       if (closedByTimer && !afterCommand) setNotice(closedByTimer)
       // The cursor stays on the same Safe. When that Safe is gone, it stays
@@ -196,15 +244,15 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       // what starts it again: Unlock, storage setup or ephemeral mode.
       if (failure instanceof RuntimeStopped && state()) {
         if (stopped) return
-        setState(stoppedStatus(state()!))
+        setState(stoppedStatus(state()!, failure.needs))
         setHostReceived(performance.now())
         setObserved(undefined)
         setError("")
-        setNotice(notRunning)
+        setNotice(failure.needs ? stoppedNeeding[failure.needs] : notRunning)
         return
       }
       awaitingInitialRetry = !state()
-      if (!stopped) setError(failure instanceof RuntimeStopped ? "Oblivion is not running. Leave the manager and run oblivion to start it."
+      if (!stopped) setError(failure instanceof RuntimeStopped ? failure.needs ? stoppedNeedingCommand[failure.needs] : "Oblivion is not running. Leave the manager and run oblivion to start it."
         : "The Oblivion runtime is unavailable. In Safes, press R to retry.")
     } finally {
       refreshInFlight = false
@@ -248,7 +296,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         : agentStartup() === "ephemeral-storage-full" ? "RAM-only storage is full. Close an unused RAM-only Safe and retry."
         : args[0] === "repair-backing" ? "Storage backing repair could not be confirmed."
         : code === 130 && args[1] === "delete" ? "Cancelled. The Safe is unchanged."
-        : reason ?? `The command ended with status ${code}.`)
+        : reason ? ownWords(args, reason) : `The command ended with status ${code}.`)
       else if (message) setNotice(message)
       return code
     } catch {
@@ -471,7 +519,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       name: agent.name,
       description: agent.description,
       action: "New conversation",
-      disabled: target() ? openingBlocked(target()!) : undefined,
+      // A name taken after the New Safe form checked it is refused here too.
+      disabled: target() ? openingBlocked(target()!) : safeName() ? nameProblem(safeName()!) : undefined,
       run: () => { void execute(["run", ...(target() ? ["--safe", target()!] : safeName() ? ["--name", safeName()!] : []), ...(ephemeral() ? ["--ephemeral"] : []), agent.id]) },
     }))
     if (!state()?.app_open) return [
@@ -604,7 +653,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
           const alreadyOpen = args[0] === "safe" && args[1] === "open" && (props.overlay || selectedOpen())
           return await execute(alreadyOpen ? [...args, "--already-open"] : args, undefined, false) === 0
         }} back={() => props.overlay ? void leave() : section("safes")} />}</Show>
-      <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? renameProblem(value) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
+      <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? nameProblem(value, safe()) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
       <Show when={vanished() && ["network", "files", "rename", "grow"].includes(page())}><FormView form={{ title: `Safe ${context()!.slice(0, 8)} is not available`, description: `${gone()}\nNothing on this page can act on another Safe.`, fields: [], submit: "Back to Safes", run: async () => {} }}
         cancel={() => section("safes")} submit={() => section("safes")} /></Show>
       <Show when={vanished() && ["password", "backups"].includes(page())}><text flexShrink={0} fg={theme.feedback.warning}>{gone()}</text></Show>
@@ -615,7 +664,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         choose={(index) => { const item = items()[index]; if (item && !item.disabled) item.run() }}
         toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}
         empty="No Safes yet. Press N to create your first Safe." back={page() !== "safes" ? () => { if (page() === "agents") { backFromAgents(); return }; section("safes") } : undefined} />}>
-        <FormView form={{ title: "New Safe", description: "Files and logins in this Safe are encrypted with its own password. Choose a name now; the terminal then asks for the password.", submit: "Choose agent", fields: [{ id: "name", label: "Safe name", validate: (value) => value.trim() !== value || !value || Array.from(value).length > 80 || Buffer.byteLength(value) > 256 || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value) ? "Use 1–80 characters without leading or trailing spaces." : undefined }], run: async () => {} }}
+        <FormView form={{ title: "New Safe", description: "Files and logins in this Safe are encrypted with its own password. Choose a name now; the terminal then asks for the password.", submit: "Choose agent", fields: [{ id: "name", label: "Safe name", validate: (value) => nameProblem(value) }], run: async () => {} }}
           cancel={() => { setPage("safes"); setSelected(0) }} submit={(values) => chooseAgent(undefined, false, values.name)} />
       </Show>
       </Show>

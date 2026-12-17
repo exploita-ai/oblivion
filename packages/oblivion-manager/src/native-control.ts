@@ -132,26 +132,35 @@ export function statusReader(read: (initial: boolean) => Promise<NativeStatus>) 
   }
 }
 
+/** What a stopped runtime needs before Oblivion can unlock again, as after a
+ * crash: oblivion runtime recover, a repair of the storage backing, or both in
+ * this order. The launcher names it only when one is needed (L-502). */
+const stoppedNeed = z.enum(["recover", "repair", "recover-then-repair"])
+export type StoppedNeed = z.infer<typeof stoppedNeed>
+
 /** A status request never starts the runtime. When it is stopped, the
  * launcher says so instead of printing the state. */
 export class RuntimeStopped extends Error {
-  constructor() { super("Oblivion is not running.") }
+  constructor(readonly needs?: StoppedNeed) { super("Oblivion is not running.") }
 }
 
-const stoppedRuntime = z.object({ runtime: z.literal("stopped") }).strict()
+const stoppedRuntime = z.object({ runtime: z.literal("stopped"), needs: stoppedNeed.optional() }).strict()
 
 export async function readNativeStatus(launcher: string, timeout = 10_000) {
   const value = await readNativeJson(launcher, ["status", "--json"], timeout)
-  if (stoppedRuntime.safeParse(value).success) throw new RuntimeStopped()
+  const stopped = stoppedRuntime.safeParse(value)
+  if (stopped.success) throw new RuntimeStopped(stopped.data.needs)
   return nativeStatus.parse(value)
 }
 
 /** A stopped runtime has every Safe and the archive locked. What the manager
  * last saw of the archive itself stays: whether it exists, and its recovery
- * state, decide how it can start again. */
-export function stoppedStatus(last: NativeStatus): NativeStatus {
+ * state, decide how it can start again. A repair the launcher names is
+ * offered too (L-502). */
+export function stoppedStatus(last: NativeStatus, needs?: StoppedNeed): NativeStatus {
   return {
     ...last, app_open: false, app_mode: "locked", general_open: false, general_readonly: false,
+    backing_recovery_required: last.backing_recovery_required || needs === "repair" || needs === "recover-then-repair",
     idle_lock: { ...last.idle_lock, host: null, safes: [] },
     family_password_pending: [], sessions: [], safe_parents: [], agent_safes: [], session_titles: {}, open_sessions: [],
     session_sizes: undefined, network_status: undefined, egress: undefined, network_policy: undefined,

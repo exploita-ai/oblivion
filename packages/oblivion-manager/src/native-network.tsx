@@ -135,6 +135,9 @@ export function NativeNetwork(props: { safe: string; name: string; open: boolean
     setWorking(true)
     try {
       if (await props.run(args)) { setView(next); await refresh(); if (next === "rules") await loadRefused() }
+      // A rule that could not be removed, for example one already removed
+      // elsewhere: the rules are shown again as they are now (L-503).
+      else if (args[1] === "rule" && args[2] === "remove") { setView("rules"); await refresh(); await loadRefused() }
     } finally { setWorking(false) }
   }
   const change = (args: string[]) => command(["network", "set", "--safe", props.safe, ...args], "policy")

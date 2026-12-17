@@ -83,20 +83,20 @@ fn observe_status(status: &controller::Command) -> oblivion_cli::controller::Res
     }
 }
 
-/// What status says about a stopped runtime. After a crash its storage needs
-/// a repair before Oblivion can unlock, and status says so without starting
-/// it, as the commands that only read do (M-104). If the storage cannot be
-/// read, "not running" is still true and is all it says.
+/// What status says about a stopped runtime. After a crash Oblivion cannot
+/// unlock before oblivion runtime recover, a repair of its storage, or both,
+/// and status names them without starting it, as the commands that only read
+/// do (M-104, L-501). Its JSON names them too, for the manager (L-502). If
+/// none can be found, "not running" is still true and is all it says.
 fn report_stopped(
     status: &controller::Command,
     output: &mut impl Write,
 ) -> oblivion_cli::controller::Result<i32> {
-    match oblivion_host::native_runtime::stopped_desktop() {
-        Ok(Some(oblivion_host::native_runtime::Stopped::NeedsRepair)) => {
-            controller::stopped_needing_repair(status, output)
-        }
-        _ => controller::stopped(status, output),
-    }
+    let need = oblivion_host::native_runtime::stopped_status()
+        .ok()
+        .flatten()
+        .and_then(|stopped| stopped.need());
+    controller::stopped_needing(status, need, output)
 }
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -292,13 +292,18 @@ fn run(
             _ if only_reads(&command) => {
                 use oblivion_host::native_runtime::Stopped;
                 // The texts of a running controller's State::closed, which
-                // oblivion safes prints (L-107, M-104).
-                match oblivion_host::native_runtime::stopped_desktop()? {
-                    Some(Stopped::NeedsRepair) => return Err(controller::REPAIR_BACKING.into()),
-                    Some(Stopped::Locked) => return Err(controller::LOCKED.into()),
-                    Some(Stopped::NoArchive) => return Err(controller::NO_ARCHIVE.into()),
-                    None if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
-                    None => oblivion_host::native_runtime::ensure()?,
+                // oblivion safes prints (L-107, M-104). After kill -9 no start
+                // succeeds before oblivion runtime recover, so that comes
+                // first (L-501).
+                let stopped = oblivion_host::native_runtime::stopped_desktop()?;
+                match stopped.map(|stopped| (stopped.need(), stopped.storage)) {
+                    Some((Some(need), _)) => return Err(need.text().into()),
+                    Some((None, Some(Stopped::Locked))) => return Err(controller::LOCKED.into()),
+                    Some((None, Some(Stopped::NoArchive))) => {
+                        return Err(controller::NO_ARCHIVE.into());
+                    }
+                    _ if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
+                    _ => oblivion_host::native_runtime::ensure()?,
                 }
             }
             _ if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,

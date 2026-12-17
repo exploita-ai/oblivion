@@ -15,7 +15,7 @@ use serde_json::json;
 use std::fs::File;
 use std::io::IsTerminal;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -282,8 +282,11 @@ enum Copied {
     /// An export keeps its records until the command can report it complete.
     Exported(Received),
     Cancelled,
-    /// A signal stopped an export after approval.
-    Stopped,
+    /// A signal stopped the copy after approval. `finishing`: an import had
+    /// sent every byte, so the Safe may have finished it (L-505).
+    Stopped {
+        finishing: bool,
+    },
 }
 
 static STOP_PIPE: AtomicI32 = AtomicI32::new(-1);
@@ -357,6 +360,34 @@ impl StopSignals {
     }
 }
 
+/// L-505: the stop signals of a copy at a terminal, held from its start until
+/// its outcome is printed, and put back on every way out of the command. A
+/// signal then stops the copy, or cancels it before approval, instead of
+/// ending the process with no word about the record it left.
+struct HeldSignals(Option<StopSignals>);
+
+impl HeldSignals {
+    fn held(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn requested(&self) -> bool {
+        self.0.as_ref().is_some_and(StopSignals::requested)
+    }
+
+    fn watch(&self) -> std::io::Result<Option<OwnedFd>> {
+        self.0.as_ref().map(StopSignals::watch).transpose()
+    }
+}
+
+impl Drop for HeldSignals {
+    fn drop(&mut self) {
+        if let Some(signals) = self.0.take() {
+            signals.restore();
+        }
+    }
+}
+
 /// The folder an export's status is read from, as the hint shows it.
 fn status_destination(selection: &CopySelection) -> String {
     match selection {
@@ -395,14 +426,35 @@ fn copy(
     let mut attachment = None;
     let mut media = None;
     let mut media_started = false;
-    // An export that stopped during the copy leaves its stream unread.
+    // A copy that a signal or a stop cut leaves its stream unread.
     let mut unfinished = false;
+    // L-505: at a terminal, SIGINT, SIGTERM and SIGHUP raise this from here
+    // until the outcome is printed. The manager's copies and USB copies keep
+    // their own handling.
+    let signals = HeldSignals(
+        (events.is_none()
+            && matches!(
+                &selection,
+                CopySelection::Upload(_) | CopySelection::Download { .. }
+            ))
+        .then(StopSignals::install)
+        .transpose()?,
+    );
+    // Set once the copy is confirmed: the Safe or the destination may then
+    // hold a record of it.
+    let mut started = false;
+    // The last progress reported: whether every byte was sent (L-505).
+    let reached = std::cell::Cell::new(None);
     let result = (|| -> control::Result<Copied> {
         let prepared = match &selection {
             CopySelection::Upload(sources) => PreparedCopy::Upload(PreparedUpload::prepare(
                 sources,
                 context.clone(),
                 &mut || {
+                    // A signal while the selection is read cancels the copy.
+                    if signals.requested() {
+                        return Err(std::io::Error::other("copy_cancelled"));
+                    }
                     events
                         .as_ref()
                         .map_or(Ok(()), super::file_events::Control::check)
@@ -433,13 +485,14 @@ fn copy(
                 selected,
                 destination,
             } => {
+                let watch = match &events {
+                    Some(events) => Some(events.watch()?),
+                    None => signals.watch()?,
+                };
                 let channel = file_channel(
                     &opening,
                     &json!({"operation":"export"}),
-                    events
-                        .as_ref()
-                        .map(super::file_events::Control::watch)
-                        .transpose()?,
+                    watch,
                     &mut attachment,
                 )?;
                 PreparedCopy::Download(PreparedDownload::prepare(
@@ -458,18 +511,23 @@ fn copy(
             if !events.wait_approval()? {
                 return Ok(Copied::Cancelled);
             }
-        } else if !review(&context, &summary, &selection, prepared.plan(), confirmed)? {
+        } else if !review(&context, &summary, &selection, prepared.plan(), confirmed, &signals)?
+            // A signal during the review: nothing was copied yet (L-505).
+            || signals.requested()
+        {
             return Ok(Copied::Cancelled);
         }
-        let watch = events
-            .as_ref()
-            .map(super::file_events::Control::watch)
-            .transpose()?;
+        started = true;
+        let watch = match &events {
+            Some(events) => Some(events.watch()?),
+            None => signals.watch()?,
+        };
         if let Some(events) = &events {
             events.check()?;
         }
         let mut last_progress = None;
         let mut observer = |phase, bytes| {
+            reached.set(Some((phase, bytes)));
             if let Some(events) = &mut events {
                 return events.progress(phase, bytes);
             }
@@ -486,7 +544,24 @@ fn copy(
             file_channel(&opening, &request, watch, &mut attachment)
         };
         let receipt = match prepared {
-            PreparedCopy::Upload(prepared) => prepared.send(&mut import(watch)?, &digest, &mut observer)?,
+            PreparedCopy::Upload(prepared) => {
+                let sent = import(watch).and_then(|mut channel| {
+                    Ok(prepared.send(&mut channel, &digest, &mut observer)?)
+                });
+                return match sent {
+                    // The signal ended the copy at its next write (L-505).
+                    Err(_) if signals.requested() => {
+                        unfinished = true;
+                        Ok(Copied::Stopped {
+                            finishing: oblivion_cli::file_copy::sent_everything(
+                                reached.get(),
+                                summary.bytes,
+                            ),
+                        })
+                    }
+                    sent => Ok(Copied::Complete(sent?)),
+                };
+            }
             PreparedCopy::MediaImport(prepared) => prepared.send(&mut import(watch)?, &digest, &mut observer)?,
             PreparedCopy::MediaExport(prepared) => {
                 let CopySelection::MediaExport { device, .. } = &selection else { unreachable!() };
@@ -512,20 +587,37 @@ fn copy(
                 }
                 // Ctrl-C, a closed terminal or a stop from the manager ends the
                 // copy at its next read, and receive removes what it staged.
-                let stop = StopSignals::install()?;
-                prepared.watch(stop.watch()?);
+                // At a terminal the signals held for the whole copy do it.
+                let around = (!signals.held()).then(StopSignals::install).transpose()?;
+                if let Some(stop) = &around {
+                    prepared.watch(stop.watch()?);
+                }
                 let result = prepared.receive(&digest, &mut observer);
-                let stopped = stop.restore();
+                let stopped = match around {
+                    Some(stop) => stop.restore(),
+                    None => signals.requested(),
+                };
                 unfinished = result.is_err();
                 return match result {
                     Ok(received) => Ok(Copied::Exported(received)),
-                    Err(_) if stopped => Ok(Copied::Stopped),
+                    Err(_) if stopped => Ok(Copied::Stopped { finishing: false }),
                     Err(error) => Err(error.into()),
                 };
             }
         };
         Ok(Copied::Complete(receipt))
     })();
+    // L-505: a signal before the copy was confirmed ends the step it
+    // interrupts with an error, but no record exists yet: nothing was copied.
+    // An export's offer may be left half read, so its attachment is closed,
+    // and Ctrl-C does not wait for a release.
+    let result = match result {
+        Err(_) | Ok(Copied::Cancelled) if !started && signals.requested() => {
+            unfinished = true;
+            Ok(Copied::Cancelled)
+        }
+        result => result,
+    };
     let media_cleanup = media.map(super::live_media_commands::Attachment::finish).transpose();
     let media_confirmed = !media_started || media_cleanup.as_ref().is_ok_and(Option::is_some);
     let result = media_cleanup.and(result);
@@ -562,7 +654,7 @@ fn copy(
             })
         {
             eprintln!("Oblivion: {reason}");
-        } else if let (Err(_) | Ok(Copied::Stopped), CopySelection::Download { destination, .. }) = (&result, &selection) {
+        } else if let (Err(_) | Ok(Copied::Stopped { .. }), CopySelection::Download { destination, .. }) = (&result, &selection) {
             eprintln!(
                 "Oblivion: The export stopped. {}",
                 export_outcome(destination, &context.name, &context.id)
@@ -644,12 +736,24 @@ fn copy(
             eprintln!("{}", oblivion_cli::file_copy::CANCELLED);
             Ok(130)
         }
-        Copied::Stopped => {
-            let CopySelection::Download { destination, .. } = &selection else { unreachable!() };
-            eprintln!(
-                "Export stopped. {}",
-                export_outcome(destination, &context.name, &context.id)
-            );
+        // What the signal left, with the exact command for its record (L-505).
+        Copied::Stopped { finishing } => {
+            let text = match &selection {
+                CopySelection::Download { destination, .. } => {
+                    oblivion_cli::file_copy::export_interrupted(
+                        destination,
+                        &context.name,
+                        &context.safe_id,
+                        &context.id,
+                    )
+                }
+                _ => oblivion_cli::file_copy::import_interrupted(
+                    &context.safe_id,
+                    &context.id,
+                    finishing,
+                ),
+            };
+            eprintln!("{text}");
             Ok(130)
         }
     }
@@ -768,6 +872,7 @@ fn review(
     selection: &CopySelection,
     plan: &Plan,
     confirmed: bool,
+    signals: &HeldSignals,
 ) -> control::Result<bool> {
     let sources = match selection {
         CopySelection::Upload(sources) => sources
@@ -796,13 +901,60 @@ fn review(
     }
     eprint!("Copy these items? [y/N] ");
     std::io::stderr().flush()?;
-    use std::io::BufRead;
-    let mut answer = String::new();
-    std::io::stdin().lock().take(16).read_line(&mut answer)?;
+    // The terminal stays in its usual line mode here, so there is nothing to
+    // restore before the outcome is printed.
+    let stop = signals.watch()?;
+    let Some(answer) = answer(std::io::stdin().as_fd(), stop.as_ref().map(AsFd::as_fd))? else {
+        return Ok(false);
+    };
     Ok(matches!(
         answer.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
+}
+
+/// One line typed at the review, or None when a stop signal came first
+/// (L-505). The handler lets an interrupted read resume, so a plain read
+/// would keep waiting for Enter after Ctrl-C. The whole line is read, so
+/// nothing typed is left for the shell.
+fn answer(
+    input: std::os::fd::BorrowedFd<'_>,
+    stop: Option<std::os::fd::BorrowedFd<'_>>,
+) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut buffer = [0u8; 256];
+    while !line.ends_with(b"\n") && line.len() < 4096 {
+        let mut ready = [input, stop.unwrap_or(input)].map(|fd| libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let watched = if stop.is_some() { 2 } else { 1 };
+        if unsafe { libc::poll(ready.as_mut_ptr(), watched, -1) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if stop.is_some() && ready[1].revents != 0 {
+            return Ok(None);
+        }
+        let count =
+            unsafe { libc::read(input.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if count == 0 {
+            break;
+        }
+        line.extend_from_slice(&buffer[..count as usize]);
+    }
+    Ok(Some(String::from_utf8_lossy(&line).into_owned()))
 }
 
 fn console_progress(
@@ -862,6 +1014,8 @@ fn file_query<T: serde::de::DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     #[test]
     fn multiple_inputs_require_an_explicit_collection_name() {
         let selection = super::CopySelection::Upload(vec!["/a/notes".into(), "/b/notes".into()]);
@@ -1004,5 +1158,562 @@ mod tests {
         );
         let import = super::CopySelection::Upload(vec!["/a/notes".into()]);
         assert_eq!(super::status_destination(&import), "");
+    }
+
+    #[test]
+    fn the_review_answer_is_a_whole_line_and_a_stop_signal_ends_the_wait() {
+        use std::os::fd::AsFd;
+        let (input, mut typed) = std::os::unix::net::UnixStream::pair().unwrap();
+        typed.write_all(b"YES\n").unwrap();
+        assert_eq!(
+            super::answer(input.as_fd(), None).unwrap().as_deref(),
+            Some("YES\n")
+        );
+        drop(typed);
+        assert_eq!(
+            super::answer(input.as_fd(), None).unwrap().as_deref(),
+            Some("")
+        );
+
+        // L-505: Ctrl-C at the review. The handler lets the read resume, so
+        // only the stop descriptor can end the wait; nothing was typed.
+        let _turn = super::SIGNAL_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (input, _typed) = std::os::unix::net::UnixStream::pair().unwrap();
+        let signals = super::HeldSignals(Some(super::StopSignals::install().unwrap()));
+        let stop = signals.watch().unwrap().unwrap();
+        let raised = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        });
+        assert_eq!(
+            super::answer(input.as_fd(), Some(stop.as_fd())).unwrap(),
+            None
+        );
+        raised.join().unwrap();
+        assert!(signals.requested());
+        drop(signals);
+        let current = unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        assert_eq!(current, libc::SIG_DFL);
+    }
+
+    const SAFE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NONCE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const CLIENT: &str = "cccccccccccccccccccccccccccccccc";
+    const OPERATION: &str = "dddddddddddddddddddddddddddddddd";
+
+    /// The child process of the test below: a copy at a terminal, through the
+    /// real attachment code, to the controller that the parent fakes at
+    /// OBLIVION_CONTROL_SOCKET. With OB_COPY_ASK it waits at the prompt. It
+    /// prints the exit code.
+    #[test]
+    #[ignore = "run by a_signal_during_a_terminal_copy_names_what_its_record_holds"]
+    fn terminal_copy_fixture() {
+        use oblivion_transfer::native_files::{Context, Direction};
+        let path = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+        let (selection, direction, name) = match std::env::var_os("OB_COPY_DESTINATION") {
+            Some(_) => (
+                super::CopySelection::Download {
+                    selected: vec!["workspace/notes".into()],
+                    destination: path("OB_COPY_DESTINATION"),
+                },
+                Direction::Export,
+                "notes",
+            ),
+            None => (
+                super::CopySelection::Upload(vec![path("OB_COPY_SOURCE")]),
+                Direction::Import,
+                "notes.txt",
+            ),
+        };
+        let opening = oblivion_host::autolock::Opening {
+            slot: oblivion_host::scope::Slot::try_from(4).unwrap(),
+            safe_id: SAFE.into(),
+            nonce: NONCE.into(),
+        };
+        let context = Context {
+            id: OPERATION.into(),
+            safe_id: SAFE.into(),
+            opening: NONCE.into(),
+            direction,
+            name: name.into(),
+        };
+        let confirmed = std::env::var_os("OB_COPY_ASK").is_none();
+        let code = oblivion_host::scope::within(opening.slot, || {
+            super::copy(
+                opening.clone(),
+                context,
+                selection,
+                "GB",
+                false,
+                confirmed,
+                false,
+            )
+        })
+        .unwrap();
+        println!("exit={code}");
+    }
+
+    /// The copy in the child process, as its fake controller sees it.
+    struct Terminal {
+        pid: libc::pid_t,
+        folder: std::path::PathBuf,
+        stderr: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl Terminal {
+        /// Ctrl-C, as the terminal sends it.
+        fn interrupt(&self) {
+            assert_eq!(unsafe { libc::kill(self.pid, libc::SIGINT) }, 0);
+        }
+
+        /// Wait until the copy asks to confirm.
+        fn prompted(&self) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !self.stderr.lock().unwrap().ends_with(b"[y/N] ") {
+                assert!(std::time::Instant::now() < deadline, "no review prompt");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// What the copy printed, and what it left in the export folder.
+    struct Ended {
+        stdout: String,
+        stderr: String,
+        exports: std::path::PathBuf,
+        exported: Vec<String>,
+    }
+
+    /// Run the fixture against a fake controller, which gets the copy's
+    /// connections and sends its signal.
+    fn terminal_copy(
+        export: bool,
+        ask: bool,
+        controller: impl FnOnce(&std::os::unix::net::UnixListener, &Terminal),
+    ) -> Ended {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut bytes = [0; 8];
+        std::fs::File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut bytes)
+            .unwrap();
+        // A short path: a socket address has room for about 100 bytes.
+        let folder = std::path::PathBuf::from("/tmp")
+            .join(format!("ob-l505-{:016x}", u64::from_be_bytes(bytes)));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let socket = folder.join("control.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(folder.join("notes.txt"), b"hello").unwrap();
+        std::fs::create_dir_all(folder.join("safe/workspace")).unwrap();
+        std::fs::write(folder.join("safe/workspace/notes"), b"hello").unwrap();
+        let exports = folder.join("exports");
+        std::fs::create_dir(&exports).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "file_commands::tests::terminal_copy_fixture",
+                "--nocapture",
+            ])
+            .env("OBLIVION_CONTROL_SOCKET", &socket)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if export {
+            command.env("OB_COPY_DESTINATION", &exports);
+        } else {
+            command.env("OB_COPY_SOURCE", folder.join("notes.txt"));
+        }
+        if ask {
+            command.env("OB_COPY_ASK", "1");
+        }
+        let mut child = command.spawn().unwrap();
+        // Nothing is typed and the input stays open: only a signal can end
+        // the prompt.
+        let _input = child.stdin.take();
+        let stderr = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reader = {
+            let stderr = stderr.clone();
+            let mut pipe = child.stderr.take().unwrap();
+            std::thread::spawn(move || {
+                let mut chunk = [0; 4096];
+                loop {
+                    match pipe.read(&mut chunk).unwrap() {
+                        0 => break,
+                        count => stderr.lock().unwrap().extend_from_slice(&chunk[..count]),
+                    }
+                }
+            })
+        };
+        let terminal = Terminal {
+            pid: child.id() as libc::pid_t,
+            folder: folder.clone(),
+            stderr,
+        };
+        controller(&listener, &terminal);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("the copy did not end after its signal");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        reader.join().unwrap();
+        // A copy cut by its signal closes its attachment and asks for no
+        // release; a finished one asked inside `controller`.
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let mut exported: Vec<_> = std::fs::read_dir(&exports)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        exported.sort();
+        if exported.contains(&"notes".to_string()) {
+            assert_eq!(std::fs::read(exports.join("notes")).unwrap(), b"hello");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        let stderr = String::from_utf8(terminal.stderr.lock().unwrap().clone()).unwrap();
+        Ended {
+            stdout,
+            stderr,
+            exports,
+            exported,
+        }
+    }
+
+    fn accept(listener: &std::os::unix::net::UnixListener) -> std::os::unix::net::UnixStream {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        stream
+    }
+
+    /// The copy's file attachment, admitted.
+    fn attach(listener: &std::os::unix::net::UnixListener) -> std::os::unix::net::UnixStream {
+        let mut attachment = accept(listener);
+        assert_eq!(request(&mut attachment)["operation"], "file-attach");
+        respond(&mut attachment, CLIENT);
+        attachment
+    }
+
+    /// One length-prefixed message, as it was sent.
+    fn frame(stream: &mut std::os::unix::net::UnixStream) -> Vec<u8> {
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).unwrap();
+        let mut bytes = length.to_vec();
+        bytes.resize(4 + u32::from_be_bytes(length) as usize, 0);
+        stream.read_exact(&mut bytes[4..]).unwrap();
+        bytes
+    }
+
+    /// One length-prefixed JSON message.
+    fn message(stream: &mut std::os::unix::net::UnixStream) -> serde_json::Value {
+        serde_json::from_slice(&frame(stream)[4..]).unwrap()
+    }
+
+    /// A controller request: its header, then its secret.
+    fn request(stream: &mut std::os::unix::net::UnixStream) -> serde_json::Value {
+        let header = message(stream);
+        let mut secret = vec![0; header["secret_len"].as_u64().unwrap() as usize];
+        stream.read_exact(&mut secret).unwrap();
+        header
+    }
+
+    fn respond(stream: &mut std::os::unix::net::UnixStream, output: &str) {
+        let response =
+            serde_json::to_vec(&serde_json::json!({"ok":true,"output":output,"error":null}))
+                .unwrap();
+        stream
+            .write_all(&(response.len() as u32).to_be_bytes())
+            .unwrap();
+        stream.write_all(&response).unwrap();
+    }
+
+    /// The import request and its offer, as the Safe's receiver reads them.
+    fn offer(
+        stream: &mut std::os::unix::net::UnixStream,
+    ) -> (
+        oblivion_transfer::endpoint::ReceiveRequest,
+        oblivion_transfer::Manifest,
+    ) {
+        assert!(message(stream).to_string().contains(OPERATION));
+        let offer: oblivion_transfer::endpoint::ReceiveRequest =
+            oblivion_transfer::endpoint::read_message(stream, 65536).unwrap();
+        let manifest = oblivion_transfer::Manifest::read(stream, offer.limits).unwrap();
+        (offer, manifest)
+    }
+
+    /// Everything the import sends after "receive": the file and the end mark.
+    fn payload(
+        stream: &mut std::os::unix::net::UnixStream,
+        manifest: &oblivion_transfer::Manifest,
+    ) {
+        stream.write_all(b"receive\n").unwrap();
+        let mut sent = vec![0; manifest.bytes() as usize + 8];
+        stream.read_exact(&mut sent).unwrap();
+        assert_eq!(&sent, b"helloOBLVEND1");
+    }
+
+    fn closed(mut stream: std::os::unix::net::UnixStream) {
+        assert_eq!(stream.read(&mut [0; 64]).unwrap(), 0);
+    }
+
+    /// The release of a finished copy, with Ctrl-C while it is pending.
+    fn release_interrupted(listener: &std::os::unix::net::UnixListener, terminal: &Terminal) {
+        let mut release = accept(listener);
+        let header = request(&mut release);
+        assert_eq!(header["operation"], "agent-release");
+        assert_eq!(header["session"], CLIENT);
+        terminal.interrupt();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        respond(&mut release, "");
+    }
+
+    /// A Safe that exports `workspace/notes` through the real source endpoint.
+    /// The test relays each step, so it can stop the export between two.
+    struct Source {
+        relay: std::os::unix::net::UnixStream,
+        sender: std::thread::JoinHandle<std::io::Result<()>>,
+    }
+
+    impl Source {
+        /// Answer the export's request with the offer and its manifest.
+        fn offer(terminal: &Terminal, attachment: &mut std::os::unix::net::UnixStream) -> Self {
+            assert_eq!(
+                message(attachment),
+                serde_json::json!({"operation":"export"})
+            );
+            let (safe, mut relay) = std::os::unix::net::UnixStream::pair().unwrap();
+            relay
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let root = terminal.folder.join("safe");
+            let sender = std::thread::spawn(move || {
+                oblivion_transfer::endpoint::documents(
+                    &mut oblivion_transfer::channel::Channel::new(
+                        std::fs::File::from(std::os::fd::OwnedFd::from(safe)),
+                        std::time::Duration::from_secs(30),
+                    )?,
+                    &root,
+                )
+            });
+            relay.write_all(&frame(attachment)).unwrap();
+            attachment.write_all(&frame(&mut relay)).unwrap();
+            let mut manifest = [0; 12];
+            relay.read_exact(&mut manifest).unwrap();
+            let mut header =
+                vec![0; u32::from_be_bytes(manifest[8..].try_into().unwrap()) as usize];
+            relay.read_exact(&mut header).unwrap();
+            attachment.write_all(&manifest).unwrap();
+            attachment.write_all(&header).unwrap();
+            Self { relay, sender }
+        }
+
+        /// Relay the approval and the file. Returns the receipt the export
+        /// sends once its copy is published.
+        fn copy(&mut self, attachment: &mut std::os::unix::net::UnixStream) -> Vec<u8> {
+            self.relay.write_all(&frame(attachment)).unwrap();
+            let mut sent = [0; 13];
+            self.relay.read_exact(&mut sent).unwrap();
+            assert_eq!(&sent, b"helloOBLVEND1");
+            attachment.write_all(&sent).unwrap();
+            frame(attachment)
+        }
+
+        /// Relay the receipt and the Safe's last word: the export is complete.
+        fn confirm(mut self, attachment: &mut std::os::unix::net::UnixStream, receipt: &[u8]) {
+            self.relay.write_all(receipt).unwrap();
+            let mut copied = [0; 7];
+            self.relay.read_exact(&mut copied).unwrap();
+            attachment.write_all(&copied).unwrap();
+            self.sender.join().unwrap().unwrap();
+        }
+
+        /// The export ended before the Safe's last step.
+        fn cut(self) {
+            drop(self.relay);
+            assert!(self.sender.join().unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn a_signal_during_a_terminal_copy_names_what_its_record_holds() {
+        let status = format!("`oblivion files status --safe {SAFE} --operation {OPERATION}`");
+        let discard = format!("`oblivion files discard --safe {SAFE} --operation {OPERATION}`");
+        let cancelled = "\nCancelled. Nothing was copied.\n";
+        let ended = |ended: &Ended, code: i32, text: &str| {
+            assert!(
+                ended.stdout.contains(&format!("exit={code}\n")),
+                "{}",
+                ended.stdout
+            );
+            assert!(ended.stderr.ends_with(text), "{}", ended.stderr);
+        };
+
+        // L-505: Ctrl-C at the confirmation of an import.
+        let import = terminal_copy(false, true, |_, terminal| {
+            terminal.prompted();
+            terminal.interrupt();
+        });
+        ended(&import, 130, &format!("[y/N] {cancelled}"));
+
+        // While copying: not every byte reached the Safe.
+        let import = terminal_copy(false, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            offer(&mut attachment);
+            terminal.interrupt();
+            closed(attachment);
+        });
+        ended(
+            &import,
+            130,
+            &format!(
+                "\nImport stopped. Nothing was published. {status} shows what is left in the Safe; remove it with {discard}.\n"
+            ),
+        );
+
+        // At "Finalizing" every byte was sent: only the record can tell.
+        let import = terminal_copy(false, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let (_, manifest) = offer(&mut attachment);
+            payload(&mut attachment, &manifest);
+            terminal.interrupt();
+            closed(attachment);
+        });
+        ended(
+            &import,
+            130,
+            &format!(
+                "\nImport stopped while the Safe was finishing it, so it may be complete. {status} shows whether it is; remove an unfinished copy with {discard}.\n"
+            ),
+        );
+
+        // After the receipt the copy is complete: a signal during its release
+        // must not end the command before it says so.
+        let import = terminal_copy(false, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let (offer, manifest) = offer(&mut attachment);
+            payload(&mut attachment, &manifest);
+            oblivion_transfer::endpoint::write_message(
+                &mut attachment,
+                &oblivion_transfer::Receipt {
+                    id: offer.approval.id,
+                    manifest_sha256: manifest.sha256(),
+                    entries: manifest.entries().len(),
+                    bytes: manifest.bytes(),
+                },
+            )
+            .unwrap();
+            release_interrupted(listener, terminal);
+            closed(attachment);
+        });
+        ended(&import, 0, "\n");
+        assert!(
+            import.stdout.contains("Copied 1 item, 5 bytes.\n"),
+            "{}",
+            import.stdout
+        );
+        assert!(!import.stderr.contains("stopped"), "{}", import.stderr);
+
+        // Ctrl-C before an export's offer arrived: nothing was written.
+        let export = terminal_copy(true, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            assert_eq!(
+                message(&mut attachment),
+                serde_json::json!({"operation":"export"})
+            );
+            terminal.interrupt();
+            let mut unread = vec![];
+            attachment.read_to_end(&mut unread).unwrap();
+        });
+        ended(&export, 130, cancelled);
+        assert!(export.exported.is_empty(), "{:?}", export.exported);
+
+        // At the confirmation of an export.
+        let export = terminal_copy(true, true, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let source = Source::offer(terminal, &mut attachment);
+            terminal.prompted();
+            terminal.interrupt();
+            closed(attachment);
+            source.cut();
+        });
+        ended(&export, 130, &format!("[y/N] {cancelled}"));
+        assert!(export.exported.is_empty(), "{:?}", export.exported);
+
+        // While copying: the export removes what it staged.
+        let export = terminal_copy(true, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let source = Source::offer(terminal, &mut attachment);
+            // Its approval: the copy started.
+            frame(&mut attachment);
+            terminal.interrupt();
+            closed(attachment);
+            source.cut();
+        });
+        ended(
+            &export,
+            130,
+            "\nExport stopped. Nothing was exported. Oblivion removed the unfinished files.\n",
+        );
+        assert!(export.exported.is_empty(), "{:?}", export.exported);
+
+        // At "Finalizing" the copy is in the folder, but the Safe never
+        // confirmed it: its records stay for status.
+        let export = terminal_copy(true, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let mut source = Source::offer(terminal, &mut attachment);
+            source.copy(&mut attachment);
+            terminal.interrupt();
+            closed(attachment);
+            source.cut();
+        });
+        let exports = export.exports.display();
+        ended(
+            &export,
+            130,
+            &format!(
+                "\nExport stopped. {exports}/notes exists. Check it with `oblivion files status --safe {SAFE} --operation {OPERATION} --destination \"{exports}\"` before you use it.\n"
+            ),
+        );
+        assert_eq!(export.exported, [".oblivion-transfers", "notes"]);
+
+        // Confirmed by the Safe: a signal during the release changes nothing.
+        let export = terminal_copy(true, false, |listener, terminal| {
+            let mut attachment = attach(listener);
+            let mut source = Source::offer(terminal, &mut attachment);
+            let receipt = source.copy(&mut attachment);
+            source.confirm(&mut attachment, &receipt);
+            release_interrupted(listener, terminal);
+            closed(attachment);
+        });
+        ended(&export, 0, "\n");
+        assert!(
+            export.stdout.contains("Copied 1 item, 5 bytes.\n"),
+            "{}",
+            export.stdout
+        );
+        assert!(!export.stderr.contains("stopped"), "{}", export.stderr);
+        assert_eq!(export.exported, ["notes"]);
     }
 }
