@@ -65,11 +65,13 @@ def main():
     if os.geteuid() != 1000 or len(sys.argv) != 2:
         raise ValueError("invalid_file_service")
     path = sys.argv[1]
-    if not re.fullmatch(r"/dev/vport[0-9]+p[0-9]+", path):
+    if not re.fullmatch(r"/dev/virtio-ports/oblivion\.file\.[0-9a-f]{32}", path):
         raise ValueError("invalid_file_port")
-    name = os.path.basename(os.path.realpath(path))
-    with open(f"/sys/class/virtio-ports/{name}/name", encoding="ascii") as source:
-        if not re.fullmatch(r"oblivion\.file\.[0-9a-f]{32}", source.read().strip()):
+    device = os.path.realpath(path)
+    if not re.fullmatch(r"/dev/vport[0-9]+p[0-9]+", device):
+        raise ValueError("invalid_file_port")
+    with open(f"/sys/class/virtio-ports/{os.path.basename(device)}/name", encoding="ascii") as source:
+        if source.read().strip() != os.path.basename(path):
             raise ValueError("invalid_file_port")
     with open(path, "r+b", buffering=0) as stream:
         fd = stream.fileno()

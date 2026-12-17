@@ -1,14 +1,14 @@
 [Unit]
 Description=Stream explicitly selected files into or out of a Safe
 Requires=oblivion-vault.service
-After=oblivion-vault.service
-BindsTo=dev-%i.device
+After=oblivion-vault.service dev-virtio\x2dports-%i.device
+BindsTo=dev-virtio\x2dports-%i.device
 
 [Service]
 Type=exec
 User=1000
 Group=1000
-ExecStart=/usr/bin/python3 -B /usr/lib/oblivion/guest/file-channel.py /dev/%I
+ExecStart=/usr/bin/python3 -B /usr/lib/oblivion/guest/file-channel.py /dev/virtio-ports/%I
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=

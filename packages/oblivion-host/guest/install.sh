@@ -39,7 +39,9 @@ printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.safe-tools", OWN
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.copy.*", OWNER="1001", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-import-receive@%k.service"' > /etc/udev/rules.d/71-oblivion-import.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.export.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-export-send@%k.service"' > /etc/udev/rules.d/72-oblivion-export.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.agent.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-agent@%k.service"' > /etc/udev/rules.d/74-oblivion-agent.rules
-printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.file.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-file@%k.service"' > /etc/udev/rules.d/75-oblivion-file.rules
+# A slot like vport2p4 can be reused before systemd has stopped its old worker.
+# Bind each file service to its unique channel, not the recycled kernel slot.
+printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.file.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-file@$attr{name}.service"' > /etc/udev/rules.d/75-oblivion-file.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.admin.*", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-safe-admin@$attr{name}.service"' > /etc/udev/rules.d/76-oblivion-safe-admin.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.share-export.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-share-export@%k.service"' > /etc/udev/rules.d/77-oblivion-share.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.share-import.*", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-share-import@%k.service"' >> /etc/udev/rules.d/77-oblivion-share.rules
