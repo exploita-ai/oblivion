@@ -196,11 +196,10 @@ pub fn execute<R: run::Runtime>(
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
     let changed = command.change.is_some();
-    let state = if changed {
-        observe_for_change(runtime, controller::status)?
-    } else {
-        controller::status(runtime)?
-    };
+    // A standalone network status uses two reads to resolve and then observe
+    // the Safe. Share one retry across them instead of queuing more reads.
+    let mut retries = if changed { 2 } else { u8::from(!command.rules) };
+    let state = observe_status(runtime, &mut retries, controller::status)?;
     if !state.app_open {
         return Err("Unlock Oblivion before selecting a Safe".into());
     }
@@ -272,7 +271,7 @@ pub fn execute<R: run::Runtime>(
                 )
             }
             Change::Forget(target) => {
-                let current: RuleStatus = decode(&observe_for_change(runtime, |runtime| {
+                let current: RuleStatus = decode(&observe_status(runtime, &mut 2, |runtime| {
                     read_status(runtime, opened.slot, &id)
                 })?)?;
                 let rule = current
@@ -303,7 +302,7 @@ pub fn execute<R: run::Runtime>(
         })?;
     }
     let status = if changed {
-        observe_for_change(runtime, |runtime| read_status(runtime, opened.slot, &id)).map_err(
+        observe_status(runtime, &mut 2, |runtime| read_status(runtime, opened.slot, &id)).map_err(
             |error| {
                 if status_busy(error.as_ref()) {
                     "The network change was accepted, but the controller is busy. Check it with oblivion network status --safe SAFE before retrying.".into()
@@ -313,7 +312,7 @@ pub fn execute<R: run::Runtime>(
             },
         )?
     } else {
-        read_status(runtime, opened.slot, &id)?
+        observe_status(runtime, &mut retries, |runtime| read_status(runtime, opened.slot, &id))?
     };
     if command.rules {
         let current: RuleStatus = decode(&status)?;
@@ -475,18 +474,17 @@ fn status_busy(error: &(dyn std::error::Error + 'static)) -> bool {
         Some(control_client::Error::Rejected(code)) if code == "controller_busy")
 }
 
-// A parallel read can occupy the status worker before or after a network
-// change. Retry only observations the controller explicitly refused, never
-// replay a change whose outcome could be unknown.
-fn observe_for_change<R: run::Runtime, T>(
+// Retry only observations the controller explicitly refused. A mutation
+// whose outcome could be unknown never goes through this helper.
+fn observe_status<R: run::Runtime, T>(
     runtime: &mut R,
+    retries: &mut u8,
     mut observe: impl FnMut(&mut R) -> Result<T>,
 ) -> Result<T> {
-    let mut retries = 0;
     loop {
         match observe(runtime) {
-            Err(error) if retries < 2 && status_busy(error.as_ref()) => {
-                retries += 1;
+            Err(error) if *retries > 0 && status_busy(error.as_ref()) => {
+                *retries -= 1;
                 runtime.wait(Duration::from_millis(100))?;
             }
             result => return result,

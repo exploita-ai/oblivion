@@ -382,6 +382,49 @@ fn a_change_that_leaves_a_safe_without_a_connection_is_not_a_success() {
 }
 
 #[test]
+fn network_status_retries_one_busy_read_without_changing_transport() {
+    for first_busy in 0..=1 {
+        let mut runtime = Runtime::new(vec![state("persistent", true), observation()]);
+        runtime.responses.insert(
+            first_busy,
+            Err(control_client::Error::Rejected("controller_busy".into()).into_boxed()),
+        );
+        let command = network::parse(&args(&["status", "--safe", "GB", "--json"])).unwrap();
+        let mut output = vec![];
+        assert_eq!(network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap(), 0);
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap()["network_status"]["label"], "TOR READY");
+        assert_eq!(runtime.waits, [Duration::from_millis(100)]);
+        assert_eq!(runtime.sent.len(), 3);
+        assert!(runtime.sent.iter().all(|call| call.operation == Operation::Status));
+        assert_eq!(runtime.sent.first().unwrap().slot, None);
+        assert_eq!(runtime.sent.last().unwrap().expected.as_deref(), Some(ID));
+    }
+}
+
+#[test]
+fn network_status_does_not_retry_both_reads_or_mask_other_errors() {
+    let mut runtime = Runtime::new(vec![state("persistent", true)]);
+    let busy = || Err(control_client::Error::Rejected("controller_busy".into()).into_boxed());
+    runtime.responses.push_front(busy());
+    runtime.responses.push_back(busy());
+    let command = network::parse(&args(&["status", "--safe", "GB", "--json"])).unwrap();
+    let mut output = vec![];
+    let error = network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap_err();
+    assert!(matches!(error.downcast_ref::<control_client::Error>(),
+        Some(control_client::Error::Rejected(code)) if code == "controller_busy"));
+    assert_eq!(runtime.waits, [Duration::from_millis(100)]);
+    assert!(output.is_empty());
+
+    let mut runtime = Runtime::new(vec![state("persistent", true)]);
+    runtime.responses.push_back(Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()));
+    let command = network::parse(&args(&["status", "--safe", "GB", "--json"])).unwrap();
+    assert!(network::execute(&mut runtime, command, &mut output, &mut vec![]).is_err());
+    assert!(runtime.waits.is_empty());
+    assert_eq!(runtime.sent.len(), 2);
+    assert!(output.is_empty());
+}
+
+#[test]
 fn a_busy_observation_does_not_cancel_or_replay_a_transport_change() {
     let busy = || Err(control_client::Error::Rejected("controller_busy".into()).into_boxed());
     let mut runtime = Runtime::new(vec![
