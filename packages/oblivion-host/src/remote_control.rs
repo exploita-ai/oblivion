@@ -69,9 +69,15 @@ pub fn request_with_budget(
 }
 
 /// A startup probe shares one short deadline across connection and response.
-/// Normal control operations retain their full operation-specific budgets.
-pub fn probe(path: &Path, budget: Duration) -> Result<String> {
-    request_with_budget(path, "status", None, &[], None, budget)
+/// A busy reply from the authenticated controller proves it is serving, but
+/// does not make an observation valid or grant the requested operation.
+pub fn probe(path: &Path, budget: Duration) -> Result<()> {
+    match request_with_budget(path, "status", None, &[], None, budget) {
+        Ok(_) => Ok(()),
+        Err(error) if matches!(error.downcast_ref::<control_client::Error>(),
+            Some(control_client::Error::Rejected(code)) if code == "controller_busy") => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 pub fn attach(path: &Path, operation: &str, expected: &str) -> Result<(UnixStream, String)> {

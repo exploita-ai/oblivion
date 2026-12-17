@@ -104,6 +104,8 @@ def controller_response(stream, prefix=b""):
     while len(data) <= MAX_RESPONSE:
         chunk = stream.recv(min(65536, MAX_RESPONSE + 1 - len(data)))
         if not chunk:
+            if not data:
+                raise EOFError()
             return bytes(data)
         data.extend(chunk)
     raise ValueError("response_too_large")

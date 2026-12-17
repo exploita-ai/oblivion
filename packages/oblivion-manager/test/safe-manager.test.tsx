@@ -556,7 +556,7 @@ test("a lock that fails keeps the manager open and says that Oblivion could not 
   await fixture.run(["unlock"])
   await fixture.run(["safe", "open", "0123456789abcdef0123456789abcdef"])
   const initial = await fixture.status()
-  const reason = "Oblivion is running, but its controller VM has not answered for two minutes, so this command did nothing: Oblivion was not locked, and Safes that were open may still be open. Run oblivion runtime stop, then oblivion runtime recover, and try again. (runtime_not_answering)"
+  const reason = "Oblivion is running, but its controller VM has not answered for two minutes. This command was not sent, and open Safes may still be open. Try again. If it still does not answer, run oblivion runtime stop, then oblivion runtime recover. (runtime_not_answering)"
   const commands: string[][] = []
   let frozen = false
   let left = false
@@ -570,7 +570,7 @@ test("a lock that fails keeps the manager open and says that Oblivion could not 
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await shown(app, "Oblivion could not lock. Oblivion is running, but its controller VM has not answered for two minutes")
-    expect(app.captureCharFrame().replace(/\s+/g, " ")).toContain("Run oblivion runtime stop, then oblivion runtime recover, and try again.")
+    expect(app.captureCharFrame().replace(/\s+/g, " ")).toContain("If it still does not answer, run oblivion runtime stop, then oblivion runtime recover.")
     expect(commands).toEqual([["lock"]])
     expect(left).toBe(false)
     expect(app.captureCharFrame()).toContain("Lock and exit")

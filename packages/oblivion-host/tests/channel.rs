@@ -147,3 +147,43 @@ fn full_unix_listener_backlog_expires_before_a_protocol_exchange() {
     drop((next, peer, listener));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_busy_reply_proves_liveness_without_granting_a_command() {
+    use oblivion_host::remote_control::{probe, request_with_budget};
+    use oblivion_wire::control::HEADER_LIMIT;
+    use oblivion_wire::{control_client, frame};
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+
+    let mut nonce = [0u8; 8];
+    getrandom::getrandom(&mut nonce).unwrap();
+    let root = std::env::temp_dir().join(format!("ob-p-{:x}", u64::from_ne_bytes(nonce)));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let socket = root.join("c");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let worker = std::thread::spawn(move || {
+        for (operation, error) in [("status", "controller_busy"), ("status", "remote_control_failed"), ("lock", "controller_busy")] {
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut channel = Channel::new(&peer, Duration::from_secs(2));
+            let body = frame::read(&mut channel, 1..=HEADER_LIMIT).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["operation"], operation);
+            let reply = serde_json::to_vec(&serde_json::json!({"ok":false,"output":"","error":error})).unwrap();
+            frame::write(&mut channel, &reply, 1..=1024).unwrap();
+        }
+    });
+    let budget = Duration::from_secs(2);
+    probe(&socket, budget).unwrap();
+    assert!(matches!(probe(&socket, budget).unwrap_err().downcast_ref::<control_client::Error>(),
+        Some(control_client::Error::Rejected(code)) if code == "remote_control_failed"));
+    assert!(matches!(request_with_budget(&socket, "lock", None, &[], None, budget)
+        .unwrap_err().downcast_ref::<control_client::Error>(),
+        Some(control_client::Error::Rejected(code)) if code == "controller_busy"));
+    worker.join().unwrap();
+    fs::remove_file(socket).unwrap();
+    fs::remove_dir(root).unwrap();
+}

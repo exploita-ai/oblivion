@@ -752,11 +752,7 @@ fn install_runtime(path: &Path, updating: bool, deploy: bool) -> Result<()> {
     let bundle = Bundle::read(path)?;
     preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
     let desktop = DesktopPaths::current()?;
-    private_directory(&desktop.prefix)?;
-    let installation = private_lock(&desktop.prefix.join("install.lock"))?;
-    if !try_lock(&installation)? {
-        return Err("desktop_installation_busy".into());
-    }
+    let _installation = desktop.lock_installation(Duration::ZERO)?;
     let root = directory()?;
     finish_atomic_tail(&root, &desktop, bundle.id())?;
     let desktop = if deploy
@@ -1164,13 +1160,20 @@ impl DesktopPaths {
         Ok(previous.is_none() || desktop_owner(root, self, previous.as_ref(), true)?)
     }
 
-    fn lock_installation(&self) -> Result<PrivateLock> {
+    fn lock_installation(&self, wait: Duration) -> Result<PrivateLock> {
         private_directory(&self.prefix)?;
         let lock = private_lock(&self.prefix.join("install.lock"))?;
-        if !try_lock(&lock)? {
-            return Err("desktop_installation_busy".into());
+        let deadline = Instant::now() + wait;
+        loop {
+            if try_lock(&lock)? {
+                return Ok(lock);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("desktop_installation_busy".into());
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
         }
-        Ok(lock)
     }
 
     fn entry_release(&self) -> Result<Option<String>> {
@@ -1603,7 +1606,7 @@ fn collect(uninstall: bool) -> Result<()> {
     if !desktop.manage_entry && installed_settings(&root)?.is_none() {
         return Err("runtime_not_installed".into());
     }
-    let _installation = desktop.lock_installation()?;
+    let _installation = desktop.lock_installation(Duration::ZERO)?;
     if !collect_locked(&root, &desktop, uninstall)? {
         eprintln!("Nothing to remove. Encrypted data was preserved.");
     }
@@ -1628,7 +1631,7 @@ pub fn atomic() -> Result<()> {
         return Err("Atomic removal is unavailable on hosts with the Debian package installed".into());
     }
     let root = directory()?.canonicalize()?;
-    let _desktop_lock = desktop.lock_installation()?;
+    let _desktop_lock = desktop.lock_installation(Duration::ZERO)?;
     let launcher = desktop_bundle::launcher_path()?;
     let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty")
         .map_err(|_| "Atomic removal requires an interactive terminal")?;
@@ -1926,7 +1929,7 @@ fn install_desktop(path: &Path) -> Result<DesktopPaths> {
     let bundle = Bundle::read(path)?;
     preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
     let desktop = DesktopPaths::current()?;
-    let installation = desktop.lock_installation()?;
+    let installation = desktop.lock_installation(Duration::ZERO)?;
     publish_bundle(&directory()?, &socket_directory()?, &desktop, &bundle)?;
     clients::ensure(&directory()?, clients::RETRY);
     drop(installation);
@@ -2133,7 +2136,10 @@ pub fn packaged_launcher(enroll: bool) -> Result<PathBuf> {
     if !enroll && installed_settings(&root)?.is_none() {
         return Err("Open Oblivion once to prepare its runtime".into());
     }
-    let _installation = desktop.lock_installation()?;
+    // APT's entrypoint checks the current release on every invocation. Let
+    // another terminal finish that short check without bypassing the lock or
+    // waiting indefinitely for an installation or an interactive removal.
+    let _installation = desktop.lock_installation(Duration::from_secs(2))?;
     let sockets = socket_directory()?;
     if enroll {
         if let Some(launcher) = resume_packaged(&root, &sockets, &desktop)? {
@@ -3185,6 +3191,36 @@ mod tests {
     }
 
     #[test]
+    fn packaged_launch_waits_for_another_release_check() {
+        let (_fixture, desktop, _, _) = installed_fixture();
+        let held = desktop.lock_installation(Duration::ZERO).unwrap();
+        assert_eq!(
+            desktop.lock_installation(Duration::ZERO).err().unwrap().to_string(),
+            "desktop_installation_busy",
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        let acquired = desktop.lock_installation(Duration::from_secs(2));
+        release.join().unwrap();
+        acquired.unwrap();
+    }
+
+    #[test]
+    fn packaged_launch_does_not_wait_indefinitely_for_maintenance() {
+        let (_fixture, desktop, _, _) = installed_fixture();
+        let held = desktop.lock_installation(Duration::ZERO).unwrap();
+        let wait = Duration::from_millis(50);
+        let started = Instant::now();
+        let error = desktop.lock_installation(wait).err().unwrap();
+        assert_eq!(error.to_string(), "desktop_installation_busy");
+        assert!(started.elapsed() >= wait);
+        drop(held);
+        assert!(desktop.lock_installation(Duration::ZERO).is_ok());
+    }
+
+    #[test]
     fn packaged_enrollment_publishes_private_release_without_claiming_user_command() {
         use std::os::unix::process::CommandExt;
 
@@ -3230,7 +3266,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let _installation = desktop.lock_installation().unwrap();
+        let _installation = desktop.lock_installation(Duration::ZERO).unwrap();
         let launcher =
             publish_bundle(&root, &fixture.0.join("sockets"), &desktop, &bundle).unwrap();
         assert_eq!(
@@ -3255,7 +3291,7 @@ mod tests {
         desktop.manage_entry = false;
         fs::remove_file(&desktop.entry).unwrap();
         fs::write(&desktop.entry, b"unrelated user command").unwrap();
-        let _installation = desktop.lock_installation().unwrap();
+        let _installation = desktop.lock_installation(Duration::ZERO).unwrap();
         let mut incoming = desktop_bundle::tests::Fixture::new();
         incoming.change_source(&"ee".repeat(32));
         let incoming = incoming.bundle();
@@ -3314,7 +3350,7 @@ mod tests {
         for committed in [false, true] {
             let (fixture, mut desktop, previous, _) = installed_fixture();
             desktop.manage_entry = false;
-            let _installation = desktop.lock_installation().unwrap();
+            let _installation = desktop.lock_installation(Duration::ZERO).unwrap();
             let mut source = desktop_bundle::tests::Fixture::new();
             source.change_source(&"ee".repeat(32));
             let candidate = publish_release(&desktop, &source.bundle()).unwrap();

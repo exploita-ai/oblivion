@@ -212,7 +212,10 @@ pub fn explain(error: &str) -> String {
             "That is not a conversation ID: use one that the Share review shows. Nothing was shared."
         }
         "runtime_not_answering" => {
-            "Oblivion is running, but its controller VM has not answered for two minutes, so this command did nothing: Oblivion was not locked, and Safes that were open may still be open. Run oblivion runtime stop, then oblivion runtime recover, and try again."
+            "Oblivion is running, but its controller VM has not answered for two minutes. This command was not sent, and open Safes may still be open. Try again. If it still does not answer, run oblivion runtime stop, then oblivion runtime recover."
+        }
+        "remote_control_failed" => {
+            "Oblivion did not receive a reply from its controller. If you were changing something, check its state before trying again."
         }
         "guest_control_unavailable" => {
             "Oblivion could not reach its controller VM: it was stopped or is stopping, so this command ended. Run oblivion status, start or unlock Oblivion as it says, then run the command again."
@@ -225,6 +228,9 @@ pub fn explain(error: &str) -> String {
         }
         "safe_not_agent_created" => {
             "This Safe was not created by an agent, so it has no saved task. Nothing was changed."
+        }
+        "desktop_installation_busy" => {
+            "Another Oblivion command is preparing or changing the installed software. Wait for it to finish, then try again."
         }
         "desktop_bundle_checksum_failed"
         | "desktop_bundle_file_changed"
@@ -790,13 +796,15 @@ mod tests {
         assert!(explain("ram_safe_opened_offline").contains("oblivion run --ephemeral"));
         assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe did not go online."));
         assert!(explain("transfer_active").starts_with("A file copy, Share or backup is still running."));
-        assert!(explain("runtime_not_answering").contains("Oblivion was not locked"));
+        assert!(explain("runtime_not_answering").contains("This command was not sent, and open Safes may still be open"));
+        assert!(explain("remote_control_failed").contains("check its state before trying again"));
         assert!(explain("controller_channel_closed").starts_with("Oblivion was locked or stopped before it answered"));
         assert!(explain("share_passphrase_too_short").contains("not the password of a Share"));
         assert!(explain("share_root_not_allowed").starts_with("Only paths under workspace or imports"));
         assert!(explain("invalid_portable_chat_identity").contains("Share review"));
         assert!(explain("share_import_pending").contains("oblivion share discard ID"));
         assert!(explain("safe_not_agent_created").starts_with("This Safe was not created by an agent"));
+        assert!(explain("desktop_installation_busy").contains("Wait for it to finish, then try again"));
         for code in ["desktop_bundle_checksum_failed", "desktop_bundle_unlisted_file"] {
             assert!(explain(code).contains("so nothing was installed"), "{code}");
         }

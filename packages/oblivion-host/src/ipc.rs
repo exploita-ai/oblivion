@@ -16,7 +16,7 @@ use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -1012,7 +1012,7 @@ pub fn serve(config: &Path, uid: u32) -> Result<()> {
     let _lock = lock_named("daemon.lock")?;
     let families: Families = Arc::new(Mutex::new(BTreeMap::new()));
     let tools = Arc::new(crate::safe_tools::Registry::default());
-    let ordinary = Arc::new(Mutex::new(()));
+    let admission = Arc::new(Admission::default());
     let connections = Arc::new(AtomicUsize::new(0));
     let idle = crate::idle_controller::Controller::new()?;
     crate::backup_host::watchdog();
@@ -1045,25 +1045,56 @@ pub fn serve(config: &Path, uid: u32) -> Result<()> {
         let families = Arc::clone(&families);
         let tools = Arc::clone(&tools);
         let idle = idle.clone();
-        let ordinary = Arc::clone(&ordinary);
+        let admission = Arc::clone(&admission);
         std::thread::spawn(move || {
             let _permit = permit;
-            serve_connection(stream, config, uid, families, tools, idle, ordinary);
+            serve_connection(stream, config, uid, families, tools, idle, admission);
         });
     }
     Err(Error("listener_stopped"))
 }
 
-// Ordinary operations stay serialized. At most 32 short/deadline-bounded
-// frontend handlers permit actual human activity to bypass long bootstraps.
+#[derive(Default)]
+struct Admission {
+    ordinary: Mutex<()>,
+    status: Mutex<()>,
+}
+
+impl Admission {
+    fn enter(&self, operation: Operation) -> Result<Option<MutexGuard<'_, ()>>> {
+        match operation {
+            Operation::Activity | Operation::LiveMediaAttach => Ok(None),
+            // Status is still subject to the worker's storage lock, but can
+            // observe a transport change without joining the mutation queue.
+            // Drop excess observations instead of queuing full status workers
+            // behind a slow read (including the launcher's readiness probes).
+            Operation::Status => {
+                let deadline = Instant::now() + Duration::from_millis(750);
+                loop {
+                    match self.status.try_lock() {
+                        Ok(guard) => return Ok(Some(guard)),
+                        Err(TryLockError::Poisoned(_)) => return Err(Error("controller_queue_failed")),
+                        Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                            return Err(Error("controller_busy"));
+                        }
+                        Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+            }
+            _ => self.ordinary.lock().map(Some).map_err(|_| Error("controller_queue_failed")),
+        }
+    }
+}
+
+// At most 32 frontend handlers, independent of long-lived attachment leases.
 struct ConnectionPermit(Arc<AtomicUsize>);
 impl Drop for ConnectionPermit {
     fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Release); }
 }
 
 fn serve_connection(mut stream: UnixStream, config: std::path::PathBuf, uid: u32, families: Families,
-    tools: Arc<crate::safe_tools::Registry>, idle: crate::idle_controller::Controller, ordinary: Arc<Mutex<()>>) {
-        let response = match handle(&mut stream, &config, uid, &families, &tools, &idle, &ordinary) {
+    tools: Arc<crate::safe_tools::Registry>, idle: crate::idle_controller::Controller, admission: Arc<Admission>) {
+        let response = match handle(&mut stream, &config, uid, &families, &tools, &idle, &admission) {
             Ok(response) => response,
             Err(error) => Response {
                 ok: false,
@@ -1218,7 +1249,7 @@ fn worker_operation(operation: &Operation) -> Option<&'static str> {
 }
 
 fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families, tools: &Arc<crate::safe_tools::Registry>,
-    idle: &crate::idle_controller::Controller, ordinary: &Mutex<()>) -> Result<Response> {
+    idle: &crate::idle_controller::Controller, admission: &Admission) -> Result<Response> {
     let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     unsafe {
@@ -1332,8 +1363,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
     channel
         .read_exact(&mut secret)
         .map_err(|_| Error("incomplete_secret"))?;
-    let _ordinary = if matches!(request.operation, Operation::Activity | Operation::LiveMediaAttach) { None }
-        else { Some(ordinary.lock().map_err(|_| Error("controller_queue_failed"))?) };
+    let _admitted = admission.enter(request.operation)?;
     if matches!(request.operation, Operation::Activity | Operation::IdleSettings) {
         require(request.expected_session.is_none(), "invalid_idle_request")?;
         match request.operation {
@@ -1662,6 +1692,17 @@ mod family_tests {
     use super::*;
 
     #[test]
+    fn a_status_observation_can_bypass_the_mutation_queue_but_cannot_build_its_own() {
+        let admission = Admission::default();
+        let _change = admission.enter(Operation::Egress).unwrap_or_else(|error| panic!("{}", error.0));
+        let status = admission.enter(Operation::Status).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(status.is_some());
+        assert!(matches!(admission.enter(Operation::Status), Err(Error("controller_busy"))));
+        drop(status);
+        assert!(admission.enter(Operation::Status).unwrap_or_else(|error| panic!("{}", error.0)).is_some());
+    }
+
+    #[test]
     fn the_storage_worker_accepts_the_safe_named_by_every_forwarded_operation() {
         let forwarded: Vec<_> = NAMES_SESSION.iter().filter_map(worker_operation).collect();
         assert!(forwarded.contains(&"delete-session"));
@@ -1704,7 +1745,7 @@ mod family_tests {
         let families = Arc::new(Mutex::new(BTreeMap::new()));
         let tools = Arc::new(crate::safe_tools::Registry::default());
         let idle = crate::idle_controller::Controller::new().unwrap_or_else(|error| panic!("{}", error.0));
-        let ordinary = Mutex::new(());
+        let admission = Admission::default();
         for (operation, expected, body, rejection) in cases {
             let (mut client, mut server) = UnixStream::pair().unwrap();
             let header = serde_json::to_vec(&serde_json::json!({"operation":operation,"session":null,"slot":0,
@@ -1712,7 +1753,7 @@ mod family_tests {
             client.write_all(&(header.len() as u32).to_be_bytes()).unwrap();
             client.write_all(&header).unwrap();
             client.write_all(&body).unwrap();
-            match handle(&mut server, Path::new("/unused/controller.json"), 0, &families, &tools, &idle, &ordinary) {
+            match handle(&mut server, Path::new("/unused/controller.json"), 0, &families, &tools, &idle, &admission) {
                 Err(error) => assert_eq!(error.0, rejection),
                 Ok(_) => panic!("invalid task authority was accepted"),
             }
@@ -1733,7 +1774,7 @@ mod family_tests {
             let cache = Arc::clone(&families);
             let task = std::thread::spawn(move || serve_connection(server, "/must-not-start-worker".into(), unsafe { libc::geteuid() }, cache,
                 Arc::new(crate::safe_tools::Registry::default()), crate::idle_controller::Controller::new().unwrap_or_else(|error| panic!("{}", error.0)),
-                Arc::new(Mutex::new(()))));
+                Arc::new(Admission::default())));
             let header = serde_json::to_vec(&serde_json::json!({"operation":"open-child-documents","session":session,
                 "expected_session":expected,"slot":1,"secret_len":secret_len})).unwrap();
             client.write_all(&(header.len() as u32).to_be_bytes()).unwrap();
@@ -1753,7 +1794,7 @@ mod family_tests {
         let families = Arc::new(Mutex::new(BTreeMap::new()));
         let tools = Arc::new(crate::safe_tools::Registry::default());
         let idle = crate::idle_controller::Controller::new().unwrap_or_else(|error| panic!("{}", error.0));
-        let ordinary = Mutex::new(());
+        let admission = Admission::default();
         for (expected, secret_len, rejection) in [
             (None, 100, "expected_session_required"),
             (Some(SAFE), 0, "unexpected_secret"),
@@ -1768,7 +1809,7 @@ mod family_tests {
             client.write_all(&header).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
             match handle(&mut server, Path::new("/must-not-start/controller.json"),
-                unsafe { libc::geteuid() }, &families, &tools, &idle, &ordinary) {
+                unsafe { libc::geteuid() }, &families, &tools, &idle, &admission) {
                 Err(error) => assert_eq!(error.0, rejection),
                 Ok(_) => panic!("invalid Share release reached the worker"),
             }
@@ -1796,7 +1837,7 @@ mod family_tests {
         let families = Arc::new(Mutex::new(BTreeMap::new()));
         let tools = Arc::new(crate::safe_tools::Registry::default());
         let idle = crate::idle_controller::Controller::new().unwrap_or_else(|error| panic!("{}", error.0));
-        let ordinary = Mutex::new(());
+        let admission = Admission::default();
         for (operation, session, expected, body, rejection) in cases {
             let (mut client, mut server) = UnixStream::pair().unwrap();
             let header = serde_json::to_vec(&serde_json::json!({"operation":operation,"session":session,"slot":0,
@@ -1804,7 +1845,7 @@ mod family_tests {
             client.write_all(&(header.len() as u32).to_be_bytes()).unwrap();
             client.write_all(&header).unwrap();
             client.write_all(&body).unwrap();
-            match handle(&mut server, Path::new("/must-not-start/controller.json"), 0, &families, &tools, &idle, &ordinary) {
+            match handle(&mut server, Path::new("/must-not-start/controller.json"), 0, &families, &tools, &idle, &admission) {
                 Err(error) => assert_eq!(error.0, rejection),
                 Ok(_) => panic!("invalid backup authority accepted"),
             }
@@ -1903,7 +1944,7 @@ mod family_tests {
             .unwrap_or_else(|error| panic!("{}", error.0));
         let tools = Arc::new(crate::safe_tools::Registry::default());
         let idle = crate::idle_controller::Controller::new().unwrap_or_else(|error| panic!("{}", error.0));
-        let ordinary = Mutex::new(());
+        let admission = Admission::default();
         for operation in ["shutdown-idle", "shutdown-runtime", "lock"] {
             let (mut client, mut server) = UnixStream::pair().unwrap();
             let header = serde_json::to_vec(&serde_json::json!({
@@ -1915,7 +1956,7 @@ mod family_tests {
             // test harness rejects storage worker arguments without touching
             // a production config, volume, runtime directory or service.
             let response = handle(&mut server, Path::new("/unused/controller.json"),
-                unsafe { libc::geteuid() }, &families, &tools, &idle, &ordinary)
+                unsafe { libc::geteuid() }, &families, &tools, &idle, &admission)
                 .unwrap_or_else(|error| panic!("{}", error.0));
             assert!(!response.ok && response.error.is_some());
             if operation == "lock" {
@@ -1950,8 +1991,8 @@ mod family_tests {
         idle.observe(snapshot(Vec::new())).unwrap_or_else(|error| panic!("{}", error.0));
         let families: Families = Arc::new(Mutex::new(BTreeMap::new()));
         let tools = Arc::new(crate::safe_tools::Registry::default());
-        let ordinary = Arc::new(Mutex::new(()));
-        let queued = ordinary.lock().unwrap();
+        let admission = Arc::new(Admission::default());
+        let queued = admission.ordinary.lock().unwrap();
         let storage = lock_named("storage.lock").unwrap_or_else(|error| panic!("{}", error.0));
         let call = |operation: &str, body: &str| {
             let (mut client, server) = UnixStream::pair().unwrap();
@@ -1960,8 +2001,8 @@ mod family_tests {
             let families = Arc::clone(&families);
             let tools = Arc::clone(&tools);
             let idle = idle.clone();
-            let ordinary = Arc::clone(&ordinary);
-            let task = std::thread::spawn(move || serve_connection(server, config, 0, families, tools, idle, ordinary));
+            let admission = Arc::clone(&admission);
+            let task = std::thread::spawn(move || serve_connection(server, config, 0, families, tools, idle, admission));
             let header = serde_json::to_vec(&serde_json::json!({"operation":operation,"secret_len":body.len(),"slot":0})).unwrap();
             client.write_all(&(header.len() as u32).to_be_bytes()).unwrap();
             client.write_all(&header).unwrap();

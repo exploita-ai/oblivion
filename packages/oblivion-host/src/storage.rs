@@ -836,9 +836,20 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     if matches!(op, "lock" | "recover") {
         mark_recovery()?;
     }
-    let lock = if matches!(op, "lock" | "recover" | "child-start-close" | "share-release" | "share-export-cancel" | "share-export-cleanup" | "share-import-finish" | "share-import-abort" | "share-import-discard") || branch_latch.is_some() {
+    let proxy_command = if op == "proxy-profiles" {
+        let bytes = read_storage_request(4096).map_err(|_| Error("invalid_proxy_profile_command"))?;
+        Some(proxy_profiles::Command::decode(&bytes).map_err(Error)?)
+    } else { None };
+    let lock = if op == "status" {
+        wait_for_file_lock(&Path::new(RUN).join("storage.lock"), libc::LOCK_SH, Duration::from_secs(1))?
+    } else if op == "egress" || matches!(proxy_command, Some(proxy_profiles::Command::Select { .. })) {
+        // Unlike archive mutations, a transport change can run alongside a
+        // status reader. The per-slot route lock holds back readiness until
+        // both the gateway change and the profile update have finished.
+        wait_for_file_lock(&Path::new(RUN).join("storage.lock"), libc::LOCK_SH, Duration::from_secs(3))?
+    } else if matches!(op, "lock" | "recover" | "child-start-close" | "share-release" | "share-export-cancel" | "share-export-cleanup" | "share-import-finish" | "share-import-abort" | "share-import-discard") || branch_latch.is_some() {
         recovery_lock()?
-    } else if matches!(op, "status" | "create" | "create-prepare-agent" | "enter-documents" | "prepare-agent" | "prepare-agent-ephemeral" | "session-storage" | "start-agent" | "close-idle" | "agent-release") {
+    } else if matches!(op, "create" | "create-prepare-agent" | "enter-documents" | "prepare-agent" | "prepare-agent-ephemeral" | "session-storage" | "start-agent" | "close-idle" | "agent-release") {
         admission_lock()?
     } else {
         // A manager reads the status every few seconds and owns this lock for
@@ -1184,10 +1195,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
         "proxy-profiles" => {
             let mode = mount_mode()?;
             require(mode != MountMode::Closed, "general_not_open")?;
-            let mut bytes = Zeroizing::new(Vec::new());
-            std::io::stdin().take(4097).read_to_end(&mut bytes)
-                .map_err(|_| Error("invalid_proxy_profile_command"))?;
-            let command = proxy_profiles::Command::decode(&bytes).map_err(Error)?;
+            let command = proxy_command.ok_or(Error("invalid_proxy_profile_command"))?;
             let mut registry = proxy_profiles::Registry::new(
                 read_proxy_profile_archive(&Path::new(PROFILE).join("proxy-profiles.json"))?,
                 read_proxy_profile_archive(&Path::new(RUN).join("proxy-profiles.json"))?,
@@ -1867,9 +1875,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 Ok(None) => false,
                 Err(_) => true,
             };
-            let network_status =
-                network_observation(session_info()?.as_ref().map(|(_, mode)| mode.as_str()));
-            let in_use = matches!(network_status.label.as_str(), "TOR READY" | "SOCKS5 READY");
+            let session = session_info()?;
+            let safe_access = crate::safe_access_store::status(mode != MountMode::Closed)?;
+            let (network_status, egress) = status_route(session.as_ref().map(|(_, mode)| mode.as_str()), safe_access.current)?;
             let status = Status {
                 slot: scope::current(),
                 app_open: mode != MountMode::Closed,
@@ -1888,9 +1896,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                     roots.sort(); roots.dedup(); roots
                 },
                 network_status,
-                session_mode: session_info()?.map(|(_, mode)| visible_session_mode(mode)),
-                active_session: session_info()?.map(|(id, _)| id),
-                safe_access: crate::safe_access_store::status(mode != MountMode::Closed)?,
+                session_mode: session.as_ref().map(|(_, mode)| visible_session_mode(mode.clone())),
+                active_session: session.as_ref().map(|(id, _)| id.clone()),
+                safe_access,
                 general_present: !backing_recovery_required && !backing_unavailable
                     && config.general_image.try_exists().map_err(|_| Error("image_check_failed"))?,
                 general_incomplete: !backing_recovery_required && !backing_unavailable
@@ -1951,7 +1959,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 recovery_required: recovery_required()?
                     || backing_unavailable
                     || runtime_record("session-recovery-required").exists()
-                    || session_info()?.is_some_and(|(_, mode)| mode == "starting"),
+                    || session.as_ref().is_some_and(|(_, mode)| mode == "starting"),
                 gateway_state: if config.gateway.is_some() {
                     Some(crate::gateway::state()?)
                 } else {
@@ -1966,17 +1974,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                     let (saved, selected) = policy_profiles()?;
                     Some(network::Status::new(saved, selected))
                 },
-                egress: {
-                    let (saved, selected) = transport_profiles()?;
-                    Some(egress::Status {
-                        saved: saved.metadata(),
-                        selected: selected.as_ref().unwrap_or(&saved).metadata(),
-                        temporary: selected.is_some(),
-                        // The gateway runs the selected transport whenever it
-                        // is ready; otherwise no route carries this Safe.
-                        in_use: in_use.then(|| selected.as_ref().unwrap_or(&saved).metadata()),
-                    })
-                },
+                egress,
             };
             println!(
                 "{}",
@@ -2381,6 +2379,7 @@ impl Config {
             !(runtime_record("native-offline").exists() && ephemeral_session()?),
             "ram_safe_opened_offline",
         )?;
+        let _route = wait_for_file_lock(&runtime_record("transport-change.lock"), libc::LOCK_EX, Duration::from_secs(1))?;
         let (saved, _) = transport_profiles()?;
         let profile = match command {
             egress::Command::Save { transport } | egress::Command::Select { transport } => {
@@ -4179,6 +4178,37 @@ mod status_tests {
 
     #[test]
     #[ignore = "requires isolated root-owned tmpfs /run; no production state"]
+    fn status_observes_a_transport_change_without_reading_the_old_route() {
+        assert_eq!(std::env::var("OBLIVION_IDLE_CONTROLLER_TEST").as_deref(), Ok("1"));
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        assert!(!Path::new(RUN).exists());
+        fs::DirBuilder::new().mode(0o700).create(RUN).unwrap();
+        let config = "/run/status-fixture.json";
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(config).unwrap();
+        file.write_all(br#"{"general_image":"/run/absent.luks","general_mib":1024,"session_mib":128,"pbkdf_memory_kib":65536,"manager_uid":1000}"#).unwrap();
+        drop(file);
+        let _storage = try_file_lock(&Path::new(RUN).join("storage.lock"), libc::LOCK_SH)
+            .unwrap_or_else(|error| panic!("{}", error.0));
+        let change = try_file_lock(&runtime_record("transport-change.lock"), libc::LOCK_EX)
+            .unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(matches!(lock(), Err(Error("controller_busy"))));
+        execute(vec!["--config".into(), config.into(), "status".into()], None)
+            .unwrap_or_else(|error| panic!("{}", error.0));
+        let (network, egress) = status_route(Some("agent"), Access::Open)
+            .unwrap_or_else(|error| panic!("{}", error.0));
+        assert_eq!(network.label, "CONNECTING");
+        assert_eq!(network.tor_progress, None);
+        assert!(!network.direct_blocked && egress.is_none());
+        let (offline, _) = status_route(Some("agent"), Access::Offline)
+            .unwrap_or_else(|error| panic!("{}", error.0));
+        assert_eq!(offline.label, "OFFLINE");
+        drop(change);
+        let (_, egress) = status_route(None, Access::Open).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(egress.unwrap().in_use.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires isolated root-owned tmpfs /run; no production state"]
     fn status_waits_for_short_storage_contention() {
         assert_eq!(std::env::var("OBLIVION_IDLE_CONTROLLER_TEST").as_deref(), Ok("1"));
         assert_eq!(unsafe { libc::geteuid() }, 0);
@@ -4722,6 +4752,7 @@ fn secure_process() -> Result<()> {
     require(swaps.lines().count() == 1, "swap_must_be_disabled")
 }
 
+#[cfg(test)]
 fn lock() -> Result<File> {
     lock_named("storage.lock")
 }
@@ -4740,9 +4771,14 @@ pub(crate) fn recovery_lock() -> Result<File> {
 }
 
 fn wait_for_storage_lock(timeout: Duration) -> Result<File> {
+    runtime()?;
+    wait_for_file_lock(&Path::new(RUN).join("storage.lock"), libc::LOCK_EX, timeout)
+}
+
+fn wait_for_file_lock(path: &Path, mode: libc::c_int, timeout: Duration) -> Result<File> {
     let deadline = Instant::now() + timeout;
     loop {
-        match lock() {
+        match try_file_lock(path, mode) {
             Err(Error("controller_busy")) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -4753,6 +4789,15 @@ fn wait_for_storage_lock(timeout: Duration) -> Result<File> {
 
 pub(crate) fn lock_named(name: &str) -> Result<File> {
     runtime()?;
+    let path = if matches!(name, "storage.lock" | "daemon.lock") { Path::new(RUN).join(name) } else { runtime_record(name) };
+    let file = try_file_lock(&path, libc::LOCK_EX)?;
+    // Resident threads can hold the storage lock while the daemon starts a
+    // worker. The worker must acquire its own lock after exec.
+    if name != "storage.lock" { inherit_lock(&file)?; }
+    Ok(file)
+}
+
+fn try_file_lock(path: &Path, mode: libc::c_int) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -4760,18 +4805,16 @@ pub(crate) fn lock_named(name: &str) -> Result<File> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(if matches!(name, "storage.lock" | "daemon.lock") { Path::new(RUN).join(name) } else { runtime_record(name) })
+        .open(path)
         .map_err(|_| Error("lock_failed"))?;
-    unsafe {
-        require(
-            libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0,
-            "controller_busy",
-        )?;
+    if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
+        return Ok(file);
     }
-    // Resident threads can hold the storage lock while the daemon starts a
-    // worker. The worker must acquire its own lock after exec.
-    if name != "storage.lock" { inherit_lock(&file)?; }
-    Ok(file)
+    Err(if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+        Error("controller_busy")
+    } else {
+        Error("lock_failed")
+    })
 }
 
 fn inherit_lock(file: &File) -> Result<()> {
@@ -5460,7 +5503,34 @@ fn diagnostic_report() -> Result<oblivion_host::diagnostics::Report> {
     })
 }
 
-fn network_observation(mode: Option<&str>) -> network::Observation {
+fn status_route(mode: Option<&str>, access: Access) -> Result<(network::Observation, Option<egress::Status>)> {
+    let _route = match try_file_lock(&runtime_record("transport-change.lock"), libc::LOCK_SH) {
+        Ok(lock) => lock,
+        Err(Error("controller_busy")) => {
+            // The gateway is synchronously replacing the route. Neither the
+            // old probe, its Tor percentage nor its saved profile verifies
+            // readiness for this opening during the change.
+            let mut pending = unverified_route();
+            pending.label = if mode == Some("agent") && access != Access::Offline && !runtime_record("native-offline").exists() {
+                "CONNECTING"
+            } else { "OFFLINE" }.into();
+            return Ok((pending, None));
+        }
+        Err(error) => return Err(error),
+    };
+    let observation = network_observation(mode);
+    let ready = matches!(observation.label.as_str(), "TOR READY" | "SOCKS5 READY");
+    let (saved, selected) = transport_profiles()?;
+    let effective = selected.as_ref().unwrap_or(&saved);
+    Ok((observation, Some(egress::Status {
+        saved: saved.metadata(),
+        selected: effective.metadata(),
+        temporary: selected.is_some(),
+        in_use: ready.then(|| effective.metadata()),
+    })))
+}
+
+fn unverified_route() -> network::Observation {
     let host_link = fs::read_dir("/sys/class/net").ok().map(|entries| {
         entries.flatten().any(|entry| {
             entry.file_name() != "lo"
@@ -5468,7 +5538,7 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
                     .is_ok_and(|state| state.trim() == "up")
         })
     });
-    let mut result = network::Observation {
+    network::Observation {
         label: "STATUS UNKNOWN".into(),
         host_link: match host_link {
             Some(true) => "CONNECTED",
@@ -5480,7 +5550,11 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
         age_ms: 0,
         tor_progress: None,
         transport_change_error: None,
-    };
+    }
+}
+
+fn network_observation(mode: Option<&str>) -> network::Observation {
+    let mut result = unverified_route();
     if matches!(mode, Some("documents" | "share")) || runtime_record("native-offline").exists() {
         if crate::vm::network_devices().is_ok_and(|count| count == 0) {
             result.label = "OFFLINE · NO NETWORK DEVICE".into();

@@ -112,9 +112,12 @@ says so: the Safe uses it also the next times it opens, until `network set`
 changes it. In `network status --json`, `egress.selected` is the transport the
 Safe is set to use and `egress.in_use` the one carrying its traffic now; while
 the network is not ready, for example while Tor connects or a proxy fails,
-`in_use` is empty and the Safe is offline. A proxy that accepts the connection
-but never answers leaves the Safe offline too, and Oblivion says that the proxy
-did not answer.
+`in_use` is empty and the Safe is offline. During an active transport change,
+`network status` can answer `CONNECTING` without waiting for the change command.
+In JSON, `egress` and `network_status.tor_progress` are `null` until that command
+finishes; the prior route and its last known progress cannot verify the new one.
+A proxy that accepts the connection but never answers leaves the Safe offline
+too, and Oblivion says that the proxy did not answer.
 
 ### Allow and block rules
 
