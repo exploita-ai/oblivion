@@ -827,8 +827,8 @@ pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) 
     if record.phase == Phase::Stopped {
         return Ok(());
     }
-    // A failed stop replies with a generic error, and a supervisor that ends
-    // on an error closes the pipe; both save the cause before that.
+    // Idle shutdown can finish while this command is waiting for its stop
+    // reply. The journal for that same generation records the actual outcome.
     let reply = match exchange(
         settings,
         Action::Stop,
@@ -839,15 +839,26 @@ pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) 
     ) {
         Ok((_, reply)) => reply,
         Err(error) => {
-            return Err(match Journal::read(settings, &identity) {
-                Ok(Some(current))
-                    if current.generation == record.generation
-                        && current.phase == Phase::Recovery =>
+            let Ok(Some(current)) = Journal::read(settings, &identity) else {
+                return Err(error);
+            };
+            if current.generation != record.generation {
+                return Err(error);
+            }
+            return match current.phase {
+                Phase::Recovery => Err(current.recovery_error()),
+                Phase::Stopped
+                    if matches!(
+                        error.0,
+                        "supervisor_unavailable"
+                            | "supervisor_request_failed"
+                            | "supervisor_reply_failed"
+                    ) =>
                 {
-                    current.recovery_error()
+                    Ok(())
                 }
-                _ => error,
-            });
+                _ => Err(error),
+            };
         }
     };
     if reply.phase != Phase::Stopped {
@@ -2745,6 +2756,67 @@ mod tests {
         .unwrap();
         assert!(reply.phase == Phase::Starting);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn lost_stop_reply_requires_the_original_generation_to_have_stopped() {
+        for (phase, same_generation, expected_error) in [
+            (Phase::Stopped, true, None),
+            (Phase::Stopped, false, Some("supervisor_reply_failed")),
+            (Phase::Quiescing, true, Some("supervisor_reply_failed")),
+            (Phase::Recovery, true, Some("hcs_start_failed")),
+        ] {
+            let area = Area::new();
+            let settings = area.settings();
+            let identity = Identity::current().unwrap();
+            let mut record = Record {
+                version: 1,
+                binding: settings.binding.clone(),
+                generation: random_id().unwrap(),
+                phase: Phase::Quiescing,
+                resident: false,
+                boot: Boot::Existing,
+                failure: None,
+            };
+            let mut journal = Journal::writer(&settings, &identity, true).unwrap();
+            journal.save(&record).unwrap();
+            let mut endpoint = Endpoint::bind(&settings.name(), Purpose::Supervision).unwrap();
+            let worker = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let pipe = endpoint
+                    .accept(&AtomicBool::new(false), deadline)
+                    .unwrap()
+                    .unwrap();
+                let mut peer = Peer::new(pipe);
+                let message = loop {
+                    assert!(Instant::now() < deadline);
+                    if let Some(message) = peer.poll() {
+                        break message;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                assert!(matches!(message.action, Action::Stop));
+                assert!(message.binding == record.binding);
+                assert_eq!(message.generation, record.generation);
+                // The durable outcome must precede closing the authenticated
+                // pipe, just as when the idle shutdown finishes first.
+                record.phase = phase;
+                if !same_generation {
+                    record.generation = random_id().unwrap();
+                }
+                if phase == Phase::Recovery {
+                    record.failure = Some("hcs_start_failed".into());
+                }
+                journal.save(&record).unwrap();
+            });
+            let result = super::stop(
+                &settings,
+                Arc::new(AtomicBool::new(false)),
+                Instant::now() + Duration::from_secs(5),
+            );
+            worker.join().unwrap();
+            assert_eq!(result.err().map(|error| error.0), expected_error);
+        }
     }
 
     #[test]
