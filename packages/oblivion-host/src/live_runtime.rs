@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 #[derive(Deserialize)]
 struct Data {
@@ -305,11 +306,14 @@ pub(super) fn reset() -> Result<()> {
             "Close all work and stop the Live runtime before changing its storage mode".into(),
         );
     }
-    recover_sockets(&[
-        socket.clone(),
-        sidecar(&socket, ".qmp"),
-        sidecar(&socket, ".auth"),
-    ])?;
+    recover_sockets(
+        &[
+            socket.clone(),
+            sidecar(&socket, ".qmp"),
+            sidecar(&socket, ".auth"),
+        ],
+        Duration::ZERO,
+    )?;
     for name in ["runtime.json", "vm.json", "ram-entered", "ephemeral.raw"] {
         let target = root.join(name);
         match fs::symlink_metadata(&target) {

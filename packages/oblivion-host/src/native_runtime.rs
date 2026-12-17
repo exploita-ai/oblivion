@@ -2638,16 +2638,38 @@ pub fn recover() -> Result<()> {
     if !try_lock(&startup)? || !try_lock(&running)? {
         return Err("runtime_still_running".into());
     }
-    recover_sockets(&backend_sockets(&settings.control_socket))?;
+    recover_sockets(&backend_sockets(&settings.control_socket), Duration::from_secs(2))?;
     lifecycle::recovered(&settings)
 }
 
-fn recover_sockets(paths: &[PathBuf]) -> Result<()> {
-    remove_disconnected_sockets(disconnected_sockets(paths)?)
+#[derive(Debug)]
+struct RecoverySocketBusy;
+
+impl std::fmt::Display for RecoverySocketBusy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("runtime_socket_still_active")
+    }
+}
+
+impl std::error::Error for RecoverySocketBusy {}
+
+fn recover_sockets(paths: &[PathBuf], wait: Duration) -> Result<()> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match disconnected_sockets(paths) {
+            // A Linux QEMU child can still be releasing an endpoint after
+            // its helper and supervisor have exited. Keep both startup locks
+            // held and recheck all endpoints before removing any of them.
+            Err(error) if error.is::<RecoverySocketBusy>() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return remove_disconnected_sockets(result?),
+        }
+    }
 }
 
 fn disconnected_sockets(paths: &[PathBuf]) -> Result<Vec<(PathBuf, u64, u64)>> {
-    use std::os::unix::net::UnixStream;
+    use std::io::{Error, ErrorKind};
     let mut disconnected = Vec::new();
     for path in paths {
         let info = match fs::symlink_metadata(path) {
@@ -2661,11 +2683,17 @@ fn disconnected_sockets(paths: &[PathBuf]) -> Result<Vec<(PathBuf, u64, u64)>> {
         {
             return Err("unsafe_runtime_socket".into());
         }
-        match UnixStream::connect(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-                disconnected.push((path.to_owned(), info.dev(), info.ino()))
-            }
-            _ => return Err("runtime_socket_still_active".into()),
+        match crate::remote_control::connect_peer(path, Duration::from_millis(100)) {
+            Ok(_) => return Err(RecoverySocketBusy.into()),
+            Err(error) => match error.downcast_ref::<Error>().map(Error::kind) {
+                Some(ErrorKind::ConnectionRefused) => {
+                    disconnected.push((path.to_owned(), info.dev(), info.ino()));
+                }
+                Some(ErrorKind::NotFound | ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    return Err(RecoverySocketBusy.into());
+                }
+                _ => return Err(error),
+            },
         }
     }
     Ok(disconnected)
@@ -3787,14 +3815,64 @@ mod tests {
         let active = fixture.0.join("active.sock");
         let listener = UnixListener::bind(&active).unwrap();
         fs::set_permissions(&active, fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(recover_sockets(&[stale.clone(), active.clone()]).is_err());
+        assert!(recover_sockets(&[stale.clone(), active.clone()], Duration::ZERO).is_err());
         assert!(stale.exists());
         drop(listener);
-        recover_sockets(&[stale.clone(), active.clone()]).unwrap();
+        recover_sockets(&[stale.clone(), active.clone()], Duration::ZERO).unwrap();
         assert!(!stale.exists() && !active.exists());
         fs::write(&stale, b"not a socket").unwrap();
-        assert!(recover_sockets(&[stale.clone()]).is_err());
+        assert!(recover_sockets(&[stale.clone()], Duration::ZERO).is_err());
         assert!(stale.exists());
+    }
+
+    #[test]
+    fn explicit_recovery_leaves_all_endpoints_when_the_wait_expires() {
+        let fixture = Fixture::new();
+        let stale = fixture.0.join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o600)).unwrap();
+        let active = fixture.0.join("active.sock");
+        let _listener = UnixListener::bind(&active).unwrap();
+        fs::set_permissions(&active, fs::Permissions::from_mode(0o600)).unwrap();
+        let wait = Duration::from_millis(75);
+        let started = Instant::now();
+        let error = recover_sockets(&[stale.clone(), active.clone()], wait).unwrap_err();
+        assert!(error.is::<RecoverySocketBusy>());
+        assert!(started.elapsed() >= wait);
+        assert!(stale.exists() && active.exists());
+    }
+
+    #[test]
+    fn explicit_recovery_waits_for_an_endpoint_to_close_before_unlinking() {
+        let fixture = Fixture::new();
+        let stale = fixture.0.join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o600)).unwrap();
+        let closing = fixture.0.join("closing.sock");
+        let listener = UnixListener::bind(&closing).unwrap();
+        fs::set_permissions(&closing, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let observed_stale = stale.clone();
+        let probe = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match listener.accept() {
+                    Ok(_) => {
+                        assert!(observed_stale.exists(), "must not remove any path while a listener remains");
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+                        && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("expected a probe of the closing listener: {error}"),
+                }
+            }
+        });
+        recover_sockets(&[stale.clone(), closing.clone()], Duration::from_secs(2)).unwrap();
+        probe.join().unwrap();
+        assert!(!stale.exists() && !closing.exists());
     }
 
     #[test]

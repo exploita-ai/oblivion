@@ -181,6 +181,9 @@ pub fn explain(error: &str) -> String {
         "controller_busy" | "runtime_busy" => {
             "Oblivion is finishing another operation. Retry in a moment."
         }
+        "runtime_socket_still_active" => {
+            "Oblivion could not confirm that its runtime sockets have closed. No sockets were removed. Wait a moment, then run oblivion runtime recover again."
+        }
         "backing_recovery_required" => {
             "The disk that holds the encrypted archive needs a check before Oblivion can open again. Run oblivion repair-backing."
         }
