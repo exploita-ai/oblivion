@@ -2,7 +2,7 @@ use oblivion_cli::{
     controller::{Call, Controller, Result},
     network, proxy_profiles, run,
 };
-use oblivion_wire::control::Operation;
+use oblivion_wire::{control::Operation, control_client};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -17,16 +17,18 @@ struct Sent {
     body: Zeroizing<Vec<u8>>,
 }
 struct Runtime {
-    responses: VecDeque<String>,
+    responses: VecDeque<Result<String>>,
     sent: Vec<Sent>,
+    waits: Vec<Duration>,
     passwords: VecDeque<Vec<u8>>,
     prompts: Vec<&'static str>,
 }
 impl Runtime {
     fn new(responses: Vec<String>) -> Self {
         Self {
-            responses: responses.into(),
+            responses: responses.into_iter().map(Ok).collect(),
             sent: vec![],
+            waits: vec![],
             passwords: VecDeque::new(),
             prompts: vec![],
         }
@@ -42,7 +44,7 @@ impl Controller for Runtime {
             expected: call.expected_session.map(str::to_owned),
             body: Zeroizing::new(call.secret.to_vec()),
         });
-        Ok(self.responses.pop_front().expect("unexpected RPC"))
+        self.responses.pop_front().expect("unexpected RPC")
     }
 }
 impl run::Runtime for Runtime {
@@ -80,8 +82,9 @@ impl run::Runtime for Runtime {
     fn elapsed(&self, _: &()) -> Duration {
         panic!("cannot start a gateway")
     }
-    fn wait(&mut self, _: Duration) -> Result<()> {
-        panic!("cannot start a gateway")
+    fn wait(&mut self, duration: Duration) -> Result<()> {
+        self.waits.push(duration);
+        Ok(())
     }
     fn notice(&mut self, _: run::Notice<'_>) -> Result<()> {
         panic!("diagnostics use supplied writer")
@@ -376,6 +379,85 @@ fn a_change_that_leaves_a_safe_without_a_connection_is_not_a_success() {
             noted
         );
     }
+}
+
+#[test]
+fn a_busy_observation_does_not_cancel_or_replay_a_transport_change() {
+    let busy = || Err(control_client::Error::Rejected("controller_busy".into()).into_boxed());
+    let mut runtime = Runtime::new(vec![
+        state("persistent", true),
+        String::new(),
+        observation(),
+    ]);
+    runtime.responses.push_front(busy());
+    runtime.responses.insert(3, busy());
+    let command = network::parse(&args(&["set", "--safe", "GB", "--tor", "--json"])).unwrap();
+    let mut output = vec![];
+    assert_eq!(
+        network::execute(&mut runtime, command, &mut output, &mut vec![]).unwrap(),
+        0
+    );
+    assert_eq!(String::from_utf8(output).unwrap().trim(), observation());
+    assert_eq!(runtime.waits, [Duration::from_millis(100); 2]);
+    assert_eq!(
+        runtime
+            .sent
+            .iter()
+            .map(|call| call.operation)
+            .collect::<Vec<_>>(),
+        [
+            Operation::Status,
+            Operation::Status,
+            Operation::Egress,
+            Operation::Status,
+            Operation::Status
+        ]
+    );
+    assert!(
+        runtime.sent[3..]
+            .iter()
+            .all(|call| call.slot == Some(2) && call.expected.as_deref() == Some(ID))
+    );
+}
+
+#[test]
+fn a_busy_status_after_a_confirmed_change_stops_after_two_retries() {
+    let mut runtime = Runtime::new(vec![state("persistent", true), String::new()]);
+    runtime.responses.extend(
+        (0..3).map(|_| Err(control_client::Error::Rejected("controller_busy".into()).into_boxed())),
+    );
+    let command = network::parse(&args(&["set", "--safe", "GB", "--tor"])).unwrap();
+    let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("The network change was accepted")
+    );
+    assert_eq!(runtime.waits.len(), 2);
+    assert_eq!(runtime.sent.len(), 5);
+    assert_eq!(runtime.sent[1].operation, Operation::Egress);
+    assert!(
+        runtime.sent[2..]
+            .iter()
+            .all(|call| call.operation == Operation::Status)
+    );
+}
+
+#[test]
+fn a_transport_change_without_a_reply_is_never_retried() {
+    let mut runtime = Runtime::new(vec![state("persistent", true)]);
+    runtime.responses.push_back(Err(
+        std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()
+    ));
+    let command = network::parse(&args(&["set", "--safe", "GB", "--tor"])).unwrap();
+    let error = network::execute(&mut runtime, command, &mut vec![], &mut vec![]).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    assert!(runtime.waits.is_empty());
+    assert_eq!(runtime.sent.len(), 2);
+    assert_eq!(runtime.sent[1].operation, Operation::Egress);
 }
 
 #[test]

@@ -5,9 +5,11 @@ use crate::{proxy, run};
 use oblivion_transport::policy::{Access, Action, Rule};
 use oblivion_transport::rules::{self, Refused};
 use oblivion_wire::control::Operation;
+use oblivion_wire::control_client;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{IpAddr, Ipv6Addr};
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 // A transport may contain credentials; neither command type implements Debug.
@@ -193,7 +195,12 @@ pub fn execute<R: run::Runtime>(
     output: &mut impl Write,
     diagnostics: &mut impl Write,
 ) -> Result<i32> {
-    let state = controller::status(runtime)?;
+    let changed = command.change.is_some();
+    let state = if changed {
+        observe_for_change(runtime, controller::status)?
+    } else {
+        controller::status(runtime)?
+    };
     if !state.app_open {
         return Err("Unlock Oblivion before selecting a Safe".into());
     }
@@ -218,7 +225,6 @@ pub fn execute<R: run::Runtime>(
     if !oblivion_wire::control::valid_id(&id) {
         return Err("invalid_safe_id".into());
     }
-    let changed = command.change.is_some();
     let transport_changed = matches!(
         command.change,
         Some(Change::Transport(_) | Change::Profile(_))
@@ -266,7 +272,9 @@ pub fn execute<R: run::Runtime>(
                 )
             }
             Change::Forget(target) => {
-                let current: RuleStatus = decode(&read_status(runtime, opened.slot, &id)?)?;
+                let current: RuleStatus = decode(&observe_for_change(runtime, |runtime| {
+                    read_status(runtime, opened.slot, &id)
+                })?)?;
                 let rule = current
                     .network_policy
                     .policy
@@ -294,7 +302,19 @@ pub fn execute<R: run::Runtime>(
             secret: &body,
         })?;
     }
-    let status = read_status(runtime, opened.slot, &id)?;
+    let status = if changed {
+        observe_for_change(runtime, |runtime| read_status(runtime, opened.slot, &id)).map_err(
+            |error| {
+                if status_busy(error.as_ref()) {
+                    "The network change was accepted, but the controller is busy. Check it with oblivion network status --safe SAFE before retrying.".into()
+                } else {
+                    error
+                }
+            },
+        )?
+    } else {
+        read_status(runtime, opened.slot, &id)?
+    };
     if command.rules {
         let current: RuleStatus = decode(&status)?;
         let blocked: rules::Blocked = decode(&runtime.request(Call {
@@ -447,6 +467,30 @@ fn ago(seconds: u64) -> String {
         120..3600 => format!("{} minutes ago", seconds / 60),
         3600..7200 => "1 hour ago".to_owned(),
         _ => format!("{} hours ago", seconds / 3600),
+    }
+}
+
+fn status_busy(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(error.downcast_ref::<control_client::Error>(),
+        Some(control_client::Error::Rejected(code)) if code == "controller_busy")
+}
+
+// A parallel read can occupy the status worker before or after a network
+// change. Retry only observations the controller explicitly refused, never
+// replay a change whose outcome could be unknown.
+fn observe_for_change<R: run::Runtime, T>(
+    runtime: &mut R,
+    mut observe: impl FnMut(&mut R) -> Result<T>,
+) -> Result<T> {
+    let mut retries = 0;
+    loop {
+        match observe(runtime) {
+            Err(error) if retries < 2 && status_busy(error.as_ref()) => {
+                retries += 1;
+                runtime.wait(Duration::from_millis(100))?;
+            }
+            result => return result,
+        }
     }
 }
 
