@@ -425,6 +425,29 @@ fn status_recovery_and_discard_print_only_validated_receiver_outcomes() {
 }
 
 #[test]
+fn busy_import_status_does_not_claim_that_nothing_was_copied() {
+    for action in ["status", "recover", "discard"] {
+        let mut backend = Files::new(vec![status(&active()), status(&current())]);
+        backend.outcomes.push_back(Err("copy_in_progress"));
+        let mut output = vec![];
+        let error = files::execute(
+            &mut backend,
+            command(&[action, "--safe", "GB", "--operation", OP, "--json"]),
+            &mut output,
+            &mut vec![],
+        )
+        .unwrap_err()
+        .to_string();
+        backend.controller.finished();
+        assert_eq!(backend.reached.len(), 1);
+        assert_eq!(backend.reached[0]["action"], "status");
+        assert!(output.is_empty());
+        assert!(error.contains("not confirmed") && error.contains("oblivion files status"));
+        assert!(!error.contains("Nothing was copied"));
+    }
+}
+
+#[test]
 fn fresh_opening_host_and_safe_fences_reject_before_adapter_recovery() {
     for changed in [
         "nonce",

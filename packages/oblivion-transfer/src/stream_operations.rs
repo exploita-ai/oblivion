@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use crate::native_files::Request;
@@ -339,7 +340,12 @@ pub fn manage(
     if matches!(action, Action::Status) {
         root.restore_lock()?;
     }
-    root.lock()?;
+    if direction == Direction::Import && matches!(action, Action::Status) {
+        lock_import_status(&root)?;
+        root.require_private()?;
+    } else {
+        root.lock()?;
+    }
     let target_directory = Directory::open(target)?;
     target_directory.require_destination()?;
     let status = inspect(&root, &target_directory, id, safe, opening, direction)?;
@@ -378,6 +384,24 @@ pub fn manage(
             drop(file);
             operation.sync()?;
             inspect(&root, &target_directory, id, safe, opening, direction)
+        }
+    }
+}
+
+fn lock_import_status(root: &Directory) -> io::Result<()> {
+    // Ctrl+C can close the sender while the receiver still holds this lock
+    // to finish publication. Never inspect a partially written receipt.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match root.lock() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(invalid("copy_in_progress"));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            result => return result,
         }
     }
 }

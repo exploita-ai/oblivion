@@ -7,7 +7,7 @@ use oblivion_transfer::native_files::{Action, Context, Direction, State};
 use oblivion_transfer::{Limits, Selection, stream};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use support::Tree;
@@ -52,6 +52,44 @@ fn status(
     )
     .unwrap()
 }
+fn held_inbox(inbox: &Tree) -> File {
+    let file = File::open(&inbox.0).unwrap();
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    file
+}
+
+#[test]
+fn import_status_waits_for_the_receiver_before_reading_its_receipt() {
+    let (inbox, target) = ready();
+    let lock = held_inbox(&inbox);
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(lock);
+    });
+    let result = status(&inbox, &target, Direction::Import);
+    release.join().unwrap();
+    assert_eq!(result.state, State::Ready);
+    assert!(result.receipt.is_some());
+    assert_eq!(fs::read(target.0.join("project/keep.txt")).unwrap(), b"existing output");
+}
+
+#[test]
+fn import_status_admits_no_receipt_if_the_receiver_stays_busy() {
+    let (inbox, target) = ready();
+    let lock = held_inbox(&inbox);
+    let error = stream::operations::manage(
+        &inbox.0, &target.0, ID, SAFE, OPENING, Direction::Import, Action::Status,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "copy_in_progress");
+    assert_eq!(oblivion_transfer::endpoint::failure::exit_status(&error), 70);
+    assert_eq!(fs::read(target.0.join("project/keep.txt")).unwrap(), b"existing output");
+    drop(lock);
+    let result = status(&inbox, &target, Direction::Import);
+    assert_eq!(result.state, State::Ready);
+    assert!(result.receipt.is_some());
+}
+
 fn ready() -> (Tree, Tree) {
     let source = source();
     let inbox = Tree::new();

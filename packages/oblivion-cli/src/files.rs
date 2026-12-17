@@ -562,14 +562,23 @@ pub fn execute<B: Backend>(
             // A Safe refuses an action its copy's state does not allow, but
             // that refusal reaches here only as transfer_peer_failed.
             if !matches!(action, Action::Status) {
-                let current =
-                    backend.manage(&opening, &operation, Action::Status, destination.as_deref())?;
+                let current = backend
+                    .manage(&opening, &operation, Action::Status, destination.as_deref())
+                    .map_err(import_status_error)?;
                 current.validate(&operation, &target.safe_id, &opening.nonce)?;
                 if let Some(refusal) = refused(&current, action, destination.as_deref()) {
                     return Err(refusal.into());
                 }
             }
-            let result = backend.manage(&opening, &operation, action, destination.as_deref())?;
+            let result = backend
+                .manage(&opening, &operation, action, destination.as_deref())
+                .map_err(|error| {
+                    if matches!(action, Action::Status) {
+                        import_status_error(error)
+                    } else {
+                        error
+                    }
+                })?;
             result.validate(&operation, &target.safe_id, &opening.nonce)?;
             if command.json {
                 writeln!(output, "{}", serde_json::to_string(&result)?)?;
@@ -581,6 +590,13 @@ pub fn execute<B: Backend>(
         CommandAction::Usb { .. } => unreachable!("USB operation handled by the Live launcher"),
     }
     Ok(0)
+}
+
+fn import_status_error(error: Box<dyn std::error::Error>) -> Box<dyn std::error::Error> {
+    if error.to_string() == "copy_in_progress" {
+        return "The Safe is still finishing a file operation. The result of this copy is not confirmed. Wait a moment, then run oblivion files status again. (copy_in_progress)".into();
+    }
+    error
 }
 
 /// The command that runs `action` on this copy. An export's records are in

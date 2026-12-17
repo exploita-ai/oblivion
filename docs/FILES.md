@@ -60,6 +60,11 @@ folder** reads export records only inside the directory you select again; no
 global list of destination paths is saved. Select a record to check its current
 outcome before recovery or discard. Listing alone never starts a copy.
 
+After an interrupted import, `files status` waits briefly if the Safe is still
+finishing the transfer. If the result is still unconfirmed, check status again
+rather than starting another copy. This check does not publish or discard an
+import.
+
 ```sh
 oblivion files transfers --safe research --json
 oblivion files transfers --safe research --destination ./exports --json
