@@ -407,6 +407,17 @@ impl Need {
         }
     }
 
+    /// What a runtime that needs oblivion runtime recover first needs, by what
+    /// its storage holds. Storage that could not be read may need the repair
+    /// too, so both steps are named (W-501).
+    pub fn recover_first(storage: Option<oblivion_wire::runtime_storage::Stopped>) -> Self {
+        use oblivion_wire::runtime_storage::Stopped;
+        match storage {
+            Some(Stopped::Locked | Stopped::NoArchive) => Self::Recover,
+            Some(Stopped::NeedsRepair) | None => Self::RecoverThenRepair,
+        }
+    }
+
     /// Its name in the JSON of status (L-502).
     pub fn name(self) -> &'static str {
         match self {

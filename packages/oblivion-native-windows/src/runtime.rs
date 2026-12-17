@@ -442,9 +442,27 @@ fn serve(
                 return Err(Error("runtime_control_authentication_failed"));
             }
             if Instant::now() >= next_observation {
-                let status = machine.state(Instant::now() + Duration::from_secs(2), &|| {
+                let status = match machine.state(Instant::now() + Duration::from_secs(2), &|| {
                     lifetime.check()
-                })?;
+                }) {
+                    Ok(status) => status,
+                    // W-501: a VM ended from outside Oblivion, as by hcsdiag
+                    // kill, no longer answers for its state. Windows' own
+                    // list, which then has no VM with this ID, tells that
+                    // apart from an answer this version could not read.
+                    Err(error @ Error("hcs_properties_failed" | "hcs_properties_missing")) => {
+                        let gone = machine
+                            .vanished(Instant::now() + Duration::from_secs(5), &|| {
+                                lifetime.check()
+                            });
+                        return Err(if gone == Ok(true) {
+                            Error(crate::failure::STOPPED_UNEXPECTEDLY)
+                        } else {
+                            error
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
                 next_observation = Instant::now() + Duration::from_secs(1);
                 match status.state {
                     State::Running => {

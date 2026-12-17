@@ -17,20 +17,22 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FileRenameInformation, NtCreateFile, NtFlushBuffersFileEx, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, RtlNtStatusToDosError, UNICODE_STRING,
+    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, RtlNtStatusToDosError,
+    STATUS_DELETE_PENDING, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, DELETE, FILE_ATTRIBUTE_DEVICE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_INFO,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-    FILE_TYPE_DISK, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    FileIdInfo, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFileType, GetFinalPathNameByHandleW, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
-    LockFileEx, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
-    VOLUME_NAME_GUID,
+    FILE_TYPE_DISK, FileBasicInfo, FileDispositionInfoEx, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
+    SetFileInformationByHandle, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::IO::{IO_STATUS_BLOCK, OVERLAPPED};
 use windows_sys::Win32::System::SystemServices::{
@@ -291,16 +293,39 @@ impl Directory {
         Ok(file)
     }
 
-    /// Called only for a newly created, approved receiver inbox. Read-only
-    /// status/listing never manufactures a missing lock or adopts another root.
-    /// The export inbox keeps only this empty lock file. Explorer shows a
-    /// folder whose name starts with a dot, so it is also marked hidden.
+    /// Called only for a newly created, approved receiver inbox, or by
+    /// [`Self::restore_lock`]. Listing never manufactures a missing lock or
+    /// adopts another root. The lock file goes with the inbox, through
+    /// [`Self::remove_inbox`]. Explorer shows a folder whose name starts with
+    /// a dot, so it is also marked hidden.
     pub fn initialize_lock(&self) -> io::Result<()> {
         self.require_private()?;
         let file = self.create_file(".lock")?;
         file.sync_all()?;
         self.hide()?;
         self.sync()
+    }
+
+    /// W-504: a crash between the two deletions of [`Self::remove_inbox`]
+    /// leaves the inbox without its lock file. An export or status puts it
+    /// back, only in an inbox with no entries at all that passes the owner
+    /// and ACL checks of a new one; no open accepts a reparse point
+    /// (`information`). Any other inbox keeps refusing a missing lock. Two
+    /// exports may both try: one creates the file, and the other finds it.
+    pub fn restore_lock(&self) -> io::Result<()> {
+        self.require_private()?;
+        let mut empty = true;
+        self.visit(|_| {
+            empty = false;
+            Ok(())
+        })?;
+        if !empty {
+            return Ok(());
+        }
+        match self.initialize_lock() {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            result => result,
+        }
     }
 
     fn hide(&self) -> io::Result<()> {
@@ -685,6 +710,71 @@ impl Directory {
         require(same_file(&file, expected)?, "publication_changed")?;
         mark_delete(&file)
     }
+
+    /// W-504: remove the export inbox `name` when it holds nothing but its
+    /// empty lock file. The caller has closed its own handles to it, so the
+    /// lock is free. The folder is opened for deletion first. That fails while
+    /// another export has it open, as each does from before it takes the lock
+    /// until it ends, and while this handle stays open no export can open the
+    /// folder. The lock file is then opened for deletion, which fails while
+    /// anyone has it open to lock it, since [`Self::lock`] does not share
+    /// deletion. So no export holds or takes the lock while its file goes.
+    /// Each name goes when its handle closes, even if a scanner keeps one
+    /// open. If the folder cannot go, its lock file is put back.
+    pub fn remove_inbox(&self, name: &str, expected: &FileIdentity) -> io::Result<()> {
+        let folder = self.child(
+            name,
+            FILE_GENERIC_READ | DELETE | READ_CONTROL,
+            FILE_OPEN,
+            FILE_DIRECTORY_FILE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            false,
+        )?;
+        require(expected.matches(&folder)?, "native_directory_changed")?;
+        let inbox = Self::new(folder, Some(self.0.clone()), self.0.identity.clone())?;
+        inbox.require_private()?;
+        require(inbox.names(2)? == [".lock"], "receive_root_not_empty")?;
+        let lock = inbox.child(
+            ".lock",
+            FILE_READ_ATTRIBUTES | DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            false,
+        )?;
+        verify_source(&lock)?;
+        require(lock.metadata()?.len() == 0, "unsafe_receive_lock")?;
+        delete_now(&lock)?;
+        drop(lock);
+        if let Err(error) = delete_now(&inbox.0.file) {
+            let _ = inbox.create_file(".lock").and_then(|file| file.sync_all());
+            return Err(error);
+        }
+        drop(inbox);
+        self.sync()
+    }
+}
+
+/// Remove the name when this handle closes, even if other handles stay open,
+/// as a POSIX unlink does. Filesystems without it refuse, and keep the name.
+fn delete_now(file: &File) -> io::Result<()> {
+    let information = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&information as *const FILE_DISPOSITION_INFO_EX).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } == 0
+    {
+        return Err(os_error(
+            "SetFileInformationByHandle(FileDispositionInfoEx)",
+        ));
+    }
+    Ok(())
 }
 
 fn same_file(left: &File, right: &File) -> io::Result<bool> {
@@ -874,6 +964,18 @@ impl std::fmt::Display for FilesystemError {
     }
 }
 impl std::error::Error for FilesystemError {}
+
+/// W-504: another export holds this inbox for a moment to remove it, so
+/// opening it finds it open for deletion, or being deleted.
+pub(crate) fn removing(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<FilesystemError>())
+        .is_some_and(|error| {
+            error.code == ERROR_SHARING_VIOLATION as i32
+                || error.status == Some(STATUS_DELETE_PENDING)
+        })
+}
 
 fn os_error(operation: &'static str) -> io::Error {
     let error = io::Error::last_os_error();

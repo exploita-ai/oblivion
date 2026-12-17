@@ -331,9 +331,14 @@ pub fn manage(
                 can_discard: false,
             });
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(super::busy(error)),
     };
     root.require_private()?;
+    // W-504: status also repairs an inbox a crash left empty.
+    #[cfg(windows)]
+    if matches!(action, Action::Status) {
+        root.restore_lock()?;
+    }
     root.lock()?;
     let target_directory = Directory::open(target)?;
     target_directory.require_destination()?;
@@ -345,12 +350,12 @@ pub fn manage(
             // and verified, it removes them, under the same lock and checks as
             // the next export, and the inbox if that leaves it empty. Only
             // this operation's records go, never the copy. If removal fails,
-            // the next export to this folder removes them.
+            // the next export to this folder removes them. W-504: an inbox
+            // that holds nothing else, such as one a crash left, goes too.
             if direction == Direction::Export
-                && status.state == State::Published
-                && remove(&root, id).is_ok()
+                && (status.state != State::Published || remove(&root, id).is_ok())
             {
-                super::remove_empty_inbox(&target_directory, &root);
+                super::remove_empty_inbox(&target_directory, root);
             }
             Ok(status)
         }
@@ -392,7 +397,7 @@ pub fn inventory(inbox: &Path, target: &Path, query: &TransfersQuery) -> io::Res
     let target = Directory::open(target)?;
     target.require_destination()?;
     let target_identity = target.identity()?;
-    let Some(root) = optional(Directory::open(inbox))? else {
+    let Some(root) = optional(Directory::open(inbox).map_err(super::busy))? else {
         return Ok(page);
     };
     root.require_private()?;

@@ -135,6 +135,23 @@ impl Machine {
         }
     }
 
+    /// Whether this system, whose own properties query just failed, is gone,
+    /// as when it is ended from outside Oblivion with hcsdiag kill (W-501).
+    /// Only the scoped inventory tells; it is asked again while its answer is
+    /// not final, until the deadline, which leaves the failure as it was.
+    pub fn vanished(&self, deadline: Instant, check: &dyn Fn() -> Result<()>) -> Result<bool> {
+        loop {
+            if let Ok(listed) = inventory(&self.id, deadline, check) {
+                if let Some(vanished) = hcs_model::vanished(&listed, &self.id, &self.owner) {
+                    return Ok(vanished);
+                }
+            }
+            check()?;
+            remaining(deadline)?;
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     fn change(
         &self,
         deadline: Instant,
@@ -224,6 +241,12 @@ pub fn reconcile(
         terminated?;
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
+}
+
+/// Whether a supervisor in Recovery may release its clients' leases: Windows
+/// lists no system with this ID at all (W-501).
+pub fn releases_leases(id: &str, deadline: Instant) -> bool {
+    hcs_model::releases_leases(inventory(id, deadline, &|| Ok(())).ok().as_deref(), id)
 }
 
 fn inventory(id: &str, deadline: Instant, check: &dyn Fn() -> Result<()>) -> Result<String> {

@@ -25,25 +25,30 @@ impl Area {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let identity = Identity::current().unwrap();
-        let descriptor = identity.file_descriptor().unwrap();
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.as_ptr(),
-            bInheritHandle: 0,
-        };
-        let wide = path
-            .to_str()
-            .unwrap()
-            .encode_utf16()
-            .chain(Some(0))
-            .collect::<Vec<_>>();
-        assert_ne!(unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) }, 0);
+        private_directory(&path);
         Self(path)
     }
     fn inbox(&self) -> PathBuf {
         self.0.join(".oblivion-transfers")
     }
+}
+
+/// A folder only the current account can use, as Oblivion creates its own.
+fn private_directory(path: &Path) {
+    let identity = Identity::current().unwrap();
+    let descriptor = identity.file_descriptor().unwrap();
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.as_ptr(),
+        bInheritHandle: 0,
+    };
+    let wide = path
+        .to_str()
+        .unwrap()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    assert_ne!(unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) }, 0);
 }
 impl Drop for Area {
     fn drop(&mut self) {
@@ -190,8 +195,8 @@ fn lost_final_ack_is_published_and_discovered_after_every_handle_was_closed() {
         published.source_opening.as_deref(),
         Some(context.opening.as_str())
     );
-    // M-220: the status that finds the export published removes its records.
-    // The inbox keeps only its empty lock file, and the copy stays.
+    // M-220: the status that finds the export published removes its records,
+    // and W-504 the inbox with its lock file. Only the copy stays.
     assert_eq!(
         status(&area, &context, &fresh_opening, Action::Status).state,
         State::Unknown
@@ -202,12 +207,18 @@ fn lost_final_ack_is_published_and_discovered_after_every_handle_was_closed() {
             .entries
             .is_empty()
     );
-    let left: Vec<_> = fs::read_dir(area.inbox())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, [std::ffi::OsString::from(".lock")]);
+    assert_eq!(names(&area.0), ["result"]);
     assert_eq!(fs::read(area.0.join("result")).unwrap(), b"verified data");
+}
+
+/// What the user sees in the folder, hidden names included.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
@@ -267,16 +278,12 @@ fn existing_empty_directory_is_never_replaced_and_only_private_receive_is_discar
     let digest = prepared.summary().unwrap().manifest_sha256;
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     // The copy never reached the target, so the export discarded its private
-    // receive and records itself. Only the empty lock file stays.
+    // receive and records itself, and W-504 its inbox with the lock file.
     assert_eq!(
         status(&area, &context, &context.opening, Action::Status).state,
         State::Unknown
     );
-    let left: Vec<_> = fs::read_dir(area.inbox())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, [std::ffi::OsString::from(".lock")]);
+    assert_eq!(names(&area.0), ["result"]);
     assert!(area.0.join("result").is_dir());
     assert_eq!(fs::read_dir(area.0.join("result")).unwrap().count(), 0);
 }
@@ -318,9 +325,10 @@ fn missing_lock_cannot_be_recreated_by_status_or_inventory() {
     let area = Area::new();
     let context = context();
     let manifest = manifest(b"data");
-    let prepared = prepared(&area.0, context.clone(), &manifest, b"data", true).unwrap();
+    // A lost final ack keeps the inbox, its records and its lock file.
+    let prepared = prepared(&area.0, context.clone(), &manifest, b"data", false).unwrap();
     let digest = prepared.summary().unwrap().manifest_sha256;
-    prepared.receive(&digest, &mut |_, _| Ok(())).unwrap().finish();
+    assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     fs::remove_file(area.inbox().join(".lock")).unwrap();
     assert!(
         operations::manage(
@@ -420,4 +428,140 @@ fn changed_target_file_id_record_never_authorizes_recovery_or_inventory() {
     assert!(page.entries.is_empty());
     assert_eq!(page.skipped, 1);
     assert_eq!(fs::read(area.0.join("result")).unwrap(), b"data");
+}
+
+#[test]
+fn the_last_export_of_an_inbox_removes_its_lock_file_unless_another_has_it_open() {
+    // W-504: the lock file goes with the last operation of its inbox, after a
+    // finished export and after a status that finds one published.
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let area = Area::new();
+    let manifest = manifest(b"data");
+    let export = |context: Context, completed: bool| {
+        let prepared = prepared(&area.0, context, &manifest, b"data", completed).unwrap();
+        let digest = prepared.summary().unwrap().manifest_sha256;
+        prepared.receive(&digest, &mut |_, _| Ok(()))
+    };
+    export(context(), true).unwrap().finish();
+    assert_eq!(names(&area.0), ["result"]);
+
+    // An export whose final ack was lost keeps its records and lock file.
+    let lost = Context {
+        id: "e".repeat(32),
+        name: "lost".into(),
+        ..context()
+    };
+    assert!(export(lost.clone(), false).is_err());
+    assert!(area.inbox().join(".lock").exists());
+    // Another export has the inbox open, as each one does from before it
+    // takes the lock until it ends: status removes only the records.
+    let other = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(area.inbox())
+        .unwrap();
+    assert_eq!(
+        status(&area, &lost, &lost.opening, Action::Status).state,
+        State::Published
+    );
+    assert_eq!(names(&area.inbox()), [".lock"]);
+    drop(other);
+
+    // The next export uses the inbox it left, and then removes it.
+    let next = Context {
+        id: "f".repeat(32),
+        name: "next".into(),
+        ..context()
+    };
+    export(next, true).unwrap().finish();
+    assert_eq!(names(&area.0), ["lost", "next", "result"]);
+    assert_eq!(fs::read(area.0.join("lost")).unwrap(), b"data");
+}
+
+#[test]
+fn an_empty_inbox_a_crash_left_gets_its_lock_back_and_the_next_export_works() {
+    // W-504: a crash between removing the lock file and its inbox leaves an
+    // empty private inbox. Status repairs it and removes it.
+    let area = Area::new();
+    let context = context();
+    private_directory(&area.inbox());
+    assert_eq!(
+        status(&area, &context, &context.opening, Action::Status).state,
+        State::Unknown
+    );
+    assert!(names(&area.0).is_empty());
+
+    // So does the next export, which then works as usual.
+    private_directory(&area.inbox());
+    let manifest = manifest(b"data");
+    let prepared = prepared(&area.0, context, &manifest, b"data", true).unwrap();
+    assert_eq!(
+        prepared.remove_leftovers().unwrap(),
+        oblivion_transfer::stream::Leftovers::default()
+    );
+    assert!(!area.inbox().exists());
+    private_directory(&area.inbox());
+    let digest = prepared.summary().unwrap().manifest_sha256;
+    prepared
+        .receive(&digest, &mut |_, _| Ok(()))
+        .unwrap()
+        .finish();
+    assert_eq!(names(&area.0), ["result"]);
+    assert_eq!(fs::read(area.0.join("result")).unwrap(), b"data");
+}
+
+#[test]
+fn an_inbox_being_removed_is_busy_for_the_next_export_and_status() {
+    // W-504: while one export removes the inbox, another opening it is told
+    // the folder is busy, not given an operating system error.
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let area = Area::new();
+    let manifest = manifest(b"data");
+    let lost = context();
+    let prepared_lost = prepared(&area.0, lost.clone(), &manifest, b"data", false).unwrap();
+    let digest = prepared_lost.summary().unwrap().manifest_sha256;
+    assert!(prepared_lost.receive(&digest, &mut |_, _| Ok(())).is_err());
+    // Opened for deletion as remove_inbox opens it.
+    let removing = fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(area.inbox())
+        .unwrap();
+    let next = Context {
+        id: "e".repeat(32),
+        name: "next".into(),
+        ..context()
+    };
+    let prepared_next = prepared(&area.0, next, &manifest, b"data", true).unwrap();
+    let digest = prepared_next.summary().unwrap().manifest_sha256;
+    let busy = prepared_next
+        .receive(&digest, &mut |_, _| Ok(()))
+        .err()
+        .unwrap();
+    assert_eq!(busy.to_string(), "destination_busy");
+    let busy = operations::manage(
+        &area.inbox(),
+        &area.0,
+        &lost.id,
+        &lost.safe_id,
+        &lost.opening,
+        Direction::Export,
+        Action::Status,
+    )
+    .unwrap_err();
+    assert_eq!(busy.to_string(), "destination_busy");
+    drop(removing);
+    assert_eq!(
+        status(&area, &lost, &lost.opening, Action::Status).state,
+        State::Published
+    );
+    assert_eq!(names(&area.0), ["result"]);
 }

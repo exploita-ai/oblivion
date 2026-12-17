@@ -26,40 +26,17 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         return Err("A file copy needs review in a terminal, --yes for an explicit unattended copy, or --events for the manager".into());
     }
     // Said before an operation exists, so no record is left to inspect.
-    let typed = match &command.selection {
-        CopyInput::Upload(paths) => paths.iter().collect::<Vec<_>>(),
-        CopyInput::Download { destination, .. } => vec![destination],
-        _ => vec![],
-    };
-    if typed
-        .iter()
-        .any(|path| crate::file_copy::windows_network_path(path))
-    {
-        return Err(crate::file_copy::NETWORK_PATH.into());
-    }
-    // Lexical resolution does not follow a reparse point or contact a network
-    // share. The Windows endpoint admits only local, handle-pinned drive paths.
     let selection = match command.selection {
         CopyInput::MediaImport { .. } | CopyInput::MediaExport { .. } => return Err(crate::command::USB_LIVE_ONLY.into()),
-        CopyInput::Upload(paths) => Selection::Upload(
-            paths
-                .iter()
-                .map(std::path::absolute)
-                .collect::<io::Result<Vec<_>>>()?,
-        ),
+        CopyInput::Upload(paths) => Selection::Upload(local_sources(&paths)?),
         CopyInput::Download {
             selected,
             destination,
         } => Selection::Download {
             selected,
-            destination: std::path::absolute(destination)?,
+            destination: local_path(&destination, true)?,
         },
     };
-    if let Selection::Upload(paths) = &selection
-        && let Some(reason) = crate::file_copy::unreadable_windows_source(paths)
-    {
-        return Err(reason.into());
-    }
     if let Selection::Download { destination, .. } = &selection
         && let Some(reason) = crate::file_copy::missing_destination(destination)
     {
@@ -109,6 +86,34 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         command.confirmed,
         command.json,
     )
+}
+
+/// The path a copy, or an export's records, use for a typed path, or why
+/// Windows or Oblivion cannot use it (W-505), said before anything is offered,
+/// copied or read. Lexical resolution does not follow a reparse point or
+/// contact a network share. The Windows endpoint admits only local,
+/// handle-pinned drive paths.
+pub(crate) fn local_path(typed: &str, copy: bool) -> Result<PathBuf> {
+    if let Some(refusal) = crate::file_copy::windows_typed_path_refusal(typed, copy) {
+        return Err(refusal.into());
+    }
+    let resolved = std::path::absolute(typed)?;
+    let resolved = resolved.to_str().ok_or("invalid_native_path")?;
+    Ok(crate::file_copy::windows_resolved_path(resolved, copy)?)
+}
+
+/// The sources of an import, or why it cannot read one: a path Windows or
+/// Oblivion cannot use, nothing at a path, or a name inside a selected folder
+/// that the Windows endpoint would refuse once the copy began (W-505).
+fn local_sources(typed: &[String]) -> Result<Vec<PathBuf>> {
+    let paths = typed
+        .iter()
+        .map(|path| local_path(path, true))
+        .collect::<Result<Vec<_>>>()?;
+    match crate::file_copy::unreadable_windows_source(&paths) {
+        Some(reason) => Err(reason.into()),
+        None => Ok(paths),
+    }
 }
 
 /// The folder an export's status is read from, as the hint shows it.
@@ -573,5 +578,118 @@ mod tests {
         );
         let import = super::Selection::Upload(vec![r"C:\notes".into()]);
         assert_eq!(super::status_destination(&import), "");
+    }
+
+    /// W-505: the paths of the pass-5 report, resolved by Windows itself.
+    #[test]
+    fn a_path_windows_cannot_use_is_refused_in_plain_words_before_the_copy() {
+        let refused = |path: &str, copy| super::local_path(path, copy).unwrap_err().to_string();
+        let folder = std::env::temp_dir()
+            .to_str()
+            .unwrap()
+            .trim_end_matches('\\')
+            .to_owned();
+        assert_eq!(
+            refused(&format!(r"{folder}\out?3"), true),
+            r#"The name "out?3" has a character Windows does not allow in names (? * < > | " :). Choose another name. Nothing was copied. (unsupported_windows_name)"#
+        );
+        assert_eq!(
+            refused(&format!(r"{folder}\out*3"), false),
+            r#"The name "out*3" has a character Windows does not allow in names (? * < > | " :). No export can be in a folder with this name. Give the folder you exported to. (unsupported_windows_name)"#
+        );
+        // A quoted path that ends in \" keeps the quote and what follows.
+        assert_eq!(
+            refused(&format!(r#"{folder}\out3" --yes"#), true),
+            r#"The name "out3\" --yes" has a character Windows does not allow in names (? * < > | " :). Choose another name. Nothing was copied. (unsupported_windows_name)"#
+        );
+        // Resolving alone would name the device \\.\nul.
+        assert_eq!(
+            refused(&format!(r"{folder}\nul"), true),
+            r#""nul" is a name Windows keeps for devices. Choose another name. Nothing was copied. (unsupported_windows_name)"#
+        );
+        assert_eq!(
+            refused(&format!("{folder}\\out\u{202e}3"), true),
+            r#"The name "out\u{202e}3" has an invisible character that changes how text is shown. Choose another name. Nothing was copied. (invalid_path)"#
+        );
+        assert_eq!(
+            refused(&format!(r"{folder}\{}", "a".repeat(256)), false),
+            format!(
+                "The name \"{}…\" is longer than Windows allows (255 characters). No export can be in a folder with this name. Give the folder you exported to. (invalid_path)",
+                "a".repeat(32)
+            )
+        );
+        assert_eq!(
+            super::local_path(&format!(r"{folder}\{}", "a".repeat(255)), true).unwrap(),
+            std::path::PathBuf::from(format!(r"{folder}\{}", "a".repeat(255)))
+        );
+        assert_eq!(
+            refused(r"\\server\share\out3", false),
+            crate::file_copy::NETWORK_FOLDER
+        );
+        assert_eq!(
+            refused(r"\\server\share\out3", true),
+            crate::file_copy::NETWORK_PATH
+        );
+        // A trailing backslash names the same folder.
+        for typed in [format!(r"{folder}\out3\"), format!(r"{folder}\out3\\")] {
+            assert_eq!(
+                super::local_path(&typed, true).unwrap(),
+                std::path::PathBuf::from(format!(r"{folder}\out3"))
+            );
+        }
+        assert_eq!(
+            super::local_path(r"C:\", false).unwrap(),
+            std::path::PathBuf::from(r"C:\")
+        );
+    }
+
+    /// W-505: a name inside a selected folder that the Windows endpoint
+    /// refuses is named from the selection before anything is offered.
+    #[test]
+    fn a_bad_name_inside_a_selected_folder_is_refused_before_the_copy() {
+        let root = std::env::temp_dir().join(format!("ob-w505-inner-{}", std::process::id()));
+        // Windows creates device names and a dot at the end only verbatim.
+        let verbatim =
+            |path: &std::path::Path| std::path::PathBuf::from(format!(r"\\?\{}", path.display()));
+        let _ = std::fs::remove_dir_all(verbatim(&root));
+        let photos = root.join("photos");
+        std::fs::create_dir_all(photos.join("sub")).unwrap();
+        std::fs::write(photos.join("ok.txt"), b"x").unwrap();
+        let typed = |path: &std::path::Path| vec![path.to_str().unwrap().to_owned()];
+        assert_eq!(
+            super::local_sources(&typed(&photos)).unwrap(),
+            [photos.clone()]
+        );
+        std::fs::write(photos.join("report\u{202e}fdp.exe"), b"x").unwrap();
+        assert_eq!(
+            super::local_sources(&typed(&photos))
+                .unwrap_err()
+                .to_string(),
+            r#""photos/report\u{202e}fdp.exe" has an invisible character that changes how text is shown. Rename it, then copy again. Nothing was copied. (invalid_path)"#
+        );
+        std::fs::write(verbatim(&photos.join(r"sub\CON")), b"x").unwrap();
+        std::fs::write(verbatim(&photos.join(r"sub\notes.")), b"x").unwrap();
+        assert_eq!(
+            super::local_sources(&typed(&photos))
+                .unwrap_err()
+                .to_string(),
+            r#""photos/report\u{202e}fdp.exe" has an invisible character that changes how text is shown, and 2 more names cannot be copied either. Rename them, then copy again. Nothing was copied. (invalid_path)"#
+        );
+        assert_eq!(
+            super::local_sources(&typed(&photos.join("sub")))
+                .unwrap_err()
+                .to_string(),
+            r#""sub/CON" has a name Windows keeps for devices, and 1 more name cannot be copied either. Rename them, then copy again. Nothing was copied. (unsupported_windows_name)"#
+        );
+        let missing = root.join("missing");
+        assert!(
+            super::local_sources(&typed(&missing))
+                .unwrap_err()
+                .to_string()
+                .ends_with("(source_not_found)")
+        );
+        std::fs::remove_file(verbatim(&photos.join(r"sub\CON"))).unwrap();
+        std::fs::remove_file(verbatim(&photos.join(r"sub\notes."))).unwrap();
+        std::fs::remove_dir_all(verbatim(&root)).unwrap();
     }
 }

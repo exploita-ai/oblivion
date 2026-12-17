@@ -9,6 +9,7 @@ use crate::{
 };
 use oblivion_native_windows::broker::{self, Action, Layout};
 use oblivion_native_windows::bundle::VerifiedBundle;
+use oblivion_native_windows::failure;
 use oblivion_native_windows::installation::Root;
 use oblivion_native_windows::user_command::{self, Change};
 use oblivion_wire::idle::Activity;
@@ -26,6 +27,22 @@ const SETUP: Duration = Duration::from_secs(900);
 const DATA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 pub fn run() -> Result<i32> {
+    // W-501: a controller VM ended from outside Oblivion, as by hcsdiag kill,
+    // or a supervisor that died (killed, or Windows restarted), fences every
+    // start until oblivion runtime recover. Whichever command meets it says
+    // what Linux says after kill -9, with the repair when the storage needs it
+    // or could not be read.
+    dispatch().map_err(|error| {
+        if !recover_first(&error.to_string()) {
+            return error;
+        }
+        controller::Need::recover_first(inspect().and_then(|inspection| inspection.stopped))
+            .text()
+            .into()
+    })
+}
+
+fn dispatch() -> Result<i32> {
     let args = command::arguments()?;
     if command::asks_for_usb(&args) {
         return Err(command::USB_LIVE_ONLY.into());
@@ -90,7 +107,20 @@ pub fn run() -> Result<i32> {
         Command::Controller(
             command @ (controller::Command::Status | controller::Command::StatusJson),
         ) => {
-            let mut client = Client::new(&control_id()?)?;
+            // A runtime that needs recovery is not running: status names its
+            // next step, and --json stays JSON (W-501, W-502).
+            let id = match broker::control_id(
+                source_id()?,
+                Arc::new(AtomicBool::new(false)),
+                Instant::now() + Duration::from_secs(10),
+            ) {
+                Ok(id) => id,
+                Err(error) if needs_recovery(error.0) => {
+                    return report_stopped(&command, Some(error.0));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let mut client = Client::new(&id)?;
             // Status only looks: a stopped runtime is reported, not started.
             // One that is starting answers within its supervisor's start.
             let deadline = Instant::now() + Duration::from_secs(60);
@@ -98,27 +128,7 @@ pub fn run() -> Result<i32> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             if !client.running() && !client.supervised() {
-                // A runtime that stopped after a crash cannot unlock until the
-                // repair, so the text status says so, as on macOS and Linux
-                // (M-104). The manager polls status and never asks the broker.
-                if command == controller::Command::Status
-                    && std::env::var_os("OBLIVION_LAUNCHER").is_none()
-                    && matches!(
-                        broker::stopped_storage(
-                            source_id()?,
-                            Arc::new(AtomicBool::new(false)),
-                            Instant::now() + Duration::from_secs(10),
-                        ),
-                        Ok(Some(Stopped::NeedsRepair))
-                    )
-                {
-                    return controller::stopped_needing(
-                        &command,
-                        Some(controller::Need::Repair),
-                        &mut std::io::stdout().lock(),
-                    );
-                }
-                return controller::stopped(&command, &mut std::io::stdout().lock());
+                return report_stopped(&command, None);
             }
             match controller::execute(
                 &mut client,
@@ -134,7 +144,7 @@ pub fn run() -> Result<i32> {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     if !client.running() && !client.supervised() {
-                        return controller::stopped(&command, &mut std::io::stdout().lock());
+                        return report_stopped(&command, None);
                     }
                     Err(error)
                 }
@@ -153,17 +163,22 @@ pub fn run() -> Result<i32> {
             let only_reads = command.only_reads()
                 || matches!(&command, Command::Share(share) if share.only_reads());
             if only_reads && std::env::var_os("OBLIVION_LAUNCHER").is_none() {
-                match broker::stopped_storage(
-                    source_id()?,
-                    Arc::new(AtomicBool::new(false)),
-                    Instant::now() + Duration::from_secs(10),
-                ) {
-                    Ok(Some(Stopped::NeedsRepair)) => {
-                        return Err(controller::REPAIR_BACKING.into());
+                if let Some(inspection) = inspect() {
+                    match (inspection.recovery, inspection.stopped) {
+                        // As after kill -9 on Linux (W-501).
+                        (Some(code), storage) if recover_first(code) => {
+                            return Err(controller::Need::recover_first(storage).text().into());
+                        }
+                        // Another reason for recovery: the start says it.
+                        (Some(_), _) | (None, None) => {}
+                        (None, Some(Stopped::NeedsRepair)) => {
+                            return Err(controller::REPAIR_BACKING.into());
+                        }
+                        (None, Some(Stopped::Locked)) => return Err(controller::LOCKED.into()),
+                        (None, Some(Stopped::NoArchive)) => {
+                            return Err(controller::NO_ARCHIVE.into());
+                        }
                     }
-                    Ok(Some(Stopped::Locked)) => return Err(controller::LOCKED.into()),
-                    Ok(Some(Stopped::NoArchive)) => return Err(controller::NO_ARCHIVE.into()),
-                    Ok(None) | Err(_) => {}
                 }
             }
             if matches!(command, Command::Manager) {
@@ -398,6 +413,11 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
                 if error.0 == "runtime_busy" {
                     return Err("The protected runtime is active. Use oblivion runtime stop before recovery.".into());
                 }
+                // Recovery that could not take the runtime over keeps its own
+                // words: run() gives this code the steps of a stopped VM.
+                if error.0 == RECOVERY_REQUIRED {
+                    return Err(crate::explain::windows(error.0).into());
+                }
                 if let Some(reason) = crate::explain::controller_start(error.0) {
                     return Err(format!(
                         "Recovery could not finish: {reason} Restart Windows, then run oblivion runtime recover again. ({})",
@@ -585,6 +605,55 @@ fn forward_activity() -> Result<i32> {
         serde_json::from_slice(&bytes).map_err(|_| "invalid_activity_request")?;
     activity::report(&mut Client::new(&control_id()?)?, &activity)?;
     Ok(0)
+}
+
+/// What a runtime that is not running holds and needs, read by the broker
+/// without starting it (W-303, W-501). None: the broker could not tell.
+fn inspect() -> Option<broker::Inspection> {
+    broker::inspect(
+        source_id().ok()?,
+        Arc::new(AtomicBool::new(false)),
+        Instant::now() + Duration::from_secs(10),
+    )
+    .ok()
+}
+
+const RECOVERY_REQUIRED: &str = "runtime_recovery_required";
+
+/// Whether a code the broker gives for the runtime means that it needs
+/// oblivion runtime recover first: a recorded failure of its controller VM,
+/// or a stop that nobody recorded.
+fn needs_recovery(code: &str) -> bool {
+    code == RECOVERY_REQUIRED || crate::explain::controller_start(code).is_some()
+}
+
+/// Whether a reason for recovery gets the steps Linux gives after kill -9,
+/// chosen by what the storage holds: a VM ended from outside Oblivion
+/// (W-501), or a supervisor that died with nothing recorded, as when it was
+/// killed or Windows restarted (W-502). A recorded start failure keeps its
+/// own text.
+fn recover_first(code: &str) -> bool {
+    code == failure::STOPPED_UNEXPECTEDLY || code == RECOVERY_REQUIRED
+}
+
+/// What status says once the runtime is not running, found without starting
+/// it: the step Oblivion needs before it can unlock, if any. `recovery` is a
+/// reason for recovery the broker already gave. A VM ended from outside
+/// Oblivion, or a supervisor that died, says what Linux says after kill -9
+/// (W-501); a recorded start failure keeps its own text. Either way --json
+/// stays JSON and names the step for the manager (W-502), as a repair after
+/// a crash does (M-104).
+fn report_stopped(command: &controller::Command, recovery: Option<&'static str>) -> Result<i32> {
+    let inspection = inspect();
+    let storage = inspection.and_then(|inspection| inspection.stopped);
+    let need = match recovery.or(inspection.and_then(|inspection| inspection.recovery)) {
+        Some(code) if recover_first(code) || *command == controller::Command::StatusJson => {
+            Some(controller::Need::recover_first(storage))
+        }
+        Some(code) => return Err(code.into()),
+        None => (storage == Some(Stopped::NeedsRepair)).then_some(controller::Need::Repair),
+    };
+    controller::stopped_needing(command, need, &mut std::io::stdout().lock())
 }
 
 fn control_id() -> Result<String> {

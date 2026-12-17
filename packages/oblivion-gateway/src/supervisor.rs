@@ -61,6 +61,9 @@ struct Reply {
     ok: bool,
     configured: bool,
     active: bool,
+    /// Why a transport change failed, for the host's diagnostics only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'static str>,
 }
 
 pub fn run() -> io::Result<()> {
@@ -227,6 +230,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 firewall = Some(crate::network::snapshot()?);
                 channel.write(&serde_json::to_vec(&Reply {
                     ok: result.is_ok(), configured: true, active: grant.is_some(),
+                    error: result.as_ref().err().map(change_failure),
                 })?, grant)?;
                 continue;
             }
@@ -386,6 +390,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 ok: true,
                 configured: transport.is_some(),
                 active: grant.is_some(),
+                error: None,
             })?,
             grant,
         )?;
@@ -393,6 +398,30 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
             return Ok(());
         }
     }
+}
+
+/// Why a transport change failed, as one of this supervisor's fixed codes.
+/// Text from the kernel, Tor or a proxy never leaves the gateway VM.
+fn change_failure(error: &io::Error) -> &'static str {
+    const CODES: [&str; 33] = [
+        "transport_drain_timeout", "transport_bootstrap_timeout", "tor_not_initialized",
+        "invalid_tor_state", "tor_state_rejected", "tor_service_failed", "tor_stop_failed",
+        "unsupported_tor_version", "unsafe_tor_file", "invalid_tor_cookie", "invalid_tor_peer",
+        "unexpected_tor_reply", "tor_reply_too_large", "invalid_tor_information", "invalid_tor_line",
+        "invalid_circuit_status", "invalid_exit_identity", "previous_exit_reused", "circuit_build_failed",
+        "network_policy_failed", "missing_policy_input", "firewall_verification_failed", "isolation_lost",
+        "rotation_control_missing", "proxy_login_refused", "proxy_silent", "invalid_ready",
+        "missing_control", "grant_process_exited", "invalid_proxy_authentication",
+        "invalid_proxy_endpoint", "internal_proxy_endpoint", "not_configured",
+    ];
+    let text = error.to_string();
+    CODES.into_iter().find(|code| *code == text).unwrap_or(match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "io_timed_out",
+        io::ErrorKind::NotFound => "io_not_found",
+        io::ErrorKind::ConnectionRefused => "io_connection_refused",
+        io::ErrorKind::AddrInUse => "io_address_in_use",
+        _ => "change_failed",
+    })
 }
 
 fn change_transport(
@@ -1082,5 +1111,28 @@ mod tests {
         let started = Instant::now();
         assert!(Process::activate(command, control, Zeroizing::new(b"{}".to_vec())).is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_failed_change_names_its_fixed_cause_and_nothing_else() {
+        // W-503: the host tells Tor's deadline apart from any other failure.
+        let failed = |error: io::Error| serde_json::to_string(&Reply {
+            ok: false, configured: true, active: true, error: Some(change_failure(&error)),
+        }).unwrap();
+        assert_eq!(
+            failed(io::Error::other("invalid_exit_identity")),
+            r#"{"ok":false,"configured":true,"active":true,"error":"invalid_exit_identity"}"#
+        );
+        assert!(failed(io::Error::other("transport_bootstrap_timeout")).ends_with(r#""error":"transport_bootstrap_timeout"}"#));
+        // Kernel and free text become fixed codes, never their own words.
+        assert_eq!(change_failure(&io::Error::from_raw_os_error(libc::ENOENT)), "io_not_found");
+        assert_eq!(change_failure(&io::Error::from(io::ErrorKind::WouldBlock)), "io_timed_out");
+        assert_eq!(change_failure(&io::Error::other("user alice refused")), "change_failed");
+        assert_eq!(change_failure(&io::Error::other("alice")), "change_failed");
+        // Every other reply keeps its earlier shape.
+        assert_eq!(
+            serde_json::to_string(&Reply { ok: true, configured: true, active: false, error: None }).unwrap(),
+            r#"{"ok":true,"configured":true,"active":false}"#
+        );
     }
 }

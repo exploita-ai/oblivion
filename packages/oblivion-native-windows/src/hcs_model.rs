@@ -186,6 +186,39 @@ impl Properties {
     }
 }
 
+/// Whether an owned system whose own properties query failed is gone, by the
+/// scoped inventory (W-501). A system ended from outside Oblivion, as by
+/// hcsdiag kill, no longer answers through its handle, and Windows then lists
+/// no system with its ID, or lists it stopped: Some(true). Listed as created,
+/// running or paused, it is still there, so the failed query stays a failure:
+/// Some(false). None while the answer is not yet final, so the caller looks
+/// again: a killed VM is listed as Unknown for a moment, and a record that
+/// does not name this generation decides nothing. This only names why the
+/// VM stopped; it authorizes nothing.
+#[cfg(any(windows, test))]
+pub(crate) fn vanished(document: &str, expected_id: &str, expected_owner: &str) -> Option<bool> {
+    match Properties::inventory(document, expected_id, expected_owner) {
+        Ok(None) => Some(true),
+        Ok(Some(properties)) => match properties.state {
+            State::Stopped => Some(true),
+            State::Created | State::Running | State::Paused | State::SavedAsTemplate => Some(false),
+            State::Unknown => None,
+        },
+        Err(_) => None,
+    }
+}
+
+/// Whether a supervisor in Recovery, whose helper has exited, may release the
+/// leases its clients still hold, as an open manager does, and end, so that
+/// oblivion runtime recover can take its journal (W-501). Only when Windows
+/// lists no system with the runtime's VM ID at all: a VM still listed, in any
+/// state or under any owner, or an answer that is missing or cannot be read,
+/// keeps the supervisor, and with it the fence that recover waits behind.
+#[cfg(any(windows, test))]
+pub(crate) fn releases_leases(inventory: Option<&str>, vm_id: &str) -> bool {
+    inventory.is_some_and(|document| absent(document, vm_id) == Ok(true))
+}
+
 /// HCS SystemQuery uses Ids, not Owners: an existing foreign generation must
 /// be detected rather than hidden by an owner-filtered inventory.
 #[cfg(any(windows, test))]
@@ -322,7 +355,7 @@ pub(crate) fn guid(value: &str) -> Result<u128> {
 mod tests {
     use super::{
         Capabilities, Error, MAX_REPLY_BYTES, Properties, Schema, State, absent, creation, owner,
-        system_query, validate_owner,
+        releases_leases, system_query, validate_owner, vanished,
     };
     const ID: &str = "00112233-4455-6677-8899-aabbccddeeff";
     const OWNER: &str =
@@ -408,6 +441,58 @@ mod tests {
         // Presence rejects create even if unrelated fields cannot authorize
         // recovery; absence never relies on parsing an owner filter.
         assert!(!absent(&present.replace(OWNER, "foreign-generation"), ID).unwrap());
+    }
+
+    /// W-501: after hcsdiag kill the VM's own properties query fails, and
+    /// Windows lists it as Unknown for a moment, then not at all. Only that
+    /// names a VM that stopped; one still listed keeps the failed query.
+    #[test]
+    fn a_vm_ended_from_outside_is_told_apart_by_the_inventory_alone() {
+        let listed = |state: &str| {
+            format!(r#"[{{"Id":"{ID}","Owner":"{OWNER}","SystemType":"VirtualMachine"{state}}}]"#)
+        };
+        assert_eq!(vanished("[]", ID, OWNER), Some(true));
+        assert_eq!(
+            vanished(&listed(r#","State":"Stopped""#), ID, OWNER),
+            Some(true)
+        );
+        // The record of an exited system, as measured on Windows 11 25H2.
+        let exited = format!(r#"[{{"Id":"{ID}","SystemType":"VirtualMachine","Stopped":true}}]"#);
+        assert_eq!(vanished(&exited, ID, OWNER), Some(true));
+        for state in [r#","State":"Running""#, r#","State":"Paused""#, ""] {
+            assert_eq!(vanished(&listed(state), ID, OWNER), Some(false), "{state}");
+        }
+        // Not final yet, or not this generation's record: look again.
+        assert_eq!(vanished(&listed(r#","State":"Unknown""#), ID, OWNER), None);
+        let foreign = listed(r#","State":"Stopped""#).replace(OWNER, "foreign-generation");
+        assert_eq!(vanished(&foreign, ID, OWNER), None);
+        for unreadable in ["", "null", "{}", r#"[{"Id":"x"}]"#] {
+            assert_eq!(vanished(unreadable, ID, OWNER), None, "{unreadable}");
+        }
+    }
+
+    /// W-501: a manager's lease no longer keeps a supervisor whose VM is
+    /// gone, but recover never runs while Windows still lists that VM.
+    #[test]
+    fn leases_are_released_only_once_windows_lists_no_vm_of_the_runtime() {
+        assert!(releases_leases(Some("[]"), ID));
+        let listed = |state: &str| {
+            format!(r#"[{{"Id":"{ID}","Owner":"{OWNER}","SystemType":"VirtualMachine"{state}}}]"#)
+        };
+        for state in [
+            r#","State":"Running""#,
+            r#","State":"Stopped""#,
+            r#","State":"Unknown""#,
+            "",
+        ] {
+            assert!(!releases_leases(Some(&listed(state)), ID), "{state}");
+        }
+        let foreign = listed(r#","State":"Running""#).replace(OWNER, "foreign-generation");
+        assert!(!releases_leases(Some(&foreign), ID));
+        let other = listed("").replace(ID, "11223344-5566-7788-99aa-bbccddeeff00");
+        for unreadable in [None, Some(""), Some("{}"), Some(other.as_str())] {
+            assert!(!releases_leases(unreadable, ID), "{unreadable:?}");
+        }
     }
 
     #[test]

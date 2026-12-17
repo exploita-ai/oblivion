@@ -64,6 +64,43 @@ pub fn stopped_storage<F: Read + Seek>(file: F) -> Option<Stopped> {
     runtime_storage::probe(|offset, buffer| disk.read(offset, buffer))
 }
 
+/// What was read of one stopped generation's storage, so that it is read
+/// once, not at every status the manager asks for every five seconds while
+/// the runtime is stopped (W-502). The storage of a stopped generation does
+/// not change: only a new generation's VM writes to it. `generation` names
+/// the journal's generation and phase; an answer that could not be read is
+/// not kept, so it is read again.
+pub struct StoppedReads(Option<(String, Stopped)>);
+
+impl StoppedReads {
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    /// The answer for `generation`: the one read before, or what `read`
+    /// finds now.
+    pub fn answer(
+        &mut self,
+        generation: &str,
+        read: impl FnOnce() -> Option<Stopped>,
+    ) -> Option<Stopped> {
+        if let Some((read_for, stopped)) = &self.0 {
+            if read_for == generation {
+                return Some(*stopped);
+            }
+        }
+        let stopped = read();
+        self.0 = stopped.map(|stopped| (generation.to_owned(), stopped));
+        stopped
+    }
+}
+
+impl Default for StoppedReads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The virtual disk of a dynamic or fixed VHDX, read through its block
 /// allocation table.
 pub struct VirtualDisk<F> {
@@ -539,6 +576,46 @@ mod tests {
         fn stopped(&self) -> Option<Stopped> {
             stopped_storage(Cursor::new(&self.bytes))
         }
+    }
+
+    /// W-502: the manager's status every five seconds reads a stopped
+    /// generation's storage once; another generation, or an answer that
+    /// could not be read, is read again.
+    #[test]
+    fn a_stopped_generation_is_read_once() {
+        let mut reads = StoppedReads::new();
+        let mut count = 0;
+        let mut answer = |reads: &mut StoppedReads, generation: &str, value| {
+            reads.answer(generation, || {
+                count += 1;
+                value
+            })
+        };
+        assert_eq!(answer(&mut reads, "a.recovery", None), None);
+        assert_eq!(
+            answer(&mut reads, "a.recovery", Some(Stopped::NeedsRepair)),
+            Some(Stopped::NeedsRepair)
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                answer(&mut reads, "a.recovery", Some(Stopped::Locked)),
+                Some(Stopped::NeedsRepair)
+            );
+        }
+        assert_eq!(
+            answer(&mut reads, "a.stopped", Some(Stopped::NeedsRepair)),
+            Some(Stopped::NeedsRepair)
+        );
+        assert_eq!(
+            answer(&mut reads, "b.stopped", Some(Stopped::Locked)),
+            Some(Stopped::Locked)
+        );
+        assert_eq!(answer(&mut reads, "c.stopped", None), None);
+        assert_eq!(
+            answer(&mut reads, "b.stopped", Some(Stopped::NoArchive)),
+            Some(Stopped::NoArchive)
+        );
+        assert_eq!(count, 6);
     }
 
     #[test]

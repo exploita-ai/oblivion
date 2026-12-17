@@ -88,7 +88,15 @@ pub fn explain(error: &str) -> String {
             "The new connection did not work, so this Safe is offline. Check the proxy address, user and password, or choose Tor, and set the network again."
         }
         "tor_change_timeout" => {
-            "Tor did not connect in time, so this Safe is offline. Try again in a minute."
+            "Tor did not connect in time, so this Safe is offline. Try again in a minute. If it fails again, close the Safe, open it again and run oblivion network set --safe SAFE --tor again."
+        }
+        // W-503: any other failure of a change to Tor; only its deadline is a timeout.
+        "tor_change_failed" => {
+            "Tor could not finish the change, so this Safe is offline. Try again. If it fails again, close the Safe, open it again and run oblivion network set --safe SAFE --tor again."
+        }
+        // W-503: every close or lock that returns this code has finished.
+        "locked_without_tor_state" => {
+            "Everything was closed as asked, and the Safe's files are not affected. Only the last save of Tor's state (the entry relays the Safe remembers) was not confirmed, because its network gateway stopped first, so the Safe keeps the state it saved earlier. Nothing needs repair: open the Safe again when you need it."
         }
         "proxy_not_answering" => {
             "The proxy accepted the connection but did not answer, so this Safe did not go online. Check that the address and port are those of a running SOCKS5 proxy, then try again, or choose Tor."
@@ -259,15 +267,20 @@ pub fn controller_start(code: &str) -> Option<&'static str> {
         "hcs_start_failed" => {
             "Windows created it but could not start it. Close programs that use a lot of memory, and check that virtualization is enabled in the PC's firmware settings."
         }
+        // W-501: these are queries that Windows did not answer, never a
+        // description. A VM ended from outside Oblivion, which no longer
+        // answers either, has its own code.
         "hcs_properties_failed"
         | "hcs_properties_missing"
-        | "invalid_hcs_properties"
+        | "hcs_inventory_failed"
+        | "hcs_inventory_missing" => {
+            "Windows did not answer when Oblivion asked about it. Restarting Windows can help."
+        }
+        "invalid_hcs_properties"
         | "invalid_hcs_reply"
         | "hcs_reply_too_large"
         | "hcs_runtime_id_missing"
         | "invalid_hcs_runtime_id"
-        | "hcs_inventory_failed"
-        | "hcs_inventory_missing"
         | "invalid_hcs_inventory" => {
             "Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed."
         }
@@ -309,6 +322,12 @@ pub fn controller_start(code: &str) -> Option<&'static str> {
             "Oblivion could not prepare the private key it uses to talk to it."
         }
         "runtime_guest_not_running" => "It stopped by itself while it was starting.",
+        // The launcher says what Linux says after kill -9 instead, with the
+        // repair when the storage needs it (W-501). This is for the paths
+        // that name the cause, such as setup.
+        "runtime_vm_stopped_unexpectedly" => {
+            "It stopped while it was running, without Oblivion asking it to, for example because it was ended from outside Oblivion."
+        }
         "runtime_control_authentication_failed" => {
             "It did not prove that it is the Oblivion controller, so Oblivion stopped it."
         }
@@ -558,6 +577,7 @@ mod tests {
         "runtime_auth_timeout",
         "runtime_auth_provision_failed",
         "runtime_guest_not_running",
+        "runtime_vm_stopped_unexpectedly",
         "runtime_control_authentication_failed",
         "runtime_shutdown_unconfirmed",
         "runtime_ready_timeout",
@@ -611,6 +631,11 @@ mod tests {
         assert_eq!(
             windows("invalid_hcs_properties"),
             "The controller VM needs recovery: Windows described it in a way this version of Oblivion does not accept. An update of Oblivion or of Windows may be needed. Run oblivion runtime recover, then try again. (invalid_hcs_properties)"
+        );
+        // W-501: a query Windows did not answer is not a description.
+        assert_eq!(
+            windows("hcs_properties_failed"),
+            "The controller VM needs recovery: Windows did not answer when Oblivion asked about it. Restarting Windows can help. Run oblivion runtime recover, then try again. (hcs_properties_failed)"
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
         assert!(windows("runtime_vhdx_information_unavailable").contains("Wait a minute, then run the same command again."));
@@ -751,6 +776,16 @@ mod tests {
         assert!(explain("network_rule_missing").contains("oblivion network rule list"));
         assert!(explain("internal_proxy_endpoint").contains("local network"));
         assert!(explain("tor_change_timeout").starts_with("Tor did not connect in time"));
+        assert!(explain("tor_change_timeout").contains("close the Safe, open it again and run oblivion network set --safe SAFE --tor again."));
+        // W-503: a change that failed early is not called a timeout.
+        assert_eq!(
+            explain("tor_change_failed"),
+            "Tor could not finish the change, so this Safe is offline. Try again. If it fails again, close the Safe, open it again and run oblivion network set --safe SAFE --tor again. (tor_change_failed)"
+        );
+        // W-503: a finished close said only the raw code.
+        let closed = explain("locked_without_tor_state");
+        assert!(closed.starts_with("Everything was closed as asked") && closed.contains("Nothing needs repair: open the Safe again"), "{closed}");
+        assert!(closed.ends_with("(locked_without_tor_state)"), "{closed}");
         assert!(explain("proxy_not_answering").contains("did not answer"));
         assert!(explain("ram_safe_opened_offline").contains("oblivion run --ephemeral"));
         assert!(explain("proxy_login_refused").starts_with("The proxy refused the user name or password, so this Safe did not go online."));

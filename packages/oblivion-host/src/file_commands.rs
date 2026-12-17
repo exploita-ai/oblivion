@@ -50,12 +50,18 @@ impl files::Backend for NativeFiles {
         destination: Option<&str>,
     ) -> control::Result<TransfersPage> {
         if let Some(destination) = destination {
+            if let Some(refusal) =
+                oblivion_cli::file_copy::unix_typed_path_refusal(destination, false)
+            {
+                return Err(refusal.into());
+            }
             let destination = Path::new(destination).canonicalize()?;
-            return Ok(stream::operations::inventory(
+            return stream::operations::inventory(
                 &destination.join(".oblivion-transfers"),
                 &destination,
                 query,
-            )?);
+            )
+            .map_err(files::destination_error);
         }
         scope::within(opening.slot, || {
             file_query(
@@ -77,8 +83,13 @@ impl files::Backend for NativeFiles {
         destination: Option<&str>,
     ) -> control::Result<Status> {
         if let Some(destination) = destination {
+            if let Some(refusal) =
+                oblivion_cli::file_copy::unix_typed_path_refusal(destination, false)
+            {
+                return Err(refusal.into());
+            }
             let destination = Path::new(destination).canonicalize()?;
-            return Ok(stream::operations::manage(
+            return stream::operations::manage(
                 &destination.join(".oblivion-transfers"),
                 &destination,
                 operation,
@@ -86,7 +97,8 @@ impl files::Backend for NativeFiles {
                 &opening.nonce,
                 Direction::Export,
                 action,
-            )?);
+            )
+            .map_err(files::destination_error);
         }
         let request = match action {
             Action::Status => Request::Status {
@@ -124,32 +136,18 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
     let selection = match selection {
         CopyInput::MediaImport { device, sources } => CopySelection::MediaImport { device, sources },
         CopyInput::MediaExport { device, selected } => CopySelection::MediaExport { device, selected },
-        CopyInput::Upload(sources) => {
-            let sources = sources
-                .iter()
-                .map(std::path::absolute)
-                .collect::<std::io::Result<Vec<_>>>()?;
-            selection::validate_paths(
-                &sources
-                    .iter()
-                    .map(|path| {
-                        path.to_str()
-                            .map(str::to_owned)
-                            .ok_or("Source paths must be UTF-8")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            )?;
-            CopySelection::Upload(sources)
-        }
+        CopyInput::Upload(sources) => CopySelection::Upload(local_sources(&sources)?),
         CopyInput::Download {
             selected,
             destination,
         } => {
             // Said before an operation exists, so no record is left to inspect.
-            if let Some(missing) =
-                oblivion_cli::file_copy::missing_destination(Path::new(&destination))
+            if let Some(refusal) =
+                oblivion_cli::file_copy::unix_typed_path_refusal(&destination, true).or_else(|| {
+                    oblivion_cli::file_copy::missing_destination(Path::new(&destination))
+                })
             {
-                return Err(missing.into());
+                return Err(refusal.into());
             }
             CopySelection::Download {
                 selected,
@@ -216,6 +214,36 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
             json,
         )
     })
+}
+
+/// The sources of an import, or why it cannot read one, said before an
+/// operation exists: a name longer than this system allows, or a name inside
+/// a selected folder that the copy would refuse once it began (W-505).
+fn local_sources(typed: &[String]) -> control::Result<Vec<PathBuf>> {
+    if let Some(refusal) = typed
+        .iter()
+        .find_map(|path| oblivion_cli::file_copy::unix_typed_path_refusal(path, true))
+    {
+        return Err(refusal.into());
+    }
+    let sources = typed
+        .iter()
+        .map(std::path::absolute)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    selection::validate_paths(
+        &sources
+            .iter()
+            .map(|path| {
+                path.to_str()
+                    .map(str::to_owned)
+                    .ok_or("Source paths must be UTF-8")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    )?;
+    match oblivion_cli::file_copy::refused_inner_name(&sources, false) {
+        Some(refusal) => Err(refusal.into()),
+        None => Ok(sources),
+    }
 }
 
 enum CopySelection {
@@ -1158,6 +1186,37 @@ mod tests {
         );
         let import = super::CopySelection::Upload(vec!["/a/notes".into()]);
         assert_eq!(super::status_destination(&import), "");
+    }
+
+    /// W-505: an import from Mac or Linux names a name the copy would refuse
+    /// inside a selected folder, or a name longer than this system allows,
+    /// before anything is offered or copied.
+    #[test]
+    fn an_import_names_a_bad_name_before_the_copy() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ob-w505-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let photos = root.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("ok.txt"), b"x").unwrap();
+        let typed = vec![photos.to_str().unwrap().to_owned()];
+        assert_eq!(super::local_sources(&typed).unwrap(), [photos.clone()]);
+        std::fs::write(photos.join("report\u{202e}fdp.exe"), b"x").unwrap();
+        assert_eq!(
+            super::local_sources(&typed).unwrap_err().to_string(),
+            r#""photos/report\u{202e}fdp.exe" has an invisible character that changes how text is shown. Rename it, then copy again. Nothing was copied. (invalid_path)"#
+        );
+        let long = vec![format!("{}/{}", root.display(), "é".repeat(128))];
+        assert_eq!(
+            super::local_sources(&long).unwrap_err().to_string(),
+            format!(
+                "The name \"{}…\" is longer than this system allows (255 bytes, where a letter such as é or 中 counts 2 or 3). Choose another name. Nothing was copied. (invalid_path)",
+                "é".repeat(32)
+            )
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

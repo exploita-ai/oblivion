@@ -656,6 +656,20 @@ fn describe_export(
     }
 }
 
+/// Said when status, recover, discard or transfers with --destination find
+/// another export using that folder (W-504): it holds the folder's lock, or
+/// on Windows is removing the folder. Nothing was looked at or changed.
+pub const DESTINATION_BUSY: &str = "Another export into this folder is still running, so Oblivion did not look at it now. Wait until it finishes, then run this command again. (destination_busy)";
+
+/// An error from an export's records on this computer, in words when another
+/// export is using the folder. Both native backends use it.
+pub fn destination_error(error: std::io::Error) -> Box<dyn std::error::Error> {
+    if error.kind() == std::io::ErrorKind::WouldBlock || error.to_string() == "destination_busy" {
+        return DESTINATION_BUSY.into();
+    }
+    error.into()
+}
+
 /// Why a copy in this state cannot be published or removed, before asking.
 fn refused(
     status: &oblivion_transfer::native_files::Status,

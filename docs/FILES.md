@@ -68,8 +68,7 @@ oblivion files recover --safe research --operation COPY_ID
 oblivion files discard --safe research --operation COPY_ID
 ```
 
-An export leaves only the copy in the destination folder. On Windows it also
-leaves the hidden folder `.oblivion-transfers` with one empty lock file. If it stops, for
+An export leaves only the copy in the destination folder. If it stops, for
 example with Ctrl-C, Oblivion removes its unfinished files and then ends; on
 macOS and Linux a second Ctrl-C, or closing the terminal, waits for that. Only a
 crash or a forced quit leaves unfinished files, in the hidden folder

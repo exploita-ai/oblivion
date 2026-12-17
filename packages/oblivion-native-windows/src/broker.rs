@@ -77,11 +77,24 @@ struct Reply {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Outcome {
-    Control { runtime_id: String },
-    Storage { stopped: Option<Stopped> },
-    Acquired { layout: Layout, generation: String },
+    Control {
+        runtime_id: String,
+    },
+    Storage {
+        stopped: Option<Stopped>,
+        /// Why the runtime needs oblivion runtime recover before it can
+        /// start, when it does: the code Describe fails with (W-501).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<String>,
+    },
+    Acquired {
+        layout: Layout,
+        generation: String,
+    },
     Done,
-    Error { code: String },
+    Error {
+        code: String,
+    },
 }
 
 impl Reply {
@@ -96,19 +109,15 @@ impl Reply {
         }
         let valid = match &reply.outcome {
             Outcome::Control { runtime_id } => action == Action::Describe && identifier(runtime_id),
-            Outcome::Storage { .. } => action == Action::Inspect,
+            Outcome::Storage { recovery, .. } => {
+                action == Action::Inspect && recovery.as_deref().is_none_or(static_code)
+            }
             Outcome::Acquired { layout, generation } => {
                 layout.validate(source)?;
                 action == Action::Acquire && identifier(generation)
             }
             Outcome::Done => matches!(action, Action::Start | Action::Stop | Action::Recover),
-            Outcome::Error { code } => {
-                !code.is_empty()
-                    && code.len() <= 128
-                    && code.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    })
-            }
+            Outcome::Error { code } => static_code(code),
         };
         if !valid {
             return Err(Error("invalid_broker_response"));
@@ -119,6 +128,37 @@ impl Reply {
 
 fn identifier(value: &str) -> bool {
     oblivion_wire::control::valid_id(value) && !value.bytes().all(|byte| byte == b'0')
+}
+
+fn static_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 128
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// What a runtime that is not running holds and needs, read by the broker
+/// without starting it (W-303, W-501).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Inspection {
+    /// What its storage holds, when the broker could read it.
+    pub stopped: Option<Stopped>,
+    /// Why it needs oblivion runtime recover first, when it does: the static
+    /// code that status reports.
+    pub recovery: Option<&'static str>,
+}
+
+impl Inspection {
+    fn from(outcome: Outcome) -> Result<Self> {
+        match outcome {
+            Outcome::Storage { stopped, recovery } => Ok(Self {
+                stopped,
+                recovery: recovery.map(|code| reply_error(&code).0),
+            }),
+            _ => Err(Error("invalid_broker_response")),
+        }
+    }
 }
 
 /// Only static codes leave the client: ones it can explain, or a generic one.
@@ -146,7 +186,7 @@ fn reply_error(code: &str) -> Error {
 
 #[cfg(windows)]
 mod native {
-    use super::{Action, LIMIT, Layout, Outcome, Reply, Request, Stopped, reply_error};
+    use super::{Action, Inspection, LIMIT, Layout, Outcome, Reply, Request, reply_error};
     use crate::client::Channel;
     use crate::installation::{self, Installed, Root};
     use crate::private::Pipe;
@@ -195,17 +235,11 @@ mod native {
         }
     }
 
-    /// What the stopped runtime's storage holds, read without starting it
-    /// (W-303). None: it runs or starts, or the broker could not tell.
-    pub fn stopped_storage(
-        source: &str,
-        stop: Arc<AtomicBool>,
-        deadline: Instant,
-    ) -> Result<Option<Stopped>> {
-        match exchange(Action::Inspect, source, stop, deadline)?.1 {
-            Outcome::Storage { stopped } => Ok(stopped),
-            _ => Err(Error("invalid_broker_response")),
-        }
+    /// What a runtime that is not running holds and needs, read without
+    /// starting it (W-303, W-501). Its storage is None while it runs or
+    /// starts, or when the broker could not tell.
+    pub fn inspect(source: &str, stop: Arc<AtomicBool>, deadline: Instant) -> Result<Inspection> {
+        Inspection::from(exchange(Action::Inspect, source, stop, deadline)?.1)
     }
 
     pub fn command(
@@ -426,8 +460,13 @@ mod native {
                 // Only a Ready installation, as for Describe. Its supervisor
                 // proves the runtime stopped while the broker reads the disk.
                 installation::control_id(&root)?;
-                let stopped = supervisor::stopped_storage(&installation::owned_settings(&root)?);
-                Ok((Outcome::Storage { stopped }, None))
+                let settings = installation::owned_settings(&root)?;
+                // A runtime that needs recovery says why, as for Describe,
+                // and whether its storage needs the repair after (W-501).
+                let recovery = supervisor::recovery_reason(&settings).ok().flatten();
+                let stopped = supervisor::stopped_storage(&settings);
+                let recovery = recovery.map(Into::into);
+                Ok((Outcome::Storage { stopped, recovery }, None))
             }
             Action::Acquire | Action::Start => {
                 let installed = installation::discover(&root)?;
@@ -586,7 +625,10 @@ mod tests {
         ] {
             let storage = serde_json::to_vec(&Reply {
                 version: 1,
-                outcome: Outcome::Storage { stopped },
+                outcome: Outcome::Storage {
+                    stopped,
+                    recovery: None,
+                },
             })
             .unwrap();
             Reply::decode(&storage, Action::Inspect, &"a".repeat(64)).unwrap();
@@ -598,7 +640,8 @@ mod tests {
         assert!(matches!(
             reply.outcome,
             Outcome::Storage {
-                stopped: Some(Stopped::NeedsRepair)
+                stopped: Some(Stopped::NeedsRepair),
+                recovery: None,
             }
         ));
         for stopped in [r#""yes""#, "true", r#""NeedsRepair""#] {
@@ -614,5 +657,57 @@ mod tests {
         })
         .unwrap();
         assert!(Reply::decode(&zero, Action::Describe, &"a".repeat(64)).is_err());
+    }
+
+    /// W-501: a runtime that needs recovery says why along with its storage,
+    /// so that the answer can name the repair after the recovery. Only a
+    /// static code leaves the client.
+    #[test]
+    fn an_inspection_says_why_recovery_is_needed_with_a_static_code() {
+        let inspected = |stopped: &str, recovery: &str| {
+            let reply = format!(
+                r#"{{"version":1,"outcome":{{"kind":"storage","stopped":{stopped}{recovery}}}}}"#
+            );
+            Reply::decode(reply.as_bytes(), Action::Inspect, &"a".repeat(64))
+                .and_then(|reply| Inspection::from(reply.outcome))
+        };
+        assert_eq!(
+            inspected(
+                r#""needs-repair""#,
+                r#","recovery":"runtime_vm_stopped_unexpectedly""#
+            ),
+            Ok(Inspection {
+                stopped: Some(Stopped::NeedsRepair),
+                recovery: Some(crate::failure::STOPPED_UNEXPECTEDLY),
+            })
+        );
+        assert_eq!(
+            inspected("null", r#","recovery":"runtime_recovery_required""#),
+            Ok(Inspection {
+                stopped: None,
+                recovery: Some("runtime_recovery_required"),
+            })
+        );
+        assert_eq!(
+            inspected(r#""locked""#, ""),
+            Ok(Inspection {
+                stopped: Some(Stopped::Locked),
+                recovery: None,
+            })
+        );
+        assert_eq!(
+            inspected("null", r#","recovery":"private_pipe_accept_failed""#)
+                .unwrap()
+                .recovery,
+            Some("broker_operation_failed")
+        );
+        for recovery in [
+            r#","recovery":"C:\\vm.json""#,
+            r#","recovery":"""#,
+            r#","recovery":1"#,
+        ] {
+            assert!(inspected("null", recovery).is_err(), "{recovery}");
+        }
+        assert!(Inspection::from(Outcome::Done).is_err());
     }
 }

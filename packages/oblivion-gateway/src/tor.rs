@@ -252,7 +252,14 @@ fn circuits(lines: &[String]) -> io::Result<Vec<Circuit>> {
         let id = fields.first().and_then(|value| value.parse::<u32>().ok())
             .filter(|id| *id != 0).ok_or_else(|| io::Error::other("invalid_circuit_status"))?;
         let built = fields.get(1) == Some(&"BUILT");
-        let hops = fields.get(2).map(|path| path.split(',').collect::<Vec<_>>()).unwrap_or_default();
+        // Tor lists a path only once the first hop is open. Before that the
+        // third field is a keyword: a directory fetch waiting for its guard
+        // reads BUILD_FLAGS=ONEHOP_TUNNEL,IS_INTERNAL,NEED_CAPACITY, whose
+        // flags are not relays (W-503). A path entry starts with $, never KEY=.
+        let hops = fields.get(2)
+            .filter(|field| !field.split_once('=').is_some_and(|(key, _)| !key.is_empty()
+                && key.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'_')))
+            .map(|path| path.split(',').collect::<Vec<_>>()).unwrap_or_default();
         // Conflux circuits also carry application traffic and must not retain
         // an old exit when Tor links two paths for the same destination.
         let exit = if fields.iter().any(|field| matches!(*field, "PURPOSE=GENERAL" | "PURPOSE=CONFLUX_LINKED" | "PURPOSE=CONFLUX_UNLINKED")) && hops.len() >= 3 {
@@ -562,6 +569,32 @@ mod tests {
                 .to_string(),
             "previous_exit_reused"
         );
+    }
+
+    #[test]
+    fn a_circuit_waiting_for_its_first_hop_does_not_end_the_wait() {
+        // W-503: lines as Tor 0.4.x formats GETINFO circuit-status right after
+        // DisableNetwork=0. Tor resumes its directory fetches over one-hop
+        // tunnels at once; until their guard answers they list no path, and
+        // their three build flags were read as three relays.
+        let path = format!("${}~guard,${}~middle,${}~exit", "A".repeat(40), "B".repeat(40), "C".repeat(40));
+        let status = circuits(&[
+            "7 EXTENDED BUILD_FLAGS=ONEHOP_TUNNEL,IS_INTERNAL,NEED_CAPACITY PURPOSE=GENERAL TIME_CREATED=2026-12-17T02:50:11.120000".to_owned(),
+            "8 LAUNCHED BUILD_FLAGS=IS_INTERNAL,NEED_CAPACITY,NEED_UPTIME PURPOSE=GENERAL TIME_CREATED=2026-12-17T02:50:11.130000".to_owned(),
+            "9 LAUNCHED BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL TIME_CREATED=2026-12-17T02:50:11.140000".to_owned(),
+            format!("10 BUILT ${}~guard BUILD_FLAGS=ONEHOP_TUNNEL,IS_INTERNAL,NEED_CAPACITY PURPOSE=GENERAL", "A".repeat(40)),
+            format!("11 BUILT {path} BUILD_FLAGS=NEED_CAPACITY PURPOSE=GENERAL TIME_CREATED=2026-12-17T02:50:11.150000"),
+        ])
+        .unwrap();
+        assert!(status[..4].iter().all(|circuit| circuit.exit.is_none()));
+        let none = Default::default();
+        // The verification circuit is still pending, then built: keep waiting, then pass.
+        assert_eq!(circuit_state(&status, 9, &none).unwrap(), Some(false));
+        assert_eq!(circuit_state(&status, 11, &none).unwrap(), Some(true));
+        // A third field that is neither a keyword nor a relay path stays invalid.
+        for line in ["1 LAUNCHED one,two,three PURPOSE=GENERAL", "1 LAUNCHED x=1,y,z PURPOSE=GENERAL"] {
+            assert!(circuits(&[line.into()]).is_err());
+        }
     }
 
     #[test]

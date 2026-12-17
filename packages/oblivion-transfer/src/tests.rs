@@ -261,3 +261,33 @@ fn a_second_copy_into_a_locked_place_is_told_that_it_is_busy() {
     drop(second);
     std::fs::remove_dir(&path).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn an_inbox_whose_lock_another_export_holds_is_never_removed() {
+    // W-504: the lock file and its inbox go only when no export has the inbox
+    // open, so none can hold or take the lock meanwhile.
+    let path = std::env::temp_dir().join(format!("oblivion-inbox-lock-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let target = crate::directory::Directory::open(&path).unwrap();
+    let inbox = target.create_directory("inbox").unwrap();
+    inbox.initialize_lock().unwrap();
+    let identity = inbox.identity().unwrap();
+    drop(inbox);
+    let holder = target.directory("inbox").unwrap();
+    crate::lock_copy(&holder, "destination_busy").unwrap();
+    assert!(target.remove_inbox("inbox", &identity).is_err());
+    assert!(path.join("inbox").join(".lock").exists());
+    // Still the same lock: a second export is told the folder is busy.
+    let second = target.directory("inbox").unwrap();
+    assert_eq!(
+        crate::lock_copy(&second, "destination_busy").unwrap_err().to_string(),
+        "destination_busy"
+    );
+    drop(second);
+    drop(holder);
+    target.remove_inbox("inbox", &identity).unwrap();
+    assert!(!path.join("inbox").exists());
+    drop(target);
+    std::fs::remove_dir(&path).unwrap();
+}

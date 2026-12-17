@@ -302,6 +302,28 @@ fn a_runtime_that_stopped_unexpectedly_names_runtime_recover_first() {
 }
 
 #[test]
+fn a_runtime_to_recover_names_the_repair_unless_its_storage_reads_clean() {
+    // W-501: on Windows the broker reads the storage of a VM ended from
+    // outside Oblivion; storage it could not read may need the repair too.
+    use oblivion_wire::runtime_storage::Stopped;
+    for (storage, need) in [
+        (Some(Stopped::Locked), controller::Need::Recover),
+        (Some(Stopped::NoArchive), controller::Need::Recover),
+        (
+            Some(Stopped::NeedsRepair),
+            controller::Need::RecoverThenRepair,
+        ),
+        (None, controller::Need::RecoverThenRepair),
+    ] {
+        assert_eq!(
+            controller::Need::recover_first(storage),
+            need,
+            "{storage:?}"
+        );
+    }
+}
+
+#[test]
 fn ram_only_and_read_only_modes_say_that_saved_safes_need_a_normal_unlock() {
     for mode in ["read-only", "ram-only"] {
         let mut value = state();

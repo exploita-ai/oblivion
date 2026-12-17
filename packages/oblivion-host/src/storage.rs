@@ -5479,6 +5479,7 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
         direct_blocked: false,
         age_ms: 0,
         tor_progress: None,
+        transport_change_error: None,
     };
     if matches!(mode, Some("documents" | "share")) || runtime_record("native-offline").exists() {
         if crate::vm::network_devices().is_ok_and(|count| count == 0) {
@@ -5512,6 +5513,7 @@ fn network_observation(mode: Option<&str>) -> network::Observation {
         return result;
     }
     result.tor_progress = observed.tor_progress;
+    result.transport_change_error = observed.change_error.clone().filter(|_| observed.blocked);
     result.direct_blocked = observed.isolated
         && (mode.is_none() || crate::vm::network_devices().is_ok_and(|count| count == 1));
     result.label = if !result.direct_blocked {
@@ -5820,6 +5822,7 @@ mod route_label_tests {
             proxy_refused: refused,
             proxy_silent: false,
             blocked,
+            change_error: None,
         };
         assert_eq!(route_label(&observed(false, false, true, true)), "OFFLINE");
         assert_eq!(

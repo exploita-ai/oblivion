@@ -370,10 +370,9 @@ impl<T: Transport> PreparedDownload<T> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Leftovers::default());
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(busy(error)),
         };
-        inbox.require_private()?;
-        crate::lock_copy(&inbox, "destination_busy")?;
+        lock_inbox(&inbox)?;
         let finished = inbox
             .names(crate::MAX_ENTRIES)?
             .iter()
@@ -381,7 +380,7 @@ impl<T: Transport> PreparedDownload<T> {
             .count();
         let discarded = operations::discarded(&inbox)?;
         let removed = operations::remove_all(&inbox)?;
-        remove_empty_inbox(&self.target, &inbox);
+        remove_empty_inbox(&self.target, inbox);
         let finished = finished.min(removed);
         let discarded = discarded.min(removed - finished);
         Ok(Leftovers {
@@ -423,12 +422,11 @@ impl<T: Transport> PreparedDownload<T> {
                 directory
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                self.target.directory(INBOX)?
+                self.target.directory(INBOX).map_err(busy)?
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(busy(error)),
         };
-        inbox.require_private()?;
-        crate::lock_copy(&inbox, "destination_busy")?;
+        lock_inbox(&inbox)?;
         // Under this lock no other export uses the inbox: all of it is left over.
         operations::remove_all(&inbox)?;
         match self.transfer(&inbox, summary, observer) {
@@ -441,7 +439,7 @@ impl<T: Transport> PreparedDownload<T> {
                 if !reached_destination(&inbox, &self.target, &self.context.id)
                     && operations::remove_all(&inbox).is_ok()
                 {
-                    remove_empty_inbox(&self.target, &inbox);
+                    remove_empty_inbox(&self.target, inbox);
                 }
                 Err(error)
             }
@@ -524,7 +522,7 @@ impl Received {
     /// folder removes them.
     pub fn finish(self) -> Receipt {
         if operations::remove_all(&self.inbox).is_ok() {
-            remove_empty_inbox(&self.target, &self.inbox);
+            remove_empty_inbox(&self.target, self.inbox);
         }
         self.receipt
     }
@@ -577,10 +575,30 @@ fn finished(inbox: &Directory, target: &Directory, id: &str) -> bool {
         || reached_destination(inbox, target, id)
 }
 
+/// Take the inbox lock for an export. W-504: on Windows an inbox a crash
+/// left empty, without its lock file, gets the file back first.
+fn lock_inbox(inbox: &Directory) -> io::Result<()> {
+    inbox.require_private()?;
+    #[cfg(windows)]
+    inbox.restore_lock()?;
+    crate::lock_copy(inbox, "destination_busy")
+}
+
+/// W-504: opening the inbox fails for a moment while another export removes
+/// it on Windows. The user is told the folder is busy, as when that export
+/// holds the lock.
+pub(super) fn busy(error: io::Error) -> io::Error {
+    #[cfg(windows)]
+    if crate::directory::removing(&error) {
+        return invalid("destination_busy");
+    }
+    error
+}
+
 /// An empty inbox goes too, so the folder shows no trace of the export. Only
-/// the inbox this export used is removed, never a folder put in its place. On
-/// Windows the inbox keeps only its empty lock file, which the open lock pins.
-fn remove_empty_inbox(target: &Directory, inbox: &Directory) {
+/// the inbox this export used is removed, never a folder put in its place.
+/// The caller holds its lock and gives it up here.
+fn remove_empty_inbox(target: &Directory, inbox: Directory) {
     #[cfg(unix)]
     {
         let same = match (target.directory(INBOX), inbox.identity()) {
@@ -591,8 +609,20 @@ fn remove_empty_inbox(target: &Directory, inbox: &Directory) {
             let _ = target.sync();
         }
     }
+    // W-504: on Windows the lock is a file in the inbox, so an empty inbox
+    // still holds it. Closing the inbox frees the lock; remove_inbox then
+    // takes the folder only if no other export has opened it since.
     #[cfg(windows)]
-    let _ = (target, inbox);
+    {
+        let Ok(identity) = inbox.identity() else {
+            return;
+        };
+        let empty = inbox.names(2).is_ok_and(|names| names == [".lock"]);
+        drop(inbox);
+        if empty {
+            let _ = target.remove_inbox(INBOX, &identity);
+        }
+    }
 }
 
 fn receive_payload(

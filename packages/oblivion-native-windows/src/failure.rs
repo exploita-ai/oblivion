@@ -8,6 +8,11 @@ use serde::Deserialize;
 pub const UNKNOWN: &str = "runtime_helper_failed";
 /// The supervisor ended a start that did not become ready in time.
 pub const READY_TIMEOUT: &str = "runtime_ready_timeout";
+/// The controller VM stopped while it ran, without Oblivion asking it to, as
+/// when it is ended from outside Oblivion with hcsdiag kill (W-501). Windows
+/// then lists no VM with its ID, which tells it apart from an answer about
+/// the VM that this version could not read.
+pub const STOPPED_UNEXPECTEDLY: &str = "runtime_vm_stopped_unexpectedly";
 
 /// Every code a person can see as the reason a start failed. Each one has a
 /// plain-language text in the CLI.
@@ -50,6 +55,7 @@ pub const CODES: &[&str] = &[
     "runtime_auth_timeout",
     "runtime_auth_provision_failed",
     "runtime_guest_not_running",
+    STOPPED_UNEXPECTEDLY,
     "runtime_control_authentication_failed",
     "runtime_shutdown_unconfirmed",
     READY_TIMEOUT,

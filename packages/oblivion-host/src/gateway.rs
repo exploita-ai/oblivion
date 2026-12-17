@@ -59,6 +59,9 @@ struct Status {
     /// The proxy accepted the connection and did not answer.
     #[serde(default)]
     silent: bool,
+    /// The gateway's fixed code for a failed transport change.
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,6 +80,9 @@ pub struct Observation {
     /// until another change succeeds. Nothing is waiting to connect.
     #[serde(default)]
     pub blocked: bool,
+    /// The gateway's code for that failure, for diagnostics only (W-503).
+    #[serde(default)]
+    pub change_error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -254,17 +260,32 @@ pub fn change_transport(transport: &Transport) -> Result<()> {
         require(status.configured && status.active == active, "gateway_state_mismatch")?;
         require(status.ok || !status.refused, "proxy_login_refused")?;
         require(status.ok || !status.silent, "proxy_not_answering")?;
-        Ok(status.ok)
+        Ok(status)
     })();
-    // A confirmed failure names the transport that was chosen: a Tor that
-    // did not connect in time is not a proxy to check.
     match result {
-        Ok(true) => Ok(()),
+        Ok(status) if status.ok => Ok(()),
         Err(Error(code @ ("proxy_login_refused" | "proxy_not_answering"))) => Err(Error(code)),
-        Ok(false) if matches!(transport, Transport::Tor {}) => Err(Error("tor_change_timeout")),
-        Ok(false) => Err(Error("transport_change_blocked")),
+        Ok(status) => Err(Error(failed_change(status.error.as_deref(), matches!(transport, Transport::Tor {})))),
         Err(error) => { destroy()?; Err(error) }
     }
+}
+
+/// A change the gateway confirmed as failed: its route stays shut and the
+/// change can be retried. It names the transport that was chosen, since a
+/// Tor that failed is not a proxy to check, and only Tor's own deadline is a
+/// timeout (W-503). The gateway's code itself goes to network status only.
+fn failed_change(error: Option<&str>, tor: bool) -> &'static str {
+    match (tor, error) {
+        (true, Some("transport_bootstrap_timeout")) => "tor_change_timeout",
+        (true, _) => "tor_change_failed",
+        (false, _) => "transport_change_blocked",
+    }
+}
+
+/// Accept only a short fixed-alphabet code from the gateway VM, never text.
+fn change_code(error: Option<String>) -> Option<String> {
+    error.filter(|code| (1..=64).contains(&code.len())
+        && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
 }
 
 pub fn ready() -> Result<()> {
@@ -369,6 +390,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
     crate::ipc::notify_ready()?;
     let mut active = false;
     let mut transport_failed = false;
+    let mut change_error = None;
     let mut session = None;
     let mut checked = Instant::now();
     // Only privileged storage workers can request a grant or revocation.
@@ -396,6 +418,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         proxy_refused: observed.proxy_refused,
                         proxy_silent: observed.proxy_silent,
                         blocked: transport_failed,
+                        change_error: change_error.clone(),
                     };
                     send(
                         &mut Channel::new(&client, Duration::from_secs(2)),
@@ -445,6 +468,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         if had_tor || tor { checkpoint(&stream, &mut saved, writable, false)?; }
                     }
                     transport_failed = !status.ok;
+                    change_error = if status.ok { None } else { change_code(status.error) };
                     observed = observe(&stream)?;
                     observed_at = Instant::now();
                     checked = Instant::now();
@@ -452,7 +476,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     let refused = !status.ok && observed.proxy_refused;
                     let silent = !status.ok && observed.proxy_silent;
                     send(&mut Channel::new(&client, Duration::from_secs(5)),
-                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active,"refused":refused,"silent":silent}))
+                        &serde_json::to_vec(&serde_json::json!({"ok":status.ok,"configured":true,"active":active,"refused":refused,"silent":silent,"error":change_error}))
                             .map_err(|_| Error("gateway_encode_failed"))?)?;
                     continue;
                 }
@@ -691,4 +715,42 @@ fn receive(stream: &mut Channel<'_>) -> Result<Zeroizing<Vec<u8>>> {
         .read_exact(&mut bytes)
         .map_err(|_| Error("gateway_channel_failed"))?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Status, change_code, failed_change};
+
+    #[test]
+    fn only_tors_own_deadline_is_reported_as_a_timeout() {
+        // W-503: a parse error after 0.2 s was reported as "did not connect in time".
+        assert_eq!(failed_change(Some("transport_bootstrap_timeout"), true), "tor_change_timeout");
+        for error in [Some("invalid_exit_identity"), Some("circuit_build_failed"), Some("transport_drain_timeout"), None] {
+            assert_eq!(failed_change(error, true), "tor_change_failed", "{error:?}");
+        }
+        for error in [Some("transport_bootstrap_timeout"), Some("invalid_ready"), None] {
+            assert_eq!(failed_change(error, false), "transport_change_blocked", "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_gateways_failure_code_is_read_and_bounded() {
+        // The gateway VM's reply to a failed change, as its own tests write it.
+        let status: Status = serde_json::from_str(
+            r#"{"ok":false,"configured":true,"active":true,"error":"invalid_exit_identity"}"#,
+        ).unwrap();
+        assert!(!status.ok);
+        assert_eq!(change_code(status.error).as_deref(), Some("invalid_exit_identity"));
+        // Every other reply, and the owner's relay after a success, have none.
+        for reply in [
+            r#"{"ok":true,"configured":true,"active":false}"#,
+            r#"{"ok":true,"configured":true,"active":true,"refused":false,"silent":false,"error":null}"#,
+        ] {
+            assert!(serde_json::from_str::<Status>(reply).unwrap().error.is_none(), "{reply}");
+        }
+        // Only a short fixed-alphabet code is kept, never text.
+        for text in [String::new(), "Tor said no".into(), "Alice".into(), "x\n".into(), "a".repeat(65)] {
+            assert_eq!(change_code(Some(text.clone())), None, "{text:?}");
+        }
+    }
 }

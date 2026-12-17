@@ -220,6 +220,7 @@ impl Settings {
             _parent: configuration._parent,
             _config: configuration._config,
             data: configuration.data,
+            vm_id: configuration.vm_id,
             helper: Executable::open(
                 self.helper
                     .to_str()
@@ -253,6 +254,7 @@ impl Settings {
             _parent: parent,
             _config: file,
             data: PathBuf::from(&configuration.disks[1].path),
+            vm_id: configuration.vm_id(),
         })
     }
 }
@@ -261,12 +263,14 @@ struct VerifiedConfiguration {
     _parent: CreationParent,
     _config: File,
     data: PathBuf,
+    vm_id: String,
 }
 
 struct Verified {
     _parent: CreationParent,
     _config: File,
     data: PathBuf,
+    vm_id: String,
     helper: Executable,
 }
 
@@ -745,14 +749,18 @@ pub fn recovery_reason(settings: &Settings) -> Result<Option<&'static str>> {
 
 /// What a stopped runtime's storage holds, read without starting it, so that
 /// commands that only read can say that Oblivion is locked, has no archive
-/// yet or needs a repair, as its controller would (W-303). None: the runtime
-/// is not provably stopped, or its VHDX could not be read or understood; the
+/// yet or needs a repair, as its controller would (W-303), and a runtime that
+/// needs recovery whether the repair follows it (W-501). None: the runtime is
+/// not provably stopped, or its VHDX could not be read or understood; the
 /// caller then starts the runtime as before. The election is held across the
 /// read, so no start can begin while this read-only handle, which shares
 /// read, write and delete, is open: it never keeps the VM from opening its
 /// disk.
 pub fn stopped_storage(settings: &Settings) -> Option<oblivion_wire::runtime_storage::Stopped> {
     use std::os::windows::fs::OpenOptionsExt;
+    // The manager asks status every five seconds while the runtime is
+    // stopped: one generation's storage is read once (W-502).
+    static READS: Mutex<crate::vhdx::StoppedReads> = Mutex::new(crate::vhdx::StoppedReads::new());
     let identity = settings.storage_identity();
     let _election = Election::acquire(
         settings.runtime_id(),
@@ -761,17 +769,56 @@ pub fn stopped_storage(settings: &Settings) -> Option<oblivion_wire::runtime_sto
         Instant::now() + Duration::from_millis(250),
     )
     .ok()?;
-    if Journal::read(settings, &identity).ok()??.phase != Phase::Stopped {
-        return None;
-    }
-    let configuration = settings.verify_configuration().ok()?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&configuration.data)
-        .ok()?;
-    crate::vhdx::stopped_storage(file)
+    let record = Journal::read(settings, &identity).ok()??;
+    let phase = record.phase;
+    // W-501: a runtime that must be recovered first, because its VM stopped
+    // without the stop its supervisor records (ended from outside Oblivion,
+    // or its supervisor died), is read too, so that the answer can say
+    // whether the repair follows. Only once Windows lists no VM with its ID:
+    // then nothing writes to the disk while it is read.
+    let recovering = match phase {
+        Phase::Stopped => false,
+        Phase::Recovery => true,
+        // A running phase that no live supervisor holds.
+        Phase::Ready | Phase::Quiescing | Phase::StopRequested | Phase::Stopping
+            if Journal::writer(settings, &identity, false).is_ok() =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    // A new installation has a new runtime ID; anything that writes to the
+    // disk runs a VM, so a new generation.
+    let generation = format!(
+        "{}.{}.{}.{phase:?}",
+        settings.runtime_id(),
+        settings.binding.config_sha256,
+        record.generation
+    );
+    let read = || {
+        let configuration = settings.verify_configuration().ok()?;
+        if recovering
+            && crate::hcs::require_absent(
+                &configuration.vm_id,
+                Instant::now() + Duration::from_secs(2),
+                &|| Ok(()),
+            )
+            .is_err()
+        {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&configuration.data)
+            .ok()?;
+        crate::vhdx::stopped_storage(file)
+    };
+    READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .answer(&generation, read)
 }
 
 pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<()> {
@@ -1123,6 +1170,7 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
     let first_deadline = Instant::now() + Duration::from_secs(10);
     let startup_deadline = Instant::now() + Duration::from_secs(390);
     let mut next_probe = Instant::now();
+    let mut next_release = Instant::now();
     let stop = Arc::new(AtomicBool::new(false));
     let result = (|| {
         loop {
@@ -1240,17 +1288,23 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                 )?);
             }
             if let Some(backend) = backend.as_mut() {
-                if backend
+                let exited = backend
                     .child
                     .try_wait()
-                    .map_err(|_| Error("runtime_process_observation_failed"))?
-                    .is_some()
-                    && !matches!(record.phase, Phase::Stopped | Phase::Recovery)
+                    .map_err(|_| Error("runtime_process_observation_failed"))?;
+                if let Some(exit) =
+                    exited.filter(|_| !matches!(record.phase, Phase::Stopped | Phase::Recovery))
                 {
                     // Saved with Recovery, before any client can observe it.
                     record.failure = match (backend.failure(), record.phase) {
                         (Some(cause), _) => Some(cause.into()),
                         (None, Phase::Starting) => None,
+                        // W-501: a helper ends cleanly only once it saw its VM
+                        // stopped. While Ready nobody asked for that stop, as
+                        // when the VM is ended from outside Oblivion.
+                        (None, Phase::Ready) if exit.success() => {
+                            Some(failure::STOPPED_UNEXPECTEDLY.into())
+                        }
                         (None, _) => Some(failure::UNKNOWN.into()),
                     };
                     record.phase = Phase::Recovery;
@@ -1324,11 +1378,30 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
             // exit so that recovery, setup or removal can take the journal
             // writer instead of finding the release and configuration pinned.
             if record.phase == Phase::Recovery
-                && owners == 0
-                && peers.is_empty()
                 && backend.as_mut().map_or(Ok(true), Backend::exited)?
             {
-                return Ok(());
+                // W-501: a client that keeps its lease, as an open manager
+                // does, would keep this process, and with it the journal that
+                // oblivion runtime recover needs. Once Windows lists no VM of
+                // this runtime, its leases are released as for a stop.
+                if owners > 0 && Instant::now() >= next_release {
+                    next_release = Instant::now() + Duration::from_secs(1);
+                    if crate::hcs::releases_leases(
+                        &verified.vm_id,
+                        Instant::now() + Duration::from_secs(2),
+                    ) {
+                        for peer in &mut peers {
+                            if peer.lease {
+                                peer.closed = true;
+                                peer.lease = false;
+                            }
+                        }
+                        peers.retain(|peer| !peer.closed);
+                    }
+                }
+                if peers.is_empty() {
+                    return Ok(());
+                }
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -2986,6 +3059,14 @@ mod tests {
         assert_eq!(
             recovery_reason(&settings).unwrap(),
             Some("invalid_hcs_properties")
+        );
+        // W-501: a VM ended from outside Oblivion keeps its own code, which
+        // the launcher answers with the steps that work.
+        record.failure = Some(crate::failure::STOPPED_UNEXPECTEDLY.into());
+        journal.save(&record).unwrap();
+        assert_eq!(
+            recovery_reason(&settings).unwrap(),
+            Some(crate::failure::STOPPED_UNEXPECTEDLY)
         );
         record.failure = None;
         journal.save(&record).unwrap();

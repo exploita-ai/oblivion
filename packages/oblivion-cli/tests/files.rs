@@ -803,3 +803,74 @@ fn a_safe_open_while_storage_is_not_writable_is_ram_only() {
     assert!(!files::ram_only(&mut backend, &opening));
     backend.controller.finished();
 }
+
+#[test]
+fn a_busy_destination_has_its_own_text_and_other_errors_stay() {
+    // W-504: status, recover, discard and transfers with --destination say
+    // the folder is busy, not that nothing was exported.
+    let busy = std::io::Error::new(std::io::ErrorKind::InvalidData, "destination_busy");
+    assert_eq!(
+        files::destination_error(busy).to_string(),
+        files::DESTINATION_BUSY
+    );
+    let locked = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+    assert_eq!(
+        files::destination_error(locked).to_string(),
+        files::DESTINATION_BUSY
+    );
+    assert!(!files::DESTINATION_BUSY.contains("Nothing was exported"));
+    let other = std::io::Error::new(std::io::ErrorKind::InvalidData, "unsafe_receive_root");
+    assert_eq!(
+        files::destination_error(other).to_string(),
+        "unsafe_receive_root"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn status_and_listing_of_a_folder_another_export_holds_say_it_is_busy() {
+    // W-504: what the macOS and Linux backend does with --destination while
+    // another export holds the inbox lock.
+    use oblivion_transfer::stream::operations;
+    use std::os::unix::fs::DirBuilderExt;
+    let folder = std::env::temp_dir().join(format!("oblivion-cli-busy-{}", std::process::id()));
+    let inbox = folder.join(".oblivion-transfers");
+    let mut private = std::fs::DirBuilder::new();
+    private.mode(0o700);
+    private.create(&folder).unwrap();
+    private.create(&inbox).unwrap();
+    let export = std::fs::File::open(&inbox).unwrap();
+    export.lock().unwrap();
+    let status = operations::manage(
+        &inbox,
+        &folder,
+        OP,
+        ID,
+        NONCE,
+        Direction::Export,
+        Action::Status,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        files::destination_error(status).to_string(),
+        files::DESTINATION_BUSY
+    );
+    let query = TransfersQuery {
+        safe_id: ID.into(),
+        opening: NONCE.into(),
+        direction: Direction::Export,
+        after: None,
+        limit: 8,
+    };
+    let listing = operations::inventory(&inbox, &folder, &query)
+        .err()
+        .unwrap();
+    assert_eq!(
+        files::destination_error(listing).to_string(),
+        files::DESTINATION_BUSY
+    );
+    drop(export);
+    std::fs::remove_dir(&inbox).unwrap();
+    std::fs::remove_dir(&folder).unwrap();
+}

@@ -15,12 +15,13 @@ impl Backend for Runtime {
         destination: Option<&str>,
     ) -> Result<TransfersPage> {
         if let Some(destination) = destination {
-            let target = std::path::absolute(destination)?;
-            return Ok(oblivion_transfer::stream::operations::inventory(
+            let target = crate::windows_file_copy::local_path(destination, false)?;
+            return oblivion_transfer::stream::operations::inventory(
                 &target.join(".oblivion-transfers"),
                 &target,
                 query,
-            )?);
+            )
+            .map_err(on_this_computer);
         }
         self.file_query(
             opening,
@@ -41,8 +42,8 @@ impl Backend for Runtime {
         destination: Option<&str>,
     ) -> Result<Status> {
         if let Some(destination) = destination {
-            let target = std::path::absolute(destination)?;
-            return Ok(oblivion_transfer::stream::operations::manage(
+            let target = crate::windows_file_copy::local_path(destination, false)?;
+            return oblivion_transfer::stream::operations::manage(
                 &target.join(".oblivion-transfers"),
                 &target,
                 operation,
@@ -50,7 +51,8 @@ impl Backend for Runtime {
                 &opening.nonce,
                 oblivion_transfer::native_files::Direction::Export,
                 action,
-            )?);
+            )
+            .map_err(on_this_computer);
         }
         let request = match action {
             Action::Status => Request::Status {
@@ -71,4 +73,13 @@ impl Backend for Runtime {
         };
         self.file_query(opening, &request)
     }
+}
+
+/// W-505: a mapped network drive is spelled like a local one; only the
+/// endpoint finds that it is not on this computer.
+fn on_this_computer(error: std::io::Error) -> Box<dyn std::error::Error> {
+    if error.to_string() == "local_drive_path_required" {
+        return crate::file_copy::NETWORK_FOLDER.into();
+    }
+    crate::files::destination_error(error)
 }

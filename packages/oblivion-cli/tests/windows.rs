@@ -1198,12 +1198,8 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
             nonce: COPY_OPENING.into(),
         };
         let destination = area.0.to_str().unwrap();
-        let only_lock_left = || {
-            let left: Vec<_> = std::fs::read_dir(area.0.join(".oblivion-transfers"))
-                .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
-                .unwrap_or_default();
-            assert!(left.iter().all(|name| name == ".lock"), "{left:?}");
-        };
+        // W-504: nothing of the inbox stays, its lock file included.
+        let no_inbox_left = || assert!(!area.0.join(".oblivion-transfers").exists());
         assert_eq!(
             std::fs::read(area.0.join("exported project/report.txt")).unwrap(),
             b"abc"
@@ -1211,12 +1207,12 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
         assert!(area.0.join("exported project/empty").is_dir());
         if !refused {
             // A complete export leaves its copy and no record: the manager
-            // keeps the receipt. The inbox keeps only its empty lock file.
+            // keeps the receipt.
             let status = runtime
                 .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
                 .unwrap();
             assert_eq!(status.state, State::Unknown);
-            only_lock_left();
+            no_inbox_left();
             continue;
         }
         // The release was refused, so the records stay: the listing finds the
@@ -1233,6 +1229,31 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
             .unwrap();
         page.validate(&query).unwrap();
         assert_eq!(page.entries[0].operation_id, COPY_OPERATION);
+        // W-504: while another export removes the folder, status and the
+        // listing say the folder is busy.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                FILE_SHARE_WRITE,
+            };
+            let _removing = std::fs::OpenOptions::new()
+                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(area.0.join(".oblivion-transfers"))
+                .unwrap();
+            let status = runtime
+                .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
+                .err()
+                .unwrap();
+            assert_eq!(status.to_string(), oblivion_cli::files::DESTINATION_BUSY);
+            let listing = runtime
+                .transfers(&opening, &query, Some(destination))
+                .err()
+                .unwrap();
+            assert_eq!(listing.to_string(), oblivion_cli::files::DESTINATION_BUSY);
+        }
         // Simulate publication persisted before its completion marker, then let
         // the user edit the working tree. Recovery must finish without recopying.
         std::fs::remove_file(
@@ -1265,7 +1286,7 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
                 state
             );
         }
-        only_lock_left();
+        no_inbox_left();
         assert_eq!(
             std::fs::read(area.0.join("exported project/report.txt")).unwrap(),
             b"user edit"

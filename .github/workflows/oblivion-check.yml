@@ -389,6 +389,9 @@ jobs:
             (cd "packages/$package" && cargo check --locked --lib --bins && cargo test --locked --lib)
           done
           (cd packages/oblivion-transport && cargo test --locked --test commands)
+      - name: Test the gateway control parsers and replies
+        working-directory: packages/oblivion-gateway
+        run: cargo test --locked --bin oblivion-gateway-control
       - name: Exercise gateway activation and revocation over local sockets
         working-directory: packages/oblivion-gateway
         run: |
