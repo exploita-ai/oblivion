@@ -202,6 +202,18 @@ fn remaining(deadline: Instant) -> std::io::Result<Duration> {
         .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
 }
 
+fn connect_in_progress(error: &std::io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(libc::EINPROGRESS) => true,
+        // Linux AF_UNIX returns EAGAIN without starting a connection. Polling
+        // that descriptor does not establish a peer. Preserve WouldBlock so
+        // recovery can recheck with a fresh socket under its existing locks.
+        #[cfg(not(target_os = "linux"))]
+        Some(libc::EWOULDBLOCK) => true,
+        _ => false,
+    }
+}
+
 fn connect_socket(path: &Path, budget: Duration) -> std::io::Result<UnixStream> {
     let bytes = path.as_os_str().as_encoded_bytes();
     let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
@@ -235,10 +247,7 @@ fn connect_socket(path: &Path, budget: Duration) -> std::io::Result<UnixStream> 
     } != 0
     {
         let error = std::io::Error::last_os_error();
-        if !matches!(
-            error.raw_os_error(),
-            Some(libc::EINPROGRESS) | Some(libc::EWOULDBLOCK)
-        ) {
+        if !connect_in_progress(&error) {
             return Err(error);
         }
         loop {
@@ -270,4 +279,23 @@ fn connect_socket(path: &Path, budget: Duration) -> std::io::Result<UnixStream> 
     }
     stream.set_nonblocking(false)?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_in_progress;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn unix_connect_only_polls_for_platform_pending_errors() {
+        let pending = Error::from_raw_os_error(libc::EINPROGRESS);
+        assert!(connect_in_progress(&pending));
+        for errno in [libc::ECONNREFUSED, libc::EACCES] {
+            assert!(!connect_in_progress(&Error::from_raw_os_error(errno)));
+        }
+
+        let blocked = Error::from_raw_os_error(libc::EWOULDBLOCK);
+        assert_eq!(blocked.kind(), ErrorKind::WouldBlock);
+        assert_eq!(connect_in_progress(&blocked), !cfg!(target_os = "linux"));
+    }
 }
