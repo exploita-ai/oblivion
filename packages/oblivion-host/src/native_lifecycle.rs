@@ -1861,7 +1861,9 @@ mod tests {
             let response = manager(&registry)
                 .map(|value| value.unwrap().0)
                 .map_err(|error| error.to_string());
-            println!("{}", serde_json::to_string(&response).unwrap());
+            // With one test thread, libtest prints the test name without a
+            // newline before running this worker. Put the record on its own line.
+            println!("\n{}", serde_json::to_string(&response).unwrap());
             return;
         }
         if role == "manager" {
