@@ -339,8 +339,9 @@ TRANSACTION` to discard incomplete staging. [Personal backup and recovery](BACKU
 
 Share also supports `share export --branch SAFE FILE` and `share export --all
 FILE`. Select content with `--path`, `--chat`, `--exclude`, `--exclude-chat`, or
-`--no-chats` as applicable to the export scope. Review messages and documents
-for any secrets they may contain. Use `--include-settings` on an all-Safes
+`--no-chats` as applicable to the export scope. Use `--no-chats` for a
+files-only export, or `--chat` to select conversations from one Safe, not
+both. Review messages and documents for any secrets they may contain. Use `--include-settings` on an all-Safes
 export and `--apply-settings` at import if you want to transfer idle timers.
 Use `oblivion share imports --json` to inspect imports and `oblivion share
 discard TRANSACTION` to remove incomplete staging. [Share selection and recovery](SHARING.md)

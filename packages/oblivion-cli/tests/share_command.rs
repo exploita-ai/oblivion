@@ -172,6 +172,28 @@ fn only_the_single_safe_selector_accepts_explicit_conversation_ids() {
 }
 
 #[test]
+fn files_only_and_explicit_chats_conflict_in_either_order() {
+    let chat = "11111111-1111-4111-8111-111111111111";
+    for options in [
+        ["--chat", chat, "--no-chats"],
+        ["--no-chats", "--chat", chat],
+    ] {
+        let args = ["export", "--safe", "GB", "output"]
+            .into_iter()
+            .chain(options)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let error = parse(&args)
+            .err()
+            .expect("conflicting selections must be refused");
+        assert_eq!(
+            error.to_string(),
+            "Choose either --no-chats or --chat, not both"
+        );
+    }
+}
+
+#[test]
 fn help_names_every_share_option_the_parser_accepts() {
     const CHAT: &str = "11111111-1111-4111-8111-111111111111";
     let parsed = parse(

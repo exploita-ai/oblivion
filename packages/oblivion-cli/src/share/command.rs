@@ -114,10 +114,16 @@ pub fn parse(args: &[String]) -> Result<Command> {
             "--path" => selection
                 .paths
                 .push(values.next().ok_or("Missing guest path")?.clone()),
+            "--chat" if matches!(selection.chat_ids.as_deref(), Some([])) => {
+                return Err("Choose either --no-chats or --chat, not both".into());
+            }
             "--chat" => selection
                 .chat_ids
                 .get_or_insert_with(Vec::new)
                 .push(values.next().ok_or("Missing chat ID")?.clone()),
+            "--no-chats" if matches!(selection.chat_ids.as_deref(), Some([_, ..])) => {
+                return Err("Choose either --no-chats or --chat, not both".into());
+            }
             "--no-chats" if selection.chat_ids.is_none() => selection.chat_ids = Some(Vec::new()),
             "--exclude" => selection
                 .exclude_paths
