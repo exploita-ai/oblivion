@@ -1,6 +1,13 @@
 import { useTerminalDimensions } from "@opentui/solid"
 import { theme } from "./theme"
 
+// W-225: a terminal shorter than the usual 80x24 drops blank lines first, so
+// list rows, fields and actions keep their place. Every page uses this rule.
+export function useCompact() {
+  const dimensions = useTerminalDimensions()
+  return () => dimensions().height < 24
+}
+
 export function PageHeader(props: { title: string; description: string }) {
   const dimensions = useTerminalDimensions()
   const spacious = () => dimensions().width >= 110 && dimensions().height >= 32

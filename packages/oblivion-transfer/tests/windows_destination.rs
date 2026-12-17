@@ -170,6 +170,17 @@ fn lost_final_ack_is_published_and_discovered_after_every_handle_was_closed() {
     assert!(prepared.receive(&digest, &mut |_, _| Ok(())).is_err());
     assert_eq!(fs::read(area.0.join("result")).unwrap(), b"verified data");
     let fresh_opening = "d".repeat(32);
+    let query = TransfersQuery {
+        safe_id: context.safe_id.clone(),
+        opening: fresh_opening.clone(),
+        direction: Direction::Export,
+        after: None,
+        limit: 8,
+    };
+    let page = operations::inventory(&area.inbox(), &area.0, &query).unwrap();
+    page.validate(&query).unwrap();
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].operation_id, context.id);
     let published = status(&area, &context, &fresh_opening, Action::Status);
     assert_eq!(published.state, State::Published);
     published
@@ -179,17 +190,24 @@ fn lost_final_ack_is_published_and_discovered_after_every_handle_was_closed() {
         published.source_opening.as_deref(),
         Some(context.opening.as_str())
     );
-    let query = TransfersQuery {
-        safe_id: context.safe_id.clone(),
-        opening: fresh_opening,
-        direction: Direction::Export,
-        after: None,
-        limit: 8,
-    };
-    let page = operations::inventory(&area.inbox(), &area.0, &query).unwrap();
-    page.validate(&query).unwrap();
-    assert_eq!(page.entries.len(), 1);
-    assert_eq!(page.entries[0].operation_id, context.id);
+    // M-220: the status that finds the export published removes its records.
+    // The inbox keeps only its empty lock file, and the copy stays.
+    assert_eq!(
+        status(&area, &context, &fresh_opening, Action::Status).state,
+        State::Unknown
+    );
+    assert!(
+        operations::inventory(&area.inbox(), &area.0, &query)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let left: Vec<_> = fs::read_dir(area.inbox())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [std::ffi::OsString::from(".lock")]);
+    assert_eq!(fs::read(area.0.join("result")).unwrap(), b"verified data");
 }
 
 #[test]

@@ -379,6 +379,57 @@ pub fn export_stopped(destination: &std::path::Path, name: &str, operation: &str
     )
 }
 
+/// Whether a copy had handed over every byte when Ctrl-C stopped it, from
+/// the last progress it reported. Then the receiver may have finished it
+/// ("Finalizing"), and only its record can say so (W-209).
+pub fn sent_everything(
+    last: Option<(oblivion_transfer::native_file_events::Phase, u64)>,
+    total: u64,
+) -> bool {
+    last.is_some_and(|(phase, bytes)| {
+        phase == oblivion_transfer::native_file_events::Phase::Finalizing || bytes >= total
+    })
+}
+
+/// What Ctrl-C at a console left of an import that had started, with the
+/// exact commands for its record (W-209). Before every byte was sent the
+/// Safe cannot have published it; after that, only its record knows.
+pub fn import_interrupted(safe_id: &str, operation: &str, finishing: bool) -> String {
+    let status = format!("`oblivion files status --safe {safe_id} --operation {operation}`");
+    let discard = format!("`oblivion files discard --safe {safe_id} --operation {operation}`");
+    if finishing {
+        return format!(
+            "Import stopped while the Safe was finishing it, so it may be complete. {status} shows whether it is; remove an unfinished copy with {discard}."
+        );
+    }
+    format!(
+        "Import stopped. Nothing was published. {status} shows what is left in the Safe; remove it with {discard}."
+    )
+}
+
+/// What Ctrl-C at a console left of an export that had started (W-209). A
+/// copy already in the destination gets the exact status command for its
+/// record; otherwise the destination itself says what is left.
+pub fn export_interrupted(
+    destination: &std::path::Path,
+    name: &str,
+    safe_id: &str,
+    operation: &str,
+) -> String {
+    let published = destination.join(name);
+    if std::fs::symlink_metadata(&published).is_err() {
+        return format!(
+            "Export stopped. {}",
+            export_outcome(destination, name, operation)
+        );
+    }
+    format!(
+        "Export stopped. {} exists. Check it with `oblivion files status --safe {safe_id} --operation {operation} --destination {}` before you use it.",
+        published.display(),
+        crate::file_review::shown(&destination.to_string_lossy())
+    )
+}
+
 /// What an export removed of what earlier exports left in its folder. One
 /// killed after its copy reached the folder had finished: only its working
 /// files were left.
@@ -488,7 +539,71 @@ fn windows_name_problem(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{unreadable_windows_source, windows_name_problem};
+    use super::{
+        export_interrupted, import_interrupted, sent_everything, unreadable_windows_source,
+        windows_name_problem,
+    };
+    use oblivion_transfer::native_file_events::Phase;
+
+    #[test]
+    fn ctrl_c_during_a_copy_claims_only_what_its_record_can_confirm() {
+        // W-209: until every byte is sent the Safe cannot publish the import.
+        assert!(!sent_everything(None, 10));
+        assert!(!sent_everything(Some((Phase::Copying, 0)), 10));
+        assert!(!sent_everything(Some((Phase::Copying, 9)), 10));
+        // Every byte handed over, or "Finalizing": it may have finished.
+        assert!(sent_everything(Some((Phase::Copying, 10)), 10));
+        assert!(sent_everything(Some((Phase::Finalizing, 10)), 10));
+        assert!(sent_everything(Some((Phase::Copying, 0)), 0));
+        let safe = "4c73d68b".repeat(4);
+        let operation = "3cb71449".repeat(4);
+        assert_eq!(
+            import_interrupted(&safe, &operation, false),
+            format!(
+                "Import stopped. Nothing was published. `oblivion files status --safe {safe} --operation {operation}` shows what is left in the Safe; remove it with `oblivion files discard --safe {safe} --operation {operation}`."
+            )
+        );
+        assert_eq!(
+            import_interrupted(&safe, &operation, true),
+            format!(
+                "Import stopped while the Safe was finishing it, so it may be complete. `oblivion files status --safe {safe} --operation {operation}` shows whether it is; remove an unfinished copy with `oblivion files discard --safe {safe} --operation {operation}`."
+            )
+        );
+    }
+
+    #[test]
+    fn ctrl_c_during_an_export_names_the_status_command_for_a_published_copy() {
+        let root = std::env::temp_dir().join(format!("ob-ctrl-c-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let safe = "4c73d68b".repeat(4);
+        let operation = "3cb71449".repeat(4);
+        assert_eq!(
+            export_interrupted(&root, "project", &safe, &operation),
+            "Export stopped. Nothing was exported. Oblivion removed the unfinished files."
+        );
+        std::fs::create_dir(root.join(".oblivion-transfers")).unwrap();
+        std::fs::create_dir(root.join(".oblivion-transfers").join(&operation)).unwrap();
+        assert_eq!(
+            export_interrupted(&root, "project", &safe, &operation),
+            format!(
+                "Export stopped. Nothing was exported, but Oblivion could not remove the unfinished files in {}. Delete that folder, or export to the same folder again, which removes them.",
+                root.join(".oblivion-transfers").display()
+            )
+        );
+        // W-209: Ctrl-C during "Finalizing" can come after the copy reached
+        // the folder; its record, not this command, says whether it is whole.
+        std::fs::create_dir(root.join("project")).unwrap();
+        assert_eq!(
+            export_interrupted(&root, "project", &safe, &operation),
+            format!(
+                "Export stopped. {} exists. Check it with `oblivion files status --safe {safe} --operation {operation} --destination \"{}\"` before you use it.",
+                root.join("project").display(),
+                root.display()
+            )
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn windows_device_names_and_trailing_dots_are_named() {

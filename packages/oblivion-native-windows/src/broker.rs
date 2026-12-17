@@ -2,6 +2,7 @@
 //! executable, filesystem root, user SID or HCS configuration.
 #![cfg(any(windows, test))]
 use crate::{Error, Result};
+use oblivion_wire::runtime_storage::Stopped;
 use serde::{Deserialize, Serialize};
 
 const LIMIT: usize = 8192;
@@ -10,6 +11,9 @@ const LIMIT: usize = 8192;
 #[serde(rename_all = "kebab-case")]
 pub enum Action {
     Describe,
+    /// What a stopped runtime's storage holds, read by the broker: the data
+    /// VHDX is private to SYSTEM and Administrators (W-303).
+    Inspect,
     Acquire,
     Start,
     Stop,
@@ -74,6 +78,7 @@ struct Reply {
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Outcome {
     Control { runtime_id: String },
+    Storage { stopped: Option<Stopped> },
     Acquired { layout: Layout, generation: String },
     Done,
     Error { code: String },
@@ -91,6 +96,7 @@ impl Reply {
         }
         let valid = match &reply.outcome {
             Outcome::Control { runtime_id } => action == Action::Describe && identifier(runtime_id),
+            Outcome::Storage { .. } => action == Action::Inspect,
             Outcome::Acquired { layout, generation } => {
                 layout.validate(source)?;
                 action == Action::Acquire && identifier(generation)
@@ -140,7 +146,7 @@ fn reply_error(code: &str) -> Error {
 
 #[cfg(windows)]
 mod native {
-    use super::{Action, LIMIT, Layout, Outcome, Reply, Request, reply_error};
+    use super::{Action, LIMIT, Layout, Outcome, Reply, Request, Stopped, reply_error};
     use crate::client::Channel;
     use crate::installation::{self, Installed, Root};
     use crate::private::Pipe;
@@ -185,6 +191,19 @@ mod native {
         let (_, outcome) = exchange(Action::Describe, source, stop, deadline)?;
         match outcome {
             Outcome::Control { runtime_id } => Ok(runtime_id),
+            _ => Err(Error("invalid_broker_response")),
+        }
+    }
+
+    /// What the stopped runtime's storage holds, read without starting it
+    /// (W-303). None: it runs or starts, or the broker could not tell.
+    pub fn stopped_storage(
+        source: &str,
+        stop: Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Option<Stopped>> {
+        match exchange(Action::Inspect, source, stop, deadline)?.1 {
+            Outcome::Storage { stopped } => Ok(stopped),
             _ => Err(Error("invalid_broker_response")),
         }
     }
@@ -403,6 +422,13 @@ mod native {
                 }
                 Ok((Outcome::Control { runtime_id }, None))
             }
+            Action::Inspect => {
+                // Only a Ready installation, as for Describe. Its supervisor
+                // proves the runtime stopped while the broker reads the disk.
+                installation::control_id(&root)?;
+                let stopped = supervisor::stopped_storage(&installation::owned_settings(&root)?);
+                Ok((Outcome::Storage { stopped }, None))
+            }
             Action::Acquire | Action::Start => {
                 let installed = installation::discover(&root)?;
                 let lease = installed.acquire(Arc::clone(&cancelled), deadline)?;
@@ -455,6 +481,7 @@ mod tests {
     fn requests_admit_only_typed_lifecycle_operations() {
         for action in [
             Action::Describe,
+            Action::Inspect,
             Action::Acquire,
             Action::Start,
             Action::Stop,
@@ -551,6 +578,34 @@ mod tests {
         let done = br#"{"version":1,"outcome":{"kind":"done"}}"#;
         Reply::decode(done, Action::Stop, &"a".repeat(64)).unwrap();
         assert!(Reply::decode(done, Action::Acquire, &"a".repeat(64)).is_err());
+        for stopped in [
+            Some(Stopped::NoArchive),
+            Some(Stopped::Locked),
+            Some(Stopped::NeedsRepair),
+            None,
+        ] {
+            let storage = serde_json::to_vec(&Reply {
+                version: 1,
+                outcome: Outcome::Storage { stopped },
+            })
+            .unwrap();
+            Reply::decode(&storage, Action::Inspect, &"a".repeat(64)).unwrap();
+            assert!(Reply::decode(&storage, Action::Describe, &"a".repeat(64)).is_err());
+            assert!(Reply::decode(&storage, Action::Acquire, &"a".repeat(64)).is_err());
+        }
+        let repair = br#"{"version":1,"outcome":{"kind":"storage","stopped":"needs-repair"}}"#;
+        let reply = Reply::decode(repair, Action::Inspect, &"a".repeat(64)).unwrap();
+        assert!(matches!(
+            reply.outcome,
+            Outcome::Storage {
+                stopped: Some(Stopped::NeedsRepair)
+            }
+        ));
+        for stopped in [r#""yes""#, "true", r#""NeedsRepair""#] {
+            let reply =
+                format!(r#"{{"version":1,"outcome":{{"kind":"storage","stopped":{stopped}}}}}"#);
+            assert!(Reply::decode(reply.as_bytes(), Action::Inspect, &"a".repeat(64)).is_err());
+        }
         let zero = serde_json::to_vec(&Reply {
             version: 1,
             outcome: Outcome::Control {

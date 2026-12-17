@@ -76,19 +76,51 @@ pub(super) fn remove_all(root: &Directory) -> io::Result<usize> {
             }
             Ok(())
         })?;
-        drop(operations);
-        root.remove_directory("operations")?;
     }
-    for name in root.names(crate::MAX_ENTRIES)? {
-        if validate_id(&name).is_ok() {
-            root.remove_directory(&name)?;
-            ids.insert(name);
-        }
+    ids.extend(
+        root.names(crate::MAX_ENTRIES)?
+            .into_iter()
+            .filter(|name| validate_id(name).is_ok()),
+    );
+    for id in &ids {
+        remove(root, id)?;
     }
-    if !ids.is_empty() {
+    // Other names in the operations folder belong to no operation.
+    if optional(root.remove_directory("operations"))?.is_some() {
         root.sync()?;
     }
     Ok(ids.len())
+}
+
+/// Remove one operation from an export inbox: its record, then its staging
+/// and records, then the operations folder if nothing else is in it. Other
+/// operations stay. The caller holds the inbox lock. M-220: status uses this
+/// for one published export, as [`remove_all`] does for every operation.
+pub(super) fn remove(root: &Directory, id: &str) -> io::Result<()> {
+    validate_id(id)?;
+    root.require_private()?;
+    // The record goes first: a record without its staging would read as an
+    // export that stopped before it finished.
+    if let Some(operations) = optional(root.directory("operations"))? {
+        operations.require_private()?;
+        if optional(operations.remove_directory(id))?.is_some() {
+            operations.sync()?;
+        }
+        let mut empty = true;
+        operations.visit(|_| {
+            empty = false;
+            Ok(())
+        })?;
+        drop(operations);
+        if empty {
+            root.remove_directory("operations")?;
+            root.sync()?;
+        }
+    }
+    if optional(root.remove_directory(id))?.is_some() {
+        root.sync()?;
+    }
+    Ok(())
 }
 
 fn read<T: serde::de::DeserializeOwned>(
@@ -281,7 +313,21 @@ pub fn manage(
     target_directory.require_destination()?;
     let status = inspect(&root, &target_directory, id, safe, opening, direction)?;
     match action {
-        Action::Status => Ok(status),
+        Action::Status => {
+            // M-220: an export killed after it published leaves its records
+            // in the user's folder. Once status confirms the export published
+            // and verified, it removes them, under the same lock and checks as
+            // the next export, and the inbox if that leaves it empty. Only
+            // this operation's records go, never the copy. If removal fails,
+            // the next export to this folder removes them.
+            if direction == Direction::Export
+                && status.state == State::Published
+                && remove(&root, id).is_ok()
+            {
+                super::remove_empty_inbox(&target_directory, &root);
+            }
+            Ok(status)
+        }
         Action::Recover => {
             require(status.can_recover, "file_operation_not_recoverable")?;
             super::recover_directory_locked(&root, &target_directory, id)?;

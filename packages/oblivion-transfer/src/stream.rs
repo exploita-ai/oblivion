@@ -395,7 +395,8 @@ impl<T: Transport> PreparedDownload<T> {
     /// status and recovery. After an error, such as a lost final
     /// acknowledgment, they stay. After success they stay until
     /// [`Received::finish`]. A process killed outright leaves everything. The
-    /// next export to this folder removes whatever is left.
+    /// next export to this folder removes whatever is left; status removes
+    /// the records of an export it finds published (M-220).
     pub fn receive(
         mut self,
         approved_digest: &str,

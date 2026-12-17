@@ -277,6 +277,8 @@ fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
             .is_err()
     );
     sender.join().unwrap();
+    // The records that prove the publication keep no file content.
+    assert!(!contains(&target.0.join(".oblivion-transfers"), b"original"));
     assert_eq!(
         stream::operations::manage(
             &target.0.join(".oblivion-transfers"),
@@ -295,8 +297,6 @@ fn export_ack_loss_after_publication_is_published_from_the_durable_receipt() {
         fs::read(target.0.join("project/note.txt")).unwrap(),
         b"original"
     );
-    // The records that prove the publication keep no file content.
-    assert!(!contains(&target.0.join(".oblivion-transfers"), b"original"));
 }
 #[test]
 fn unknown_and_incomplete_never_claim_success_or_authorize_deleting_outputs() {
@@ -795,9 +795,135 @@ fn a_verified_export_keeps_its_records_until_the_command_can_report_it_complete(
         } else {
             // Such as a release the controller refused: status still finds the copy.
             drop(received);
-            assert_eq!(status(&target), State::Published);
             assert!(!contains(&target.0.join(".oblivion-transfers"), b"original"));
+            assert_eq!(status(&target), State::Published);
+            // M-220: and then removes its records.
+            assert_eq!(status(&target), State::Unknown);
+            assert!(!target.0.join(".oblivion-transfers").exists());
             fs::remove_dir_all(target.0.join("project")).unwrap();
         }
     }
+}
+
+#[test]
+fn status_removes_only_the_records_of_an_export_it_finds_published() {
+    // M-220: an export killed while it printed "Finalizing" had published its
+    // copy but left its records in the user's folder. The status that finds
+    // it published removes them, and the inbox once empty, but never the
+    // copy or what another export left.
+    use std::os::unix::fs::DirBuilderExt;
+    let private = |path: &std::path::Path| {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(path)
+            .unwrap()
+    };
+    let status = |target: &Tree| {
+        stream::operations::manage(
+            &target.0.join(".oblivion-transfers"),
+            &target.0,
+            ID,
+            SAFE,
+            OPENING,
+            Direction::Export,
+            Action::Status,
+        )
+    };
+    let published = |target: &Tree| {
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        let sender = export_source(sender, source(), |channel, selection| {
+            selection.send_data(channel).unwrap();
+            let _: oblivion_transfer::Receipt = read_message(channel, 1024).unwrap();
+            channel.write_all(b"copied\n").unwrap();
+        });
+        let prepared = stream::PreparedDownload::prepare(
+            channel(receiver),
+            &["workspace/project".into()],
+            &target.0,
+            context(Direction::Export),
+        )
+        .unwrap();
+        let summary = prepared.summary().unwrap();
+        // A killed command never finishes what it received.
+        drop(
+            prepared
+                .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+                .unwrap(),
+        );
+        sender.join().unwrap();
+        summary.manifest_sha256
+    };
+    let other = "f".repeat(32);
+    for other_left in [false, true] {
+        let target = Tree::new();
+        let inbox = target.0.join(".oblivion-transfers");
+        let digest = published(&target);
+        assert!(inbox.join(ID).join("published").exists());
+        if other_left {
+            // What another export, killed before it finished, left.
+            private(&inbox.join("operations").join(&other));
+            fs::write(
+                inbox.join("operations").join(&other).join("context.json"),
+                SAFE,
+            )
+            .unwrap();
+            private(&inbox.join(&other).join("files/project"));
+            fs::write(
+                inbox.join(&other).join("files/project/note.txt"),
+                b"CANARY_OTHER",
+            )
+            .unwrap();
+        }
+        let outcome = status(&target).unwrap();
+        assert_eq!(outcome.state, State::Published);
+        assert_eq!(outcome.receipt.unwrap().manifest_sha256, digest);
+        assert_eq!(
+            fs::read(target.0.join("project/note.txt")).unwrap(),
+            b"original"
+        );
+        assert!(!inbox.join(ID).exists());
+        assert!(!inbox.join("operations").join(ID).exists());
+        let mut names: Vec<_> = fs::read_dir(&target.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        if other_left {
+            assert_eq!(names, [".oblivion-transfers", "project"]);
+            assert_eq!(
+                fs::read(inbox.join(&other).join("files/project/note.txt")).unwrap(),
+                b"CANARY_OTHER"
+            );
+            assert_eq!(
+                fs::read(inbox.join("operations").join(&other).join("context.json")).unwrap(),
+                SAFE.as_bytes()
+            );
+        } else {
+            assert_eq!(names, ["project"]);
+        }
+        // Nothing of this export is left to find.
+        assert_eq!(status(&target).unwrap().state, State::Unknown);
+    }
+    // An inbox linked in from another folder is not this folder's: status
+    // refuses it and removes nothing there.
+    let target = Tree::new();
+    published(&target);
+    let linked = Tree::new();
+    std::os::unix::fs::symlink(
+        target.0.join(".oblivion-transfers"),
+        linked.0.join(".oblivion-transfers"),
+    )
+    .unwrap();
+    assert!(status(&linked).is_err());
+    assert!(
+        target
+            .0
+            .join(".oblivion-transfers")
+            .join(ID)
+            .join("published")
+            .exists()
+    );
+    assert_eq!(status(&target).unwrap().state, State::Published);
+    assert!(!target.0.join(".oblivion-transfers").exists());
 }

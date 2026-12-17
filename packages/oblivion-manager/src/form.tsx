@@ -3,7 +3,7 @@ import { useKeyboard, usePaste, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 import { palette, theme } from "./theme"
 import { ActionItem, SelectList } from "@oblivion/tui-kit"
-import { PageHeader } from "./page-header"
+import { PageHeader, useCompact } from "./page-header"
 
 export type Field = {
   id: string
@@ -27,6 +27,7 @@ export type Form = {
 export function FormView(props: { form: Form; cancel: () => void; submit: (values: Record<string, string>) => void }) {
   const dimensions = useTerminalDimensions()
   const spacious = () => dimensions().width >= 110 && dimensions().height >= 32
+  const compact = useCompact()
   const [focused, setFocused] = createSignal(0)
   const [values, setValues] = createSignal(Object.fromEntries(props.form.fields.map((field) => [field.id, field.value ?? field.choices?.[0]?.value ?? (field.checkbox ? "false" : "")])))
   const [error, setError] = createSignal("")
@@ -92,7 +93,8 @@ export function FormView(props: { form: Form; cancel: () => void; submit: (value
   onCleanup(() => setValues({}))
 
   return <box flexGrow={1} minHeight={0}>
-    <box width="100%" maxHeight="100%" minHeight={0} flexShrink={1} flexDirection="column" gap={1}>
+    {/* W-225: a short terminal keeps the fields, actions and keys, and drops the blank lines between them. */}
+    <box width="100%" maxHeight="100%" minHeight={0} flexShrink={1} flexDirection="column" gap={compact() ? 0 : 1}>
       <PageHeader title={props.form.title} description={props.form.description} />
       <scrollbox ref={(value) => { scroll = value }} flexShrink={1} minHeight={0} contentOptions={{ minHeight: 0 }}>
         <For each={props.form.fields}>{(field, index) => (

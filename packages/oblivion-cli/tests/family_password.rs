@@ -469,6 +469,15 @@ fn a_locked_or_ram_only_oblivion_says_how_to_reach_password_changes() {
         invoke(&mut runtime, &["status"]).unwrap_err().to_string(),
         "Oblivion is locked. Run oblivion unlock."
     );
+    // M-104: after a crash it names the repair, as oblivion safes does.
+    let mut repair = state("locked");
+    repair["general_present"] = json!(false);
+    repair["backing_recovery_required"] = json!(true);
+    let mut runtime = Runtime::new(vec![repair]);
+    assert_eq!(
+        invoke(&mut runtime, &["status"]).unwrap_err().to_string(),
+        "The encrypted archive needs a repair. Run oblivion repair-backing."
+    );
     let mut runtime = Runtime::new(vec![state("ram-only")]);
     assert!(
         invoke(&mut runtime, &["status"])

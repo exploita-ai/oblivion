@@ -12,6 +12,7 @@ use oblivion_native_windows::bundle::VerifiedBundle;
 use oblivion_native_windows::installation::Root;
 use oblivion_native_windows::user_command::{self, Change};
 use oblivion_wire::idle::Activity;
+use oblivion_wire::runtime_storage::Stopped;
 use oblivion_wire::slot::Slot;
 use std::io::{IsTerminal, Read};
 use std::sync::Arc;
@@ -97,6 +98,22 @@ pub fn run() -> Result<i32> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             if !client.running() && !client.supervised() {
+                // A runtime that stopped after a crash cannot unlock until the
+                // repair, so the text status says so, as on macOS and Linux
+                // (M-104). The manager polls status and never asks the broker.
+                if command == controller::Command::Status
+                    && std::env::var_os("OBLIVION_LAUNCHER").is_none()
+                    && matches!(
+                        broker::stopped_storage(
+                            source_id()?,
+                            Arc::new(AtomicBool::new(false)),
+                            Instant::now() + Duration::from_secs(10),
+                        ),
+                        Ok(Some(Stopped::NeedsRepair))
+                    )
+                {
+                    return controller::stopped_needing_repair(&command, &mut std::io::stdout().lock());
+                }
                 return controller::stopped(&command, &mut std::io::stdout().lock());
             }
             match controller::execute(
@@ -121,6 +138,30 @@ pub fn run() -> Result<i32> {
             }
         }
         command => {
+            // A stopped runtime holds nothing open, so a command that only
+            // reads gives the answer of a running controller's State::closed
+            // (Oblivion is locked, has no archive yet, or needs a repair)
+            // instead of starting the controller VM to ask (W-303, as L-107
+            // and M-104 on macOS and Linux). The data VHDX is private to
+            // SYSTEM and Administrators, so the broker reads it. Anything
+            // else starts the runtime as before. The manager (it sets
+            // OBLIVION_LAUNCHER) keeps its runtime itself and never asks.
+            let only_reads = command.only_reads()
+                || matches!(&command, Command::Share(share) if share.only_reads());
+            if only_reads && std::env::var_os("OBLIVION_LAUNCHER").is_none() {
+                match broker::stopped_storage(
+                    source_id()?,
+                    Arc::new(AtomicBool::new(false)),
+                    Instant::now() + Duration::from_secs(10),
+                ) {
+                    Ok(Some(Stopped::NeedsRepair)) => {
+                        return Err(controller::REPAIR_BACKING.into());
+                    }
+                    Ok(Some(Stopped::Locked)) => return Err(controller::LOCKED.into()),
+                    Ok(Some(Stopped::NoArchive)) => return Err(controller::NO_ARCHIVE.into()),
+                    Ok(None) | Err(_) => {}
+                }
+            }
             if matches!(command, Command::Manager) {
                 use std::io::IsTerminal;
                 command::manager_terminal(

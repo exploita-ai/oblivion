@@ -67,10 +67,16 @@ Boot copies, configuration, journals and the data VHDX remain private. Setup
 requires the exact current ACL on existing directories and refuses a mismatch;
 it does not migrate or rewrite old installations or change the OS ProgramData ACL.
 
-The broker admits only describe, acquire, resident-start, stop and recovery for
-that caller's runtime. Requests contain no SID, helper path, shell command or HCS
-configuration. Before sending a request the client verifies the protected SCM
-object, its LocalSystem configuration and the pinned running service process.
+The broker admits only describe, inspect, acquire, resident-start, stop and
+recovery for that caller's runtime. Inspect reads a stopped runtime's data VHDX
+as its controller would: the ext4 superblock, then general.luks in the root
+directory. Commands that only read then say that Oblivion is locked, has no
+archive yet or needs oblivion repair-backing without starting it (W-303). It
+holds the supervisor election while it reads, and anything it cannot prove
+answers unknown, which starts the runtime as before. Requests contain no SID,
+helper path, shell command or HCS configuration. Before sending a request the
+client verifies the protected SCM object, its LocalSystem configuration and the
+pinned running service process.
 It queries no foreign process token and receives only metadata/synchronization
 process rights. After reading the request, the local pipe server impersonates
 the actual caller, checks its SID and reverts before privileged work. Each terminal

@@ -580,21 +580,159 @@ test("a Safe closed by the automatic lock is named under the list", async () => 
   } finally { await app.dispose() }
 })
 
-test.each([[60, 20], [80, 24]])("a small terminal keeps header words apart and says when Safes are out of view at %ix%i", async (width, height) => {
+// W-225: six Safes do not fit the list of a small terminal.
+async function sixSafes() {
   const ids = Array.from({ length: 6 }, (_, index) => String(index + 1).repeat(32))
   const fixture = nativePreview(() => {}, { sessions: ids, session_titles: Object.fromEntries(ids.map((id, index) => [id, `Safe number ${index + 1}`])), session_sizes: {} })
   await fixture.run(["unlock"])
-  const initial = await fixture.status()
+  return { fixture, initial: await fixture.status() }
+}
+
+// The footer line is whole: nothing of a page runs into it.
+function footer(frame: string) {
+  return frame.trimEnd().split("\n").at(-1)!.trim()
+}
+
+test("the header keeps OBLIVION, the page keys and the count apart from 40 to 80 columns (W-225)", async () => {
+  const { fixture, initial } = await sixSafes()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    const headers = new Map<number, string>()
+    for (let width = 40; width <= 80; width++) {
+      app.resize(width, 24)
+      await app.renderOnce()
+      const header = app.captureCharFrame().split("\n")[0]!.trim()
+      headers.set(width, header)
+      const parts = header.split(/ {2,}/)
+      expect(parts[0]).toBe("OBLIVION")
+      for (const [index, title] of ["Safes", "Settings", "System"].entries()) {
+        const [name, key, ...rest] = parts[index + 1]!.split(" ")
+        expect([key, rest]).toEqual([`F${index + 1}`, []])
+        // A page name is whole, or cut with "…" in its place.
+        expect(name === title || name!.endsWith("…") && name!.length > 2 && title.startsWith(name!.slice(0, -1))).toBe(true)
+        // The count goes before any page name loses a letter.
+        if (parts[4]) expect(name).toBe(title)
+      }
+      expect(parts.slice(4)).toEqual(parts[4] ? ["0 active Safe(s)"] : [])
+    }
+    expect(headers.get(80)).toEndWith("0 active Safe(s)")
+    expect(headers.get(60)).toBe("OBLIVION                Safes F1  Settings F2  System F3")
+    expect(headers.get(40)).toBe("OBLIVION  Safes F1  Set… F2  Sys… F3")
+  } finally { await app.dispose() }
+})
+
+test.each([[60, "A rather long Safe name for the panel… / Files"], [100, "A rather long Safe name for the panel header / Files"]] as const)("the Safe panel header cuts a long Safe name with … at %i columns (W-225)", async (width, title) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const opened = await fixture.status()
+  const id = opened.sessions[0]!
+  const initial = { ...opened, session_titles: { ...opened.session_titles, [id]: "A rather long Safe name for the panel header" }, open_sessions: [{ slot: 0, id, mode: "agent" as const, recovery_required: false }] }
+  const app = await testRender(() => <SafeManager initial={initial} overlay={{ page: "files", safe: id }} runtime={fixture} />, { width, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    const parts = app.captureCharFrame().split("\n")[0]!.trim().split(/ {2,}/)
+    expect(parts).toEqual(width === 100 ? ["OBLIVION", title, "Safe panel"] : ["OBLIVION", title])
+  } finally { await app.dispose() }
+})
+
+test.each([[60, 20], [80, 24]])("a small terminal keeps three Safe rows and the action, and says when Safes are out of view at %ix%i (W-225)", async (width, height) => {
+  const { fixture, initial } = await sixSafes()
   const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
   try {
     await shown(app, "1 of 6 · ↑↓ for more")
-    const header = app.captureCharFrame().split("\n")[0]!
-    expect(header).toContain("Safes F1")
-    expect(header).toContain("System F3")
-    expect(header).not.toMatch(/OBLIVIONSafes|F3\S/)
-    // The cursor position follows the arrow keys.
+    const frame = app.captureCharFrame()
+    expect(frame.match(/Safe number \d/g)!.length).toBeGreaterThanOrEqual(3)
+    expect(frame).not.toContain("Safe number 6")
+    expect(frame).toContain("11111111 · Unlock this Safe and open an agent in it.")
+    expect(frame).toContain("Choose agent Enter")
+    expect(footer(frame)).toEndWith("Lock Oblivion Ctrl+Q")
+    // The cursor position follows the arrow keys, and the list scrolls to it.
     await app.mockInput.pressArrow("down")
     await shown(app, "2 of 6 · ↑↓ for more")
+    for (let row = 2; row < 6; row++) await app.mockInput.pressArrow("down")
+    await shown(app, "6 of 6 · ↑↓ for more")
+    expect(app.captureCharFrame()).toContain("Safe number 6")
+    expect(app.captureCharFrame()).toContain("66666666 · Unlock this Safe")
+  } finally { await app.dispose() }
+})
+
+test("Choose an agent keeps every agent and its action at 60x20, and cuts the description with … when it must (W-225)", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 60, height: 20, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    for (const text of ["Codex", "Claude Code", "OpenCode 2", "Its browser callback stays inside.", "New conversation Enter"]) expect(app.captureCharFrame()).toContain(text)
+    expect(app.captureCharFrame()).not.toContain("…")
+    // Two rows shorter, the description gives way, never a row or the action.
+    app.resize(60, 18)
+    await shown(app, "open its link outside the Safe. …")
+    for (const text of ["Codex", "Claude Code", "OpenCode 2", "New conversation Enter"]) expect(app.captureCharFrame()).toContain(text)
+    expect(app.captureCharFrame()).not.toContain("Its browser callback stays inside.")
+  } finally { await app.dispose() }
+})
+
+test.each([[60, 20], [80, 24]])("New Safe shows its whole name field, actions and keys at %ix%i (W-225)", async (width, height) => {
+  const { fixture, initial } = await sixSafes()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    for (const refused of [false, true]) {
+      const frame = app.captureCharFrame()
+      expect(frame).toMatch(/┌─+┐/)
+      expect(frame).toMatch(/└─+┘/)
+      expect(frame).toContain("Choose agent Enter")
+      expect(frame).toContain("Cancel Esc")
+      expect(frame).toContain("Tab next · Shift+Tab previous · Enter continue")
+      expect(footer(frame)).toEndWith("Lock Oblivion Ctrl+Q")
+      if (refused) expect(frame.replace(/\s+/g, " ")).toContain("Use 1–80 characters without leading or trailing spaces.")
+      else {
+        // A refused name adds its reason; the field keeps its place.
+        await app.mockInput.typeText(" Work")
+        await app.mockInput.pressEnter()
+        await shown(app, "Use 1–80 characters")
+      }
+    }
+  } finally { await app.dispose() }
+})
+
+test.each([[60, 20], [80, 24]])("System shows every row without running into the footer at %ix%i (W-225)", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = { ...await fixture.status(), system: { os: "Debian", architecture: "aarch64", cpu: "Guest CPU", cores: 4, memory_total: 6 * 1024 ** 3, memory_available: 4 * 1024 ** 3 } }
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("\x1bOR")
+    await shown(app, "Encrypted storage 12.0 GiB available")
+    for (const text of ["Operating system", "Debian", "Architecture", "CPU cores", "4096 MiB available / 6144 MiB"]) expect(app.captureCharFrame()).toContain(text)
+    expect(app.captureCharFrame()).not.toContain("PgUp PgDn scroll")
+    expect(footer(app.captureCharFrame())).toMatch(/^Network \[.\]  Tor \[.\]  SOCKS5 \[.\] +Lock Oblivion Ctrl\+Q$/)
+  } finally { await app.dispose() }
+})
+
+test("Live System at 60x20 scrolls to USB media and its refresh action, and says it scrolls (W-225)", async () => {
+  const fixture = nativePreview(() => {})
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} liveStorage="persistent" runtime={{ ...fixture, async query() {
+    return { version: 1, devices: Array.from({ length: 4 }, (_, index) => ({ id: String(index).repeat(64), name: `sdc${index}`, bytes: 8 * 1024 ** 3, read_only: index % 2 === 0 })) }
+  }, async run() { throw new Error("USB inspection must not run an action") } }} />, { width: 60, height: 20, clock: new ManualClock(), kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("F3")
+    await shown(app, "↑ ↓ / PgUp PgDn scroll")
+    expect(app.captureCharFrame()).toContain("sdc0")
+    expect(app.captureCharFrame()).not.toContain("Refresh media")
+    expect(footer(app.captureCharFrame())).toMatch(/^Network \[.\]  Tor \[.\]  SOCKS5 \[.\] +Exit Esc$/)
+    for (let row = 0; row < 8; row++) await app.mockInput.pressArrow("down")
+    await shown(app, "Refresh media R")
+    expect(app.captureCharFrame()).toContain("sdc3")
+    expect(footer(app.captureCharFrame())).toMatch(/^Network \[.\]  Tor \[.\]  SOCKS5 \[.\] +Exit Esc$/)
   } finally { await app.dispose() }
 })
 

@@ -18,6 +18,7 @@ import { requestedAgentName, SafeInspector } from "./safe-inspector"
 import { NativeTask } from "./native-task"
 import { NativeBackups } from "./native-backups"
 import { NativePassword } from "./native-password"
+import { useCompact } from "./page-header"
 import { conversationArgs } from "./native-conversation"
 import type { AgentStartup } from "./native-agent"
 
@@ -26,6 +27,12 @@ const agents = [
   { id: "claude", name: "Claude Code", description: "Open the official Claude Code CLI with this Safe's files. Its first launch in a Safe downloads it from npm (130 MB)." },
   { id: "opencode2", name: "OpenCode 2", description: "Open the official OpenCode 2 TUI and choose your provider inside this Safe." },
 ] as const
+
+const pages = [
+  { title: "Safes", id: "safes" as const, key: "F1" },
+  { title: "Settings", id: "settings" as const, key: "F2" },
+  { title: "System", id: "system" as const, key: "F3" },
+]
 
 const notRunning = "Oblivion is not running. Choose an option to start it again."
 // Pages opened for one Safe. They keep that Safe by its ID: when it leaves the
@@ -117,6 +124,26 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       && (!active().some((entry) => entry.id === agentRecord(id)!.parent) || safeClosing(agentRecord(id)!.parent)) ? "The parent Safe must stay open to unlock this RAM child."
     : undefined
   const spacious = () => size().width >= 110 && size().height >= 32
+  const compact = useCompact()
+  // W-225: the header row never runs its parts together. When it is short,
+  // the status label goes first, then the longest page names lose letters to
+  // a "…".
+  const header = createMemo(() => {
+    const label = props.overlay ? "Safe panel" : props.preview ? "Preview" : state()?.app_open ? state()?.app_mode === "ram-only" ? "Ephemeral mode" : state()?.app_mode === "read-only" ? "Read-only archive" : `${active().length} active Safe(s)` : "Privacy layer"
+    // Columns left beside OBLIVION, its gap and the side padding.
+    const room = size().width - 14
+    if (props.overlay) {
+      const page = ` / ${props.overlay.page === "files" ? "Files" : "Network"}`
+      const full = Bun.stringWidth(safeTitle()) + page.length + 2 + label.length <= room
+      return { title: fit(safeTitle(), (full ? Infinity : room) - page.length) + page, titles: [], label: full ? label : undefined }
+    }
+    const lengths = pages.map((entry) => entry.title.length)
+    const width = () => lengths.reduce((sum, length, index) => sum + length + 1 + pages[index]!.key.length, 0) + 2 * (pages.length - 1)
+    if (width() + 2 + label.length <= room) return { title: "", titles: pages.map((entry) => entry.title), label }
+    // Of two names as long, the one further right is cut first.
+    while (width() > room && Math.max(...lengths) > 3) lengths[lengths.lastIndexOf(Math.max(...lengths))]!--
+    return { title: "", titles: pages.map((entry, index) => fit(entry.title, lengths[index]!)), label: undefined }
+  })
   let refreshInFlight = false
   let awaitingInitialRetry = !!props.initialError
   let stopped = false
@@ -540,18 +567,13 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   })
 
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={theme.background.base} onMouse={() => activity()}>
-    <box flexShrink={0} flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={1} border={["bottom"]} borderColor={theme.border.base}>
-      <text fg={theme.text.brand}><b>OBLIVION</b></text>
-      <Show when={!props.overlay} fallback={<text fg={theme.text.base}>{safeTitle()} / {props.overlay?.page === "files" ? "Files" : "Network"}</text>}><box flexDirection="row" gap={2}><For each={[
-        { title: "Safes", id: "safes" as const, key: "F1" },
-        { title: "Settings", id: "settings" as const, key: "F2" },
-        { title: "System", id: "system" as const, key: "F3" },
-      ]}>{(item) => <ActionItem theme={palette} modern flush variant={(page() === item.id || item.id === "settings" && ["network", "rename", "grow", "idle", "imports", "backups", "password"].includes(page()) || item.id === "safes" && ["name", "agents", "files", "share", "inspect", "task"].includes(page())) ? "primary" : "secondary"}
-        action={{ title: item.title, key: item.key, disabled: attached() || busy() || item.id === "settings" && !state()?.app_open, onTrigger: () => section(item.id) }} />}</For></box></Show>
-      {/* A narrow terminal keeps the page keys apart and leaves out this label. */}
-      <Show when={size().width >= 76}><text fg={theme.text.muted}>{props.overlay ? "Safe panel" : props.preview ? "Preview" : state()?.app_open ? state()?.app_mode === "ram-only" ? "Ephemeral mode" : state()?.app_mode === "read-only" ? "Read-only archive" : `${active().length} active Safe(s)` : "Privacy layer"}</text></Show>
+    <box flexShrink={0} flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={compact() ? 0 : 1} border={["bottom"]} borderColor={theme.border.base}>
+      <text flexShrink={0} fg={theme.text.brand}><b>OBLIVION</b></text>
+      <Show when={!props.overlay} fallback={<text flexShrink={0} fg={theme.text.base}>{header().title}</text>}><box flexShrink={0} flexDirection="row" gap={2}><For each={pages}>{(item, index) => <ActionItem theme={palette} modern flush variant={(page() === item.id || item.id === "settings" && ["network", "rename", "grow", "idle", "imports", "backups", "password"].includes(page()) || item.id === "safes" && ["name", "agents", "files", "share", "inspect", "task"].includes(page())) ? "primary" : "secondary"}
+        action={{ title: header().titles[index()]!, key: item.key, disabled: attached() || busy() || item.id === "settings" && !state()?.app_open, onTrigger: () => section(item.id) }} />}</For></box></Show>
+      <Show when={header().label}>{(label) => <text flexShrink={0} fg={theme.text.muted}>{label()}</text>}</Show>
     </box>
-    <box flexGrow={1} minHeight={0} flexDirection="column" paddingLeft={spacious() ? 5 : 2} paddingRight={spacious() ? 5 : 2} paddingTop={spacious() ? 2 : 1} paddingBottom={1}>
+    <box flexGrow={1} minHeight={0} flexDirection="column" paddingLeft={spacious() ? 5 : 2} paddingRight={spacious() ? 5 : 2} paddingTop={spacious() ? 2 : compact() ? 0 : 1} paddingBottom={compact() ? 0 : 1}>
       <Show when={page() === "system"}><NativeSystem state={state()} live={props.liveStorage ? props.runtime : undefined} /></Show>
       <Show when={page() === "inspect" && context() && state()}><SafeInspector state={state()!} id={context()!} blocked={openingBlocked(context()!)} task={() => { void reviewTask(context()!) }} launch={(agent) => { if (!openingBlocked(context()!)) void execute(["run", "--safe", context()!, agent]) }} choose={() => chooseAgent(context())} back={() => section("safes")} /></Show>
       <Show when={page() === "task" && context() && state()}><NativeTask runtime={props.runtime} state={state()!} safe={context()!} name={safeTitle()} policy={scopedNetworkObservation(observed(), context(), state(), now())?.safe_access.current} blocked={openingBlocked(context()!)} run={(args) => execute(args, undefined, false)} back={() => inspect(context()!)} /></Show>
@@ -614,4 +636,12 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     <Show when={busy() || agentStartup()}><BusyModal text={agentStartup() === "connecting" ? "Waiting for the protected connection…"
       : agentStartup() ? "Opening Safe" : props.overlay ? "Opening Safe panel" : "Opening Oblivion"} /></Show>
   </box>
+}
+
+// Text cut to a number of terminal columns, with "…" where it was cut.
+function fit(text: string, columns: number) {
+  if (Bun.stringWidth(text) <= columns) return text
+  const kept = Array.from(text)
+  while (kept.length && Bun.stringWidth(kept.join("") + "…") > columns) kept.pop()
+  return kept.join("") + "…"
 }

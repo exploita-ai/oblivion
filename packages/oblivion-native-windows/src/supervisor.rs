@@ -30,8 +30,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS,
-    OPEN_EXISTING, READ_CONTROL,
+    CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateMutexW, ReleaseMutex, WaitForSingleObject,
@@ -741,6 +741,37 @@ pub fn recovery_reason(settings: &Settings) -> Result<Option<&'static str>> {
         return Ok(Some("runtime_recovery_required"));
     }
     Ok(None)
+}
+
+/// What a stopped runtime's storage holds, read without starting it, so that
+/// commands that only read can say that Oblivion is locked, has no archive
+/// yet or needs a repair, as its controller would (W-303). None: the runtime
+/// is not provably stopped, or its VHDX could not be read or understood; the
+/// caller then starts the runtime as before. The election is held across the
+/// read, so no start can begin while this read-only handle, which shares
+/// read, write and delete, is open: it never keeps the VM from opening its
+/// disk.
+pub fn stopped_storage(settings: &Settings) -> Option<oblivion_wire::runtime_storage::Stopped> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let identity = settings.storage_identity();
+    let _election = Election::acquire(
+        settings.runtime_id(),
+        &identity,
+        &AtomicBool::new(false),
+        Instant::now() + Duration::from_millis(250),
+    )
+    .ok()?;
+    if Journal::read(settings, &identity).ok()??.phase != Phase::Stopped {
+        return None;
+    }
+    let configuration = settings.verify_configuration().ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&configuration.data)
+        .ok()?;
+    crate::vhdx::stopped_storage(file)
 }
 
 pub fn stop(settings: &Settings, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<()> {

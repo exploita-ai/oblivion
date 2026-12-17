@@ -2399,12 +2399,16 @@ pub fn ensure_status() -> Result<bool> {
     )
 }
 
+/// What the storage of a stopped desktop runtime holds, read without
+/// starting it: the answer its controller would give (L-107, M-104, W-303).
+pub use oblivion_wire::runtime_storage::Stopped;
+
 /// A stopped desktop runtime, found without starting it. Its archive and
 /// Safes live only in the running controller, so commands that only read can
-/// say that Oblivion is locked instead of starting it (L-107). Some(false):
-/// its storage was never formatted, so no archive exists yet. The manager
-/// starts and keeps its runtime itself, so its commands never ask.
-pub fn stopped_desktop() -> Result<Option<bool>> {
+/// say that Oblivion is locked instead of starting it (L-107), that no
+/// archive exists yet, or that the archive needs a repair (M-104). The
+/// manager starts and keeps its runtime itself, so its commands never ask.
+pub fn stopped_desktop() -> Result<Option<Stopped>> {
     if mode()? != Mode::Desktop || from_manager() {
         return Ok(None);
     }
@@ -2412,21 +2416,24 @@ pub fn stopped_desktop() -> Result<Option<bool>> {
     if !lifecycle::found_stopped(&settings)? {
         return Ok(None);
     }
-    Ok(Some(storage_formatted(&settings.disks[1].path)))
+    Ok(stopped_storage(&settings.disks[1].path))
 }
 
-/// Whether the controller has formatted this runtime's storage, which it does
-/// on its first start: until then it holds only the initialization marker.
-fn storage_formatted(path: &Path) -> bool {
-    let mut header = [0; 1160];
-    OpenOptions::new()
+/// Reads the runtime's storage as its next start would find it: the ext4
+/// superblock with the rule of runtime-prepare.py's probe_disk (M-104), then
+/// whether the root directory holds the archive, as the controller decides
+/// general_present (W-303). It is read only once the runtime is found stopped:
+/// while Oblivion is unlocked a running controller keeps it mounted for
+/// writing, which reads the same as a crash. None when it cannot be read or
+/// understood: the caller then starts the runtime and asks it.
+fn stopped_storage(path: &Path) -> Option<Stopped> {
+    use std::os::unix::fs::FileExt;
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .is_ok()
-        && header[1080..1082] == [0x53, 0xef]
-        && &header[1144..1160] == b"OBLIVION-RUNTIME"
+        .ok()?;
+    oblivion_wire::runtime_storage::probe(|offset, buffer| file.read_exact_at(buffer, offset))
 }
 
 /// Returns false only when a look found the runtime stopped. Every other
@@ -3780,5 +3787,93 @@ mod tests {
         let mut prior = serde_json::to_value(&previous).unwrap();
         prior.as_object_mut().unwrap().remove("bundle");
         assert!(serde_json::from_value::<Settings>(prior).is_err());
+    }
+
+    #[test]
+    fn a_stopped_runtime_reads_its_storage_as_its_next_start_would() {
+        let fixture = Fixture::new();
+        let path = fixture.0.join("storage.raw");
+        // Storage that cannot be read proves nothing: the runtime is started
+        // and asked.
+        assert_eq!(stopped_storage(&path), None);
+        // Before the first start the storage holds only the marker.
+        let mut disk = vec![0u8; 24 * 4096];
+        disk[..19].copy_from_slice(b"OBLIVION-RUNTIME-1\n");
+        fs::write(&path, &disk).unwrap();
+        assert_eq!(stopped_storage(&path), Some(Stopped::NoArchive));
+        // A clean ext4 file system, as a runtime that stopped normally leaves
+        // it: 4 KiB blocks, inode table at block 8, root directory at block
+        // 20. The probe itself is tested in oblivion-wire.
+        fn put(disk: &mut [u8], at: usize, bytes: &[u8]) {
+            disk[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        for (at, value) in [
+            (0x0, 16u32),
+            (0x4, 24),
+            (0x18, 2),
+            (0x28, 16),
+            (0x4c, 1),
+            (0x60, 0x42),
+        ] {
+            put(&mut disk, 1024 + at, &value.to_le_bytes());
+        }
+        put(&mut disk, 1024 + 0x38, &[0x53, 0xef, 1, 0]);
+        put(&mut disk, 1024 + 0x58, &256u16.to_le_bytes());
+        put(&mut disk, 1024 + 0x78, b"OBLIVION-RUNTIME");
+        put(&mut disk, 4096 + 0x8, &8u32.to_le_bytes());
+        let inode = 8 * 4096 + 256;
+        put(&mut disk, inode, &0x41edu16.to_le_bytes());
+        put(&mut disk, inode + 0x4, &4096u32.to_le_bytes());
+        put(&mut disk, inode + 0x20, &0x80000u32.to_le_bytes());
+        // An extent header with one leaf: directory block 0 at block 20.
+        let header = [0x0a, 0xf3, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0];
+        let leaf = [0, 0, 0, 0, 1, 0, 0, 0, 20, 0, 0, 0];
+        put(&mut disk, inode + 0x28, &header);
+        put(&mut disk, inode + 0x34, &leaf);
+        // ".", then ".." or the archive spanning the rest of the block.
+        let directory = |disk: &mut [u8], last: &[u8], inode: u32, kind: u8| {
+            let at = 20 * 4096;
+            put(disk, at, &[2, 0, 0, 0, 12, 0, 1, 2, b'.', 0, 0, 0]);
+            put(disk, at + 12, &inode.to_le_bytes());
+            put(disk, at + 16, &(4096u16 - 12).to_le_bytes());
+            put(disk, at + 18, &[last.len() as u8, kind]);
+            put(disk, at + 20, last);
+        };
+        directory(&mut disk, b"..", 2, 2);
+        fs::write(&path, &disk).unwrap();
+        assert_eq!(stopped_storage(&path), Some(Stopped::NoArchive));
+        directory(&mut disk, b"general.luks.pending", 12, 1);
+        fs::write(&path, &disk).unwrap();
+        assert_eq!(stopped_storage(&path), Some(Stopped::NoArchive));
+        directory(&mut disk, b"general.luks", 12, 1);
+        fs::write(&path, &disk).unwrap();
+        assert_eq!(stopped_storage(&path), Some(Stopped::Locked));
+        let changed = |change: &dyn Fn(&mut [u8])| {
+            let mut changed = disk.clone();
+            change(&mut changed);
+            fs::write(&path, &changed).unwrap();
+            stopped_storage(&path)
+        };
+        // M-104: a runtime killed while its storage was open for writing
+        // leaves it unclean, and its next start requires a repair.
+        let (repair, locked) = (Some(Stopped::NeedsRepair), Some(Stopped::Locked));
+        assert_eq!(changed(&|disk| disk[1024 + 0x3a] = 0), repair);
+        assert_eq!(changed(&|disk| disk[1024 + 0x3a] = 3), repair);
+        assert_eq!(changed(&|disk| disk[1024 + 0x60] |= 0x4), repair);
+        assert_eq!(changed(&|disk| disk[1024 + 0x66] |= 0x1), repair);
+        assert_eq!(changed(&|disk| disk[1024 + 0xe8] = 1), repair);
+        // Other features say nothing about a repair.
+        assert_eq!(changed(&|disk| disk[1024 + 0x64] |= 0x1), locked);
+        // Another filesystem is not this runtime's storage.
+        let other = changed(&|disk| disk[1024 + 0x78] = b'X');
+        assert_eq!(other, Some(Stopped::NoArchive));
+        // A root directory it cannot read, or a link, is asked about.
+        assert_eq!(changed(&|disk| disk[inode + 0x28] = 0), None);
+        assert_eq!(changed(&|disk| disk[20 * 4096 + 4] = 6), None);
+        fs::write(&path, &disk).unwrap();
+        let link = fixture.0.join("storage-link.raw");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(stopped_storage(&link), None);
+        assert_eq!(stopped_storage(&path), locked);
     }
 }

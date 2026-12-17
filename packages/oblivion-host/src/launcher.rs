@@ -69,7 +69,7 @@ fn observe_status(status: &controller::Command) -> oblivion_cli::controller::Res
             &mut std::io::stderr(),
         ) {
             Err(error) if runtime_absent(error.as_ref()) => {
-                return controller::stopped(status, &mut output);
+                return report_stopped(status, &mut output);
             }
             Err(error) if runtime_stopping(error.as_ref()) && waited < 40 => {
                 waited += 1;
@@ -80,6 +80,22 @@ fn observe_status(status: &controller::Command) -> oblivion_cli::controller::Res
             }
             result => return result,
         }
+    }
+}
+
+/// What status says about a stopped runtime. After a crash its storage needs
+/// a repair before Oblivion can unlock, and status says so without starting
+/// it, as the commands that only read do (M-104). If the storage cannot be
+/// read, "not running" is still true and is all it says.
+fn report_stopped(
+    status: &controller::Command,
+    output: &mut impl Write,
+) -> oblivion_cli::controller::Result<i32> {
+    match oblivion_host::native_runtime::stopped_desktop() {
+        Ok(Some(oblivion_host::native_runtime::Stopped::NeedsRepair)) => {
+            controller::stopped_needing_repair(status, output)
+        }
+        _ => controller::stopped(status, output),
     }
 }
 
@@ -270,13 +286,17 @@ fn run(
                 status @ (controller::Command::Status | controller::Command::StatusJson),
             ) => {
                 if !oblivion_host::native_runtime::ensure_status()? {
-                    return controller::stopped(status, &mut std::io::stdout().lock());
+                    return report_stopped(status, &mut std::io::stdout().lock());
                 }
             }
             _ if only_reads(&command) => {
+                use oblivion_host::native_runtime::Stopped;
+                // The texts of a running controller's State::closed, which
+                // oblivion safes prints (L-107, M-104).
                 match oblivion_host::native_runtime::stopped_desktop()? {
-                    Some(true) => return Err(controller::LOCKED.into()),
-                    Some(false) => return Err(controller::NO_ARCHIVE.into()),
+                    Some(Stopped::NeedsRepair) => return Err(controller::REPAIR_BACKING.into()),
+                    Some(Stopped::Locked) => return Err(controller::LOCKED.into()),
+                    Some(Stopped::NoArchive) => return Err(controller::NO_ARCHIVE.into()),
                     None if terminal.is_some() => oblivion_host::native_runtime::ensure_quiet()?,
                     None => oblivion_host::native_runtime::ensure()?,
                 }

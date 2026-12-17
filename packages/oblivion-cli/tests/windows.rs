@@ -1198,9 +1198,12 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
             nonce: COPY_OPENING.into(),
         };
         let destination = area.0.to_str().unwrap();
-        let status = runtime
-            .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
-            .unwrap();
+        let only_lock_left = || {
+            let left: Vec<_> = std::fs::read_dir(area.0.join(".oblivion-transfers"))
+                .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.iter().all(|name| name == ".lock"), "{left:?}");
+        };
         assert_eq!(
             std::fs::read(area.0.join("exported project/report.txt")).unwrap(),
             b"abc"
@@ -1209,15 +1212,15 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
         if !refused {
             // A complete export leaves its copy and no record: the manager
             // keeps the receipt. The inbox keeps only its empty lock file.
+            let status = runtime
+                .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
+                .unwrap();
             assert_eq!(status.state, State::Unknown);
-            let left: Vec<_> = std::fs::read_dir(area.0.join(".oblivion-transfers"))
-                .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
-                .unwrap_or_default();
-            assert!(left.iter().all(|name| name == ".lock"), "{left:?}");
+            only_lock_left();
             continue;
         }
-        // The release was refused, so the records stay: status proves the copy.
-        assert_eq!(status.state, State::Published);
+        // The release was refused, so the records stay: the listing finds the
+        // copy. Status would find it too, and then remove them (M-220).
         let query = TransfersQuery {
             safe_id: SAFE.into(),
             opening: COPY_OPENING.into(),
@@ -1251,6 +1254,18 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
                 .state,
             State::Published
         );
+        // M-220: the status that finds the export published removes its
+        // records, and never the copy.
+        for state in [State::Published, State::Unknown] {
+            assert_eq!(
+                runtime
+                    .manage(&opening, COPY_OPERATION, Action::Status, Some(destination))
+                    .unwrap()
+                    .state,
+                state
+            );
+        }
+        only_lock_left();
         assert_eq!(
             std::fs::read(area.0.join("exported project/report.txt")).unwrap(),
             b"user edit"

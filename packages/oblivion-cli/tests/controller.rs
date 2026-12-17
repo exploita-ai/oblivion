@@ -215,6 +215,49 @@ fn status_reports_a_stopped_runtime_instead_of_starting_it() {
 }
 
 #[test]
+fn a_stopped_runtime_says_a_repair_is_needed_as_oblivion_safes_does() {
+    // M-104: after a crash a running controller reports the storage under
+    // the archive as needing a repair, and oblivion safes says so.
+    let mut value = state();
+    value["app_open"] = json!(false);
+    value["app_mode"] = json!("locked");
+    value["general_present"] = json!(false);
+    value["backing_recovery_required"] = json!(true);
+    let safes = controller::execute(
+        &mut Fixed(value),
+        Command::Safes,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        safes,
+        "The encrypted archive needs a repair. Run oblivion repair-backing."
+    );
+    // The launcher answers commands that only read with the same text while
+    // the runtime is stopped, and status names the repair too.
+    assert_eq!(controller::REPAIR_BACKING, safes);
+    let said = |command: Command| {
+        let mut output = Vec::new();
+        assert_eq!(
+            controller::stopped_needing_repair(&command, &mut output).unwrap(),
+            0
+        );
+        String::from_utf8(output).unwrap()
+    };
+    assert_eq!(
+        said(Command::Status),
+        format!("Oblivion is not running. {safes}\n")
+    );
+    // The manager reads this JSON strictly.
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&said(Command::StatusJson)).unwrap(),
+        json!({"runtime":"stopped"})
+    );
+}
+
+#[test]
 fn ram_only_and_read_only_modes_say_that_saved_safes_need_a_normal_unlock() {
     for mode in ["read-only", "ram-only"] {
         let mut value = state();

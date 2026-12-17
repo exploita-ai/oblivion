@@ -58,3 +58,4 @@ pub mod setup;
 pub mod supervisor;
 #[cfg(any(windows, test))]
 pub mod user_command;
+pub mod vhdx;

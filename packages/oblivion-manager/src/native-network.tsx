@@ -1,10 +1,11 @@
 import { isIP } from "node:net"
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useKeyboard } from "@opentui/solid"
+import type { ScrollBoxRenderable } from "@opentui/core"
 import { z } from "zod"
 import { ActionBar } from "./action-bar"
 import { Menu } from "./menu"
-import { PageHeader } from "./page-header"
+import { PageHeader, useCompact } from "./page-header"
 import { FormView } from "./form"
 import { capacity, nativeStatus, type NativeRuntime, type NativeStatus } from "./native-control"
 import { theme } from "./theme"
@@ -339,19 +340,35 @@ export function NativeNetworkIndicator(props: { observation?: NetworkObservation
 }
 
 export function NativeSystem(props: { state?: NativeStatus; live?: NativeRuntime }) {
-  return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
+  const compact = useCompact()
+  // W-225: in a short terminal the page scrolls with the arrow and page keys
+  // instead of running into the footer, and says so.
+  const [viewport, setViewport] = createSignal(0)
+  const [content, setContent] = createSignal(0)
+  return <box flexGrow={1} minHeight={0} flexDirection="column" gap={compact() ? 0 : 1}>
     <PageHeader title="System" description={props.live ? "Resources reported by the Debian runtime and the Live host." : "Resources reported by the Debian runtime hosting your Safes."} />
-    <box flexDirection="column" flexShrink={0} gap={props.live ? 0 : 1}>
-      <For each={[
-        ["Operating system", props.state?.system?.os ?? "Unavailable"],
-        ["Architecture", props.state?.system?.architecture ?? "Unavailable"],
-        ["CPU", props.state?.system?.cpu ?? "Unavailable"],
-        ["CPU cores", String(props.state?.system?.cores ?? "Unavailable")],
-        ["Memory", props.state?.system ? `${Math.floor(props.state.system.memory_available / 1024 ** 2)} MiB available / ${Math.floor(props.state.system.memory_total / 1024 ** 2)} MiB` : "Unavailable"],
-        ["Encrypted storage", props.state?.available_bytes == null ? "Unavailable" : `${(props.state.available_bytes / 1024 ** 3).toFixed(1)} GiB available`],
-      ]}>{(row) => <box flexDirection="row" gap={2} flexShrink={0}><text width={19} fg={theme.text.muted}>{row[0]}</text><text fg={theme.text.base}>{row[1]}</text></box>}</For>
-    </box>
-    <Show when={props.live}>{(runtime) => <LiveMedia runtime={runtime()} />}</Show>
+    <scrollbox focused flexGrow={1} minHeight={1} scrollX={false} scrollbarOptions={{ visible: false }} contentOptions={{ minHeight: 0 }} ref={(value: ScrollBoxRenderable) => {
+      const measure = () => { setViewport(value.viewport.height); setContent(value.content.height) }
+      value.viewport.on("resize", measure)
+      value.content.on("resize", measure)
+      onCleanup(() => { value.viewport.off("resize", measure); value.content.off("resize", measure) })
+      measure()
+    }}>
+      <box flexDirection="column" flexShrink={0} gap={1}>
+        <box flexDirection="column" flexShrink={0} gap={props.live || compact() ? 0 : 1}>
+          <For each={[
+            ["Operating system", props.state?.system?.os ?? "Unavailable"],
+            ["Architecture", props.state?.system?.architecture ?? "Unavailable"],
+            ["CPU", props.state?.system?.cpu ?? "Unavailable"],
+            ["CPU cores", String(props.state?.system?.cores ?? "Unavailable")],
+            ["Memory", props.state?.system ? `${Math.floor(props.state.system.memory_available / 1024 ** 2)} MiB available / ${Math.floor(props.state.system.memory_total / 1024 ** 2)} MiB` : "Unavailable"],
+            ["Encrypted storage", props.state?.available_bytes == null ? "Unavailable" : `${(props.state.available_bytes / 1024 ** 3).toFixed(1)} GiB available`],
+          ]}>{(row) => <box flexDirection="row" gap={2} flexShrink={0}><text width={19} fg={theme.text.muted}>{row[0]}</text><text fg={theme.text.base}>{row[1]}</text></box>}</For>
+        </box>
+        <Show when={props.live}>{(runtime) => <LiveMedia runtime={runtime()} />}</Show>
+      </box>
+    </scrollbox>
+    <Show when={content() > viewport()}><text flexShrink={0} fg={theme.text.muted}>↑ ↓ / PgUp PgDn scroll</text></Show>
   </box>
 }
 
@@ -377,15 +394,16 @@ function LiveMedia(props: { runtime: NativeRuntime }) {
     key.preventDefault()
     void refresh()
   })
-  return <box flexGrow={1} minHeight={0} flexDirection="column" gap={1}>
+  // The System page scrolls as a whole, this list with it (W-225).
+  return <box flexShrink={0} flexDirection="column" gap={1}>
     <text fg={theme.text.base}><b>Removable USB media</b></text>
     <Show when={devices()?.length} fallback={<text fg={theme.text.muted}>{reading() ? "Inspecting USB media…" : devices() ? "No available USB media. Connect a separate drive and refresh." : "USB media inventory is unavailable."}</text>}>
-      <scrollbox flexGrow={1} minHeight={1} focused>
+      <box flexDirection="column">
         <For each={devices()}>{(device) => <box flexDirection="row" gap={2}>
           <text width={19} fg={theme.text.muted}>{device.name}</text>
           <text fg={theme.text.base}>{capacity(device.bytes)} · {device.read_only ? "Read-only" : "Writable"}</text>
         </box>}</For>
-      </scrollbox>
+      </box>
     </Show>
     <ActionBar actions={[{ title: "Refresh media", key: "R", disabled: reading(), run: () => { void refresh() } }]} />
   </box>

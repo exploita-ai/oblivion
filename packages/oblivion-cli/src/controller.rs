@@ -249,7 +249,7 @@ impl<S> State<S> {
     /// create it on a new installation.
     pub fn closed(&self) -> &'static str {
         if self.backing_recovery_required {
-            "The encrypted archive needs a repair. Run oblivion repair-backing."
+            REPAIR_BACKING
         } else if self.general_present {
             LOCKED
         } else {
@@ -373,6 +373,10 @@ fn describe<S>(state: &State<S>, output: &mut impl Write) -> Result<()> {
 pub const LOCKED: &str = "Oblivion is locked. Run oblivion unlock.";
 /// The same before the first archive exists.
 pub const NO_ARCHIVE: &str = "No encrypted archive yet. Run oblivion to create it.";
+/// The same while the storage that holds the archive needs a repair, as after
+/// a crash. A stopped runtime says it too, without starting (M-104).
+pub const REPAIR_BACKING: &str =
+    "The encrypted archive needs a repair. Run oblivion repair-backing.";
 
 pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
     if *command == Command::StatusJson {
@@ -380,6 +384,18 @@ pub fn stopped(command: &Command, output: &mut impl Write) -> Result<i32> {
     } else {
         writeln!(output, "Oblivion is not running. Run oblivion to start it.")?;
     }
+    Ok(0)
+}
+
+/// What `status` says when the runtime stopped with its storage needing a
+/// repair, as after a crash (M-104). Starting it would not unlock Oblivion,
+/// so status names the repair instead. The JSON stays the same: the manager
+/// reads it strictly and starts its runtime itself.
+pub fn stopped_needing_repair(command: &Command, output: &mut impl Write) -> Result<i32> {
+    if *command == Command::StatusJson {
+        return stopped(command, output);
+    }
+    writeln!(output, "Oblivion is not running. {REPAIR_BACKING}")?;
     Ok(0)
 }
 
