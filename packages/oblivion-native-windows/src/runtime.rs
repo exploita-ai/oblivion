@@ -192,7 +192,7 @@ pub fn main() -> Result<()> {
         (Some("run"), []) => run_with_data(
             config,
             lifetime,
-            client,
+            Some(client),
             storage,
             Data::Existing,
             &mut resources,
@@ -215,15 +215,7 @@ pub fn main() -> Result<()> {
                 file.to_str()
                     .ok_or(Error("invalid_runtime_disk_identity"))?,
             )?;
-            initialize_for(
-                config,
-                lifetime,
-                client,
-                storage,
-                bytes,
-                (volume, file),
-                &mut resources,
-            )?;
+            initialize_for(config, lifetime, storage, bytes, (volume, file), &mut resources)?;
         }
         _ => return Err(Error("invalid_arguments")),
     }
@@ -236,13 +228,15 @@ pub fn main() -> Result<()> {
 fn initialize_for(
     config: RuntimeConfig,
     lifetime: Lifetime,
-    client: Identity,
     storage: Identity,
     bytes: u64,
     identity: (u64, [u8; 16]),
     resources: &mut resources::Journal,
 ) -> Result<()> {
     lifetime.check()?;
+    if !crate::security::elevated()? {
+        return Err(Error("windows_administrator_required"));
+    }
     config.validate()?;
     if !available(&hcs::capabilities()?) {
         return Err(Error("hcs_nested_virtualization_required"));
@@ -260,7 +254,7 @@ fn initialize_for(
         runtime_id: evidence.runtime_id().to_owned(),
         bytes: evidence.bytes(),
     };
-    let result = run_with_data(config, lifetime, client, storage, data, resources);
+    let result = run_with_data(config, lifetime, None, storage, data, resources);
     drop(created);
     result
 }
@@ -277,7 +271,7 @@ fn initialization_file_id(value: &str) -> Result<[u8; 16]> {
 fn run_with_data(
     config: RuntimeConfig,
     lifetime: Lifetime,
-    client: Identity,
+    client: Option<Identity>,
     storage: Identity,
     data: Data,
     resources: &mut resources::Journal,
@@ -311,7 +305,16 @@ fn run_with_data(
         None
     };
     resources.prepare(leases.evidence(), plan.clone())?;
-    let mut endpoint = Endpoint::bind_for(&config.control_pipe, Purpose::Control, &client)?;
+    // No host control endpoint exists during Pending, even while the guest is
+    // ready. The elevated worker talks only to its own authenticated VM.
+    let mut endpoint = client
+        .as_ref()
+        .map(|client| Endpoint::bind_for(&config.control_pipe, Purpose::Control, client))
+        .transpose()?;
+    let hvsock = match client {
+        Some(owner) => owner,
+        None => Identity::current()?,
+    };
     let mut suffix = Zeroizing::new([0; 16]);
     getrandom::getrandom(suffix.as_mut_slice())
         .map_err(|_| Error("runtime_entropy_unavailable"))?;
@@ -331,7 +334,7 @@ fn run_with_data(
     let result = (|| {
         let configuration = config.hcs(
             &bootstrap_name,
-            &client.sddl(),
+            &hvsock.sddl(),
             network.as_ref().map(network::Lease::attachment),
             &owner,
             leases.clients(),
@@ -342,7 +345,7 @@ fn run_with_data(
             &config,
             &configuration,
             lifetime,
-            &mut endpoint,
+            endpoint.as_mut(),
             bootstrap,
             &mut stopped,
             data,
@@ -382,12 +385,15 @@ fn serve(
     config: &RuntimeConfig,
     configuration: &str,
     lifetime: Lifetime,
-    endpoint: &mut Endpoint,
+    mut endpoint: Option<&mut Endpoint>,
     mut bootstrap: Endpoint,
     confirmed_stop: &mut bool,
     data: Data,
     owner: &str,
 ) -> Result<()> {
+    // Bound the entire Pending guest attempt, preserving time for cleanup
+    // before the supervisor's outer startup deadline.
+    let pending_deadline = endpoint.is_none().then(|| Instant::now() + Duration::from_secs(330));
     let token = Arc::new(auth::token()?);
     *confirmed_stop = false;
     let machine = Machine::create(
@@ -402,6 +408,8 @@ fn serve(
     let mut provisioner: Option<JoinHandle<Result<()>>> = None;
     let mut bridges: Vec<JoinHandle<()>> = Vec::new();
     let mut observed_stopped = false;
+    let mut initialization: Option<std::sync::mpsc::Receiver<Result<()>>> = None;
+    let mut shutdown_deadline = None;
     let result = (|| {
         lifetime.check()?;
         let (sender, ready) = std::sync::mpsc::sync_channel(1);
@@ -435,17 +443,24 @@ fn serve(
         let mut next_observation = Instant::now();
         loop {
             lifetime.check()?;
+            if pending_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(Error(if shutdown_deadline.is_some() {
+                    "runtime_shutdown_unconfirmed"
+                } else {
+                    crate::failure::READY_TIMEOUT
+                }));
+            }
             if private::drain_failed() {
                 return Err(Error("private_pipe_cancellation_failed"));
             }
             if failed_auth.load(Ordering::Acquire) {
                 return Err(Error("runtime_control_authentication_failed"));
             }
-            if Instant::now() >= next_observation {
+            if !observed_stopped && Instant::now() >= next_observation {
                 let status = match machine.state(Instant::now() + Duration::from_secs(2), &|| {
                     lifetime.check()
                 }) {
-                    Ok(status) => status,
+                    Ok(status) => Some(status),
                     // W-501: a VM ended from outside Oblivion, as by hcsdiag
                     // kill, no longer answers for its state. Windows' own
                     // list, which then has no VM with this ID, tells that
@@ -455,18 +470,24 @@ fn serve(
                             .vanished(Instant::now() + Duration::from_secs(5), &|| {
                                 lifetime.check()
                             });
-                        return Err(if gone == Ok(true) {
-                            Error(crate::failure::STOPPED_UNEXPECTEDLY)
-                        } else {
-                            error
-                        });
+                        if gone != Ok(true) {
+                            return Err(error);
+                        }
+                        if endpoint.is_some() {
+                            return Err(Error(crate::failure::STOPPED_UNEXPECTEDLY));
+                        }
+                        // A Pending VM may disappear after poweroff. Exact
+                        // HCS absence still needs the worker's shutdown ACK.
+                        None
                     }
                     Err(error) => return Err(error),
                 };
                 next_observation = Instant::now() + Duration::from_secs(1);
-                match status.state {
+                match status.as_ref().map_or(State::Stopped, |status| status.state) {
                     State::Running => {
-                        let current = status.runtime_id.ok_or(Error("hcs_runtime_id_missing"))?;
+                        let current = status
+                            .and_then(|status| status.runtime_id)
+                            .ok_or(Error("hcs_runtime_id_missing"))?;
                         if runtime_id.is_some_and(|previous| {
                             previous.data1 != current.data1
                                 || previous.data2 != current.data2
@@ -480,11 +501,17 @@ fn serve(
                     State::Stopped => {
                         observed_stopped = true;
                         *confirmed_stop = true;
-                        return if authenticated {
-                            Ok(())
-                        } else {
-                            Err(Error("runtime_auth_provision_failed"))
-                        };
+                        if !authenticated {
+                            return Err(Error("runtime_auth_provision_failed"));
+                        }
+                        if endpoint.is_some() {
+                            return Ok(());
+                        }
+                        // The VM can stop before the worker hands over the
+                        // shutdown ACK. Stopped alone is never success here.
+                        if initialization.is_none() && shutdown_deadline.is_none() {
+                            return Err(Error("runtime_shutdown_unconfirmed"));
+                        }
                     }
                     _ => return Err(Error("runtime_guest_not_running")),
                 }
@@ -517,6 +544,45 @@ fn serve(
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
+            let Some(endpoint) = endpoint.as_deref_mut() else {
+                if let Some(deadline) = shutdown_deadline {
+                    if observed_stopped {
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(Error("runtime_shutdown_unconfirmed"));
+                    }
+                } else if let Some(result) = &initialization {
+                    match result.try_recv() {
+                        Ok(outcome) => {
+                            outcome?;
+                            shutdown_deadline = Some(Instant::now() + Duration::from_secs(50));
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            return Err(Error("runtime_worker_failed"));
+                        }
+                    }
+                } else if let Some(vm) = runtime_id {
+                    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                    let secret = Arc::clone(&token);
+                    let cancelled = Arc::clone(&stop);
+                    let deadline = pending_deadline.ok_or(Error("runtime_worker_failed"))?;
+                    bridges.push(
+                        std::thread::Builder::new()
+                            .name("runtime-initialization".into())
+                            .spawn(move || {
+                                let _ = sender.send(crate::initialization::check_and_stop(
+                                    &vm, &secret, &cancelled, deadline,
+                                ));
+                            })
+                            .map_err(|_| Error("runtime_worker_start_failed"))?,
+                    );
+                    initialization = Some(receiver);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
             let local = match endpoint.accept(&stop, Instant::now() + Duration::from_millis(100)) {
                 Ok(Some(local)) => local,
                 Ok(None) => continue,
@@ -558,7 +624,7 @@ fn serve(
         }
     })();
     stop.store(true, Ordering::Release);
-    let admission = endpoint.stop_admission();
+    let admission = endpoint.map_or(Ok(()), Endpoint::stop_admission);
     // S_OK from terminate is not evidence that memory or disk ownership ended.
     // Keep the owning HCS handle and leases until an actual Stopped observation.
     let stopped = if observed_stopped {

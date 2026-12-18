@@ -199,16 +199,20 @@ publication, configuration and VHDX creation. It publishes into a new release
 directory and prepares separate boot copies; HCS grants never modify the immutable
 installed bundle's ACLs. The data VHDX remains outside replaceable software.
 
-Setup boots the new controller, waits for authenticated control and stops it
-cleanly. Only after checking the ungranted VHDX UUID, capacity and file identity
-does it commit Ready. If that first start fails, setup ends the attempt's
-supervisor and reconciles its receipt itself (VM, HCN network and endpoint,
-file grants), then retries once when at least four minutes of its ten-minute
-limit remain. After a second failure it reconciles again and reports the
-helper's static code; `install.cmd` prints "The controller VM could not start:
-REASON" and whether that cleanup finished. The installation stays Pending with
-its disk, so running `install.cmd` again retries. Encrypted user storage is created separately by `oblivion
-init` or the manager. Pending setup has explicit Uncreated, Staged and Published
+On first boot, the elevated helper checks and cleanly stops its controller
+through the authenticated Hyper-V socket, without publishing an ordinary control
+pipe. That connection belongs to the elevated process, which can run under a
+different user than the person installing Oblivion. It does not change the
+installation owner's SID or the normal runtime's access rules. Only after
+confirming the VM has stopped and checking the ungranted VHDX UUID, capacity and
+file identity does setup commit Ready and register the ordinary-user broker.
+If that first start fails, setup ends the attempt's supervisor and reconciles its
+receipt (VM, HCN network and endpoint, and file grants). It retries once when
+at least four minutes of its ten-minute limit remain. After a second failure,
+it reconciles again and reports the helper's static code; `install.cmd` prints
+"The controller VM could not start: REASON" and whether cleanup finished. The
+installation stays Pending with its disk, so running `install.cmd` again
+retries. `oblivion init` or the manager creates encrypted user storage separately. Pending setup has explicit Uncreated, Staged and Published
 disk states. The installer creates a randomly named private VHDX, flushes it,
 records its original FileID/UUID/capacity, then publishes it without replacing a
 target. A rename completed before the next registry commit is reconciled only

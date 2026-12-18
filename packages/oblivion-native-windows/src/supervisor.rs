@@ -279,6 +279,9 @@ struct Verified {
 pub enum Phase {
     Starting,
     Ready,
+    /// A Pending worker authenticated its VM, completed clean shutdown and
+    /// released its resources. Only the setup lease can wait for this phase.
+    Initialized,
     Quiescing,
     StopRequested,
     Stopping,
@@ -396,10 +399,18 @@ impl Boot {
             }
         }
     }
+
+    fn completed_phase(self) -> Phase {
+        match self {
+            Self::Existing => Phase::Ready,
+            Self::Initialize { .. } => Phase::Initialized,
+        }
+    }
+
     fn admit(self, action: Action, phase: Phase, joined: bool, started: bool) -> Result<()> {
         match action {
             Action::Join if phase.admitting() => {
-                if matches!(self, Self::Initialize { .. }) && !joined {
+                if self != Self::Existing {
                     return Err(Error("runtime_initialization_required"));
                 }
                 Ok(())
@@ -665,7 +676,7 @@ fn acquire_as(
     channel
         .claim_lease()
         .map_err(|_| Error("supervisor_lease_lost"))?;
-    while reply.phase != Phase::Ready {
+    while reply.phase != boot.completed_phase() {
         check(&stop, deadline)?;
         if !reply.phase.admitting() {
             return Err(recorded_error(settings, &identity, &generation));
@@ -1168,12 +1179,12 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
     }
     let verified = settings.verify()?;
     let identity = settings.storage_identity();
-    let mut endpoint = Endpoint::bind_for(&settings.name(), Purpose::Supervision, &identity)?;
     let mut journal = Journal::writer(&settings, &identity, false)?;
     let mut record = journal.load()?.ok_or(Error("runtime_generation_missing"))?;
     if record.generation != generation || record.phase != Phase::Starting {
         return Err(Error("runtime_generation_changed"));
     }
+    let mut endpoint = Endpoint::bind_for(&settings.name(), Purpose::Supervision, &identity)?;
     let mut peers: Vec<Peer> = Vec::new();
     let mut backend: Option<Backend> = None;
     let mut first_owner = false;
@@ -1235,7 +1246,9 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                         }
                     }
                     Action::Status => None,
-                    Action::Resident if record.phase == Phase::Ready => {
+                    Action::Resident
+                        if record.boot == Boot::Existing && record.phase == Phase::Ready =>
+                    {
                         record.resident = true;
                         journal.save(&record)?;
                         None
@@ -1257,6 +1270,17 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                             journal.save(&record)?;
                             cancelling_initialization = true;
                             result.err().map(|_| "runtime_recovery_required")
+                        }
+                    }
+                    Action::Stop if record.boot != Boot::Existing => {
+                        if record.phase != Phase::Initialized {
+                            Some("runtime_initialization_unavailable")
+                        } else {
+                            // The authenticated shutdown and HCS cleanup have
+                            // already completed in the exact child.
+                            record.phase = Phase::Stopped;
+                            journal.save(&record)?;
+                            None
                         }
                     }
                     Action::Stop => {
@@ -1303,9 +1327,17 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                     .child
                     .try_wait()
                     .map_err(|_| Error("runtime_process_observation_failed"))?;
-                if let Some(exit) =
-                    exited.filter(|_| !matches!(record.phase, Phase::Stopped | Phase::Recovery))
-                {
+                if let Some(exit) = exited.filter(|_| {
+                    !matches!(record.phase, Phase::Initialized | Phase::Stopped | Phase::Recovery)
+                }) {
+                    if exit.success()
+                        && record.phase == Phase::Starting
+                        && record.boot != Boot::Existing
+                    {
+                        record.phase = Phase::Initialized;
+                        journal.save(&record)?;
+                        continue;
+                    }
                     // Saved with Recovery, before any client can observe it.
                     record.failure = match (backend.failure(), record.phase) {
                         (Some(cause), _) => Some(cause.into()),
@@ -1333,13 +1365,17 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
                         // return its network and file access before it exits.
                         // This waits for it, so the cause is saved first.
                         let _ = backend.close_lifetime();
-                    } else if backend.probe().is_ok() {
+                    } else if record.boot == Boot::Existing && backend.probe().is_ok() {
                         record.phase = Phase::Ready;
                         journal.save(&record)?;
                     }
                 }
             }
             if owners == 0 && !record.resident {
+                if record.phase == Phase::Initialized {
+                    record.phase = Phase::Stopped;
+                    journal.save(&record)?;
+                }
                 if record.phase == Phase::Starting
                     && (first_owner || Instant::now() >= first_deadline)
                 {
@@ -1426,14 +1462,20 @@ pub fn supervise(settings: Settings, generation: &str) -> Result<()> {
         let _ = journal.save(&record);
     }
     // Backend drop revokes lifetime even if observation/journal I/O failed.
+    // The writer is setup's handoff fence: close old pipe instances and
+    // release pinned software before allowing another generation to take it.
     drop(backend);
+    drop(endpoint);
+    drop(peers);
+    drop(verified);
+    drop(journal);
     result
 }
 
 struct Backend {
     child: Child,
     writer: Option<ChildStdin>,
-    client: Client,
+    client: Option<Client>,
     events: Option<Events>,
 }
 impl Backend {
@@ -1519,11 +1561,15 @@ impl Backend {
                 .take()
                 .ok_or(Error("runtime_helper_start_failed"))?,
         )?;
-        let client = Client::for_child(
-            settings.runtime_id(),
-            &child,
-            &Identity::from_sid(settings.client_sid())?,
-        )?;
+        let client = if boot == Boot::Existing {
+            Some(Client::for_child(
+                settings.runtime_id(),
+                &child,
+                &Identity::from_sid(settings.client_sid())?,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             child,
             writer: Some(writer),
@@ -1547,6 +1593,8 @@ impl Backend {
 
     fn call(&self, operation: Operation, budget: Duration) -> Result<String> {
         self.client
+            .as_ref()
+            .ok_or(Error("runtime_initialization_unavailable"))?
             .request(
                 Request {
                     operation,
@@ -1979,6 +2027,8 @@ fn read_record_for(file: &mut File, bindings: &[&Binding]) -> Result<Option<Reco
     let record: Record =
         serde_json::from_slice(&bytes).map_err(|_| Error("invalid_supervision_journal"))?;
     if record.version != 1
+        || (record.phase == Phase::Initialized
+            && (record.boot == Boot::Existing || record.resident || record.failure.is_some()))
         || !bindings.contains(&&record.binding)
         || !valid_id(&record.generation)
         || record
@@ -2204,9 +2254,12 @@ mod tests {
                 .0,
             "runtime_initialization_required"
         );
-        assert!(
+        assert_eq!(boot.completed_phase(), Phase::Initialized);
+        assert_eq!(Boot::Existing.completed_phase(), Phase::Ready);
+        assert_eq!(
             boot.admit(Action::Join, Phase::Starting, true, true)
-                .is_ok()
+                .unwrap_err().0,
+            "runtime_initialization_required"
         );
         for (phase, joined, started) in [
             (Phase::Ready, false, false),
@@ -3238,7 +3291,7 @@ mod tests {
         let backend = Backend {
             child,
             writer: Some(writer),
-            client,
+            client: Some(client),
             events: None,
         };
         drop(backend);
@@ -3252,15 +3305,16 @@ mod tests {
     fn initialization_cancellation_waits_for_its_actual_owned_child() {
         let mut child = lifetime_child();
         let writer = child.stdin.take().unwrap();
-        let client =
-            Client::for_child(&random_id().unwrap(), &child, &Identity::current().unwrap())
-                .unwrap();
         let mut backend = Backend {
             child,
             writer: Some(writer),
-            client,
+            client: None,
             events: None,
         };
+        assert_eq!(
+            backend.probe().unwrap_err().0,
+            "runtime_initialization_unavailable"
+        );
         backend.cancel_initialization().unwrap();
         assert!(backend.writer.is_none());
         assert!(backend.child.try_wait().unwrap().unwrap().success());
@@ -3317,7 +3371,7 @@ mod tests {
             let backend = Backend {
                 child,
                 writer: Some(writer),
-                client: Client::new(&runtime_id).unwrap(),
+                client: Some(Client::new(&runtime_id).unwrap()),
                 events: None,
             };
             let asked = Instant::now();

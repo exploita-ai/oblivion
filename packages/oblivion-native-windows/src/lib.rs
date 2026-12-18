@@ -35,6 +35,8 @@ pub mod hcs;
 pub mod hcs_model;
 pub mod installation;
 #[cfg(windows)]
+mod initialization;
+#[cfg(windows)]
 pub mod lifetime;
 #[cfg(windows)]
 pub mod network;
