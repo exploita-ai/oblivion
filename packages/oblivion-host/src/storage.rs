@@ -1558,7 +1558,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             if let Some(authority) = &authority { limit_child_network(&authority.parent, &id)?; }
             let access = crate::safe_access_store::status(true)?.current;
             if access == Access::Offline {
-                config.admit_agent(false, prepared)?;
+                config.admit_agent(false)?;
                 let vm = config.vm.as_ref().ok_or(Error("vm_not_configured"))?;
                 write_session_info(&id, "starting")?;
                 let result = (|| {
@@ -1581,7 +1581,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             require(config.gateway.is_some(), "gateway_not_configured")?;
             let vm = config.vm.as_ref().ok_or(Error("vm_not_configured"))?;
             let tools = session_policy(&id, access)?;
-            config.prepare_agent_gateway(&id, prepared)?;
+            config.prepare_agent_gateway(&id)?;
             let result = (|| {
                 if !prepared { crate::vm::stop(false)?; }
                 let token = crate::gateway::prepare()?;
@@ -2940,7 +2940,7 @@ impl Config {
                 "growth_copy_failed",
             )?;
             copy.sync_all().map_err(|_| Error("sync_failed"))?;
-            self.admit_memory(self.reserved_mib(&open_sessions()?)?, vm.reservation_mib(), vm.reservation_mib(), "insufficient_session_memory")?;
+            self.admit_memory(self.reserved_mib(&open_sessions()?)?, self.session_working_set(), self.session_start_peak(), "insufficient_session_memory")?;
             crypt_open_keyslot(&candidate, "oblivion-session", credential.key.as_ref(), false, Some(credential.token.keyslot))?;
             // Only the copy is exposed to the networkless maintenance guest.
             let resized = vm.resize_session(target);
@@ -3040,7 +3040,7 @@ impl Config {
         require(!persistent_safe_path(&credential.token.safe_id)?.try_exists().map_err(|_| Error("image_check_failed"))?, "safe_already_exists")?;
         require(!agent_safe_records()?.iter().any(|record| record.id == credential.token.safe_id), "safe_provenance_conflict")?;
         let result = (|| {
-            self.admit_memory(self.reserved_mib(&open_sessions()?)?, vm.reservation_mib(), vm.reservation_mib(), "insufficient_session_memory")?;
+            self.admit_memory(self.reserved_mib(&open_sessions()?)?, self.session_working_set(), self.session_start_peak(), "insufficient_session_memory")?;
             write_key_file("personal-restore", id.as_bytes())?;
             crypt_open_keyslot(&path, "oblivion-session", credential.key.as_ref(), false, Some(credential.token.keyslot))?;
             self.start_personal_maintenance(&credential.token.safe_id)?;
@@ -3095,8 +3095,9 @@ impl Config {
         vm.validate()?;
         // The child volume already exists. Only a guest is new; no replacement
         // volume, password prompt or extra family KDF is needed for delegation.
-        let guest = vm.reservation_mib();
-        self.admit_memory(self.reserved_mib(&opened)?, guest, guest,
+        let guest = self.session_working_set();
+        let peak = self.session_start_peak();
+        self.admit_memory(self.reserved_mib(&opened)?, guest, peak,
             if record.ephemeral { "insufficient_ephemeral_memory" } else { "insufficient_session_memory" })?;
         let parent = child_family_source(id)?;
         let capability = crate::ipc::authorized_child_family(id)?.ok_or(Error("parent_family_not_authorized"))?;
@@ -5675,6 +5676,15 @@ fn gateway_reserved() -> Result<bool> {
     Ok(!matches!(crate::gateway::state()?.as_str(), "inactive" | "failed"))
 }
 
+/// Working-set memory admission. A Safe or gateway keeps its full configured
+/// ceiling, but free-page reporting returns unused guest pages and Documents
+/// mode leaves one working set outside the balloon. The controller therefore
+/// commits a floor per open VM instead of its whole ceiling; the per-VM cgroup
+/// limit and the MemAvailable checks remain the hard bounds.
+const SAFE_WORKING_SET_MIB: u64 = 512;
+const GATEWAY_WORKING_SET_MIB: u64 = 320;
+const SAFE_START_PEAK_MIB: u64 = 768;
+
 fn memory_admission(memory: &str, reserved: u64, additional: u64, peak: u64, error: &'static str) -> Result<()> {
     let kib = |name: &str| -> Result<u64> {
         memory.lines().find_map(|line| line.strip_prefix(name))
@@ -5686,12 +5696,24 @@ fn memory_admission(memory: &str, reserved: u64, additional: u64, peak: u64, err
 }
 
 impl Config {
+    fn session_working_set(&self) -> u64 {
+        self.vm.as_ref().map_or(0, |vm| vm.reservation_mib().min(SAFE_WORKING_SET_MIB))
+    }
+
+    fn session_start_peak(&self) -> u64 {
+        self.vm.as_ref().map_or(0, |vm| vm.reservation_mib().min(SAFE_START_PEAK_MIB))
+    }
+
+    fn gateway_working_set(&self) -> u64 {
+        self.gateway.as_ref().map_or(0, |gateway| gateway.reservation_mib().min(GATEWAY_WORKING_SET_MIB))
+    }
+
     fn admit_session(&self, ephemeral: bool) -> Result<()> {
         require(mapping_open("oblivion-session")?
             || !(runtime_record("session-recovery-required").exists() || runtime_record("session-info").exists()), "recovery_required")?;
         let opened = open_sessions()?;
         require(!opened.iter().any(|entry| entry.recovery_required), "recovery_required")?;
-        let vm = self.vm.as_ref().map_or(0, crate::vm::Config::reservation_mib);
+        let guest = self.session_working_set();
         let ram_disk = if ephemeral { self.ephemeral_mib } else { 0 };
         if ephemeral {
             let runtime = File::open(RUN).map_err(|_| Error("runtime_check_failed"))?;
@@ -5702,29 +5724,27 @@ impl Config {
         }
         // The KDF and the new guest do not run together. A RAM-backed volume
         // does remain resident through both phases and must fit in full.
-        let peak = ram_disk + vm.max(u64::from(self.pbkdf_memory_kib).div_ceil(1024).max(256));
-        self.admit_memory(self.reserved_mib(&opened)?, ram_disk + vm, peak,
+        let peak = ram_disk + self.session_start_peak().max(u64::from(self.pbkdf_memory_kib).div_ceil(1024).max(256));
+        self.admit_memory(self.reserved_mib(&opened)?, guest + ram_disk, peak,
             if ephemeral { "insufficient_ephemeral_memory" } else { "insufficient_session_memory" })
     }
 
-    fn admit_agent(&self, network: bool, prepared: bool) -> Result<()> {
+    fn admit_agent(&self, network: bool) -> Result<()> {
         let opened = open_sessions()?;
         require(!opened.iter().any(|entry| entry.recovery_required), "recovery_required")?;
-        let additional = if network && !gateway_reserved()? {
-            self.gateway.as_ref().map_or(0, crate::vm::Config::reservation_mib)
-        } else { 0 };
-        // Prepared openings already reserve their guest against MemTotal, but
-        // still need its boot memory available alongside the gateway.
-        let guest_peak = if prepared { self.vm.as_ref().map_or(0, crate::vm::Config::reservation_mib) } else { 0 };
+        let additional = if network && !gateway_reserved()? { self.gateway_working_set() } else { 0 };
+        // Both a prepared Safe and one converted from Documents boot a new
+        // guest; the starting gateway also needs its working set available.
+        let guest_peak = self.session_start_peak();
         self.admit_memory(self.reserved_mib(&opened)?, additional, additional + guest_peak,
             if network { "insufficient_gateway_memory" } else { "insufficient_session_memory" })
     }
 
-    fn prepare_agent_gateway(&self, id: &str, prepared: bool) -> Result<()> {
+    fn prepare_agent_gateway(&self, id: &str) -> Result<()> {
         // Documents keeps its offline VM until capacity and the transport are
         // ready. A failed preflight must release any partly started gateway.
         let result = (|| {
-            self.admit_agent(true, prepared)?;
+            self.admit_agent(true)?;
             if crate::gateway::state()? == "inactive" {
                 crate::gateway::start(false)?;
             }
@@ -5745,8 +5765,8 @@ impl Config {
     }
 
     fn reserved_mib(&self, opened: &[OpenSession]) -> Result<u64> {
-        let guest = self.vm.as_ref().map_or(0, crate::vm::Config::reservation_mib);
-        let gateway = self.gateway.as_ref().map_or(0, crate::vm::Config::reservation_mib);
+        let guest = self.session_working_set();
+        let gateway = self.gateway_working_set();
         let profile = if mount_mode()? == MountMode::RamOnly { RAM_PROFILE_RESERVE_MIB } else { 0 };
         let children = agent_safe_records()?.into_iter().filter(|record| record.ephemeral)
             .try_fold(0u64, |total, record| -> Result<u64> {
@@ -5943,6 +5963,17 @@ mod admission_tests {
     fn ephemeral_disk_memory_stays_resident_during_guest_start() {
         assert!(memory_admission(&memory(6144, 2048), 0, 1664, 1664, "insufficient_ephemeral_memory").is_ok());
         assert_eq!(memory_admission(&memory(6144, 1800), 0, 1664, 1664, "insufficient_ephemeral_memory").err().unwrap().0, "insufficient_ephemeral_memory");
+    }
+
+    #[test]
+    fn twelve_gib_controller_admits_ten_online_safes_by_working_set() {
+        let floor = super::SAFE_WORKING_SET_MIB + super::GATEWAY_WORKING_SET_MIB;
+        // Nine Safes are open; the tenth boots with its gateway.
+        assert!(memory_admission(&memory(11948, 4096), 9 * floor, floor, floor + super::SAFE_START_PEAK_MIB, "insufficient_gateway_memory").is_ok());
+        // Counting each Safe and gateway at its full configured ceiling would
+        // refuse even the fourth online Safe on the same controller.
+        let ceiling = 2048 + 128 + 768 + 128;
+        assert!(memory_admission(&memory(11948, 4096), 3 * ceiling, ceiling, ceiling, "insufficient_session_memory").is_err());
     }
 
     #[test]

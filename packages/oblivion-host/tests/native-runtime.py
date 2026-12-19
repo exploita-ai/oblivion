@@ -75,12 +75,22 @@ class NativeRuntime(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     relay.runtime_token(["oblivion.runtime=1", f"oblivion.runtime-backend={backend}"], token)
 
-    def test_safe_memory_lets_two_online_safes_fit_in_the_controller(self):
-        for total, expected in ((2048, 1024), (5900, 1152), (7950, 2176), (11950, 4096), (64000, 4096)):
-            memory = prepare.safe_memory(total, 768, 512)
-            self.assertEqual(memory, expected)
-            if total >= 5900:
-                self.assertLessEqual(2 * (memory + 128 + 768 + 128 + 512) + 512, total)
+    def test_runtime_defaults_fit_many_safes_in_the_archive_and_controller(self):
+        defaults = json.loads((HOST.parents[2] / "script/oblivion/live-controller.json").read_text())
+        for size, general in ((16 * 1024**3, 15872), (13_107_200_000, 11988)):
+            config = prepare.runtime_config(json.loads(json.dumps(defaults)), size, Path("/var/lib/oblivion"))
+            self.assertEqual(config["session_mib"], 1024)
+            self.assertEqual(config["ephemeral_mib"], 512)
+            self.assertEqual(config["general_mib"], general)
+            # Ten fresh 1 GiB Safes fit the archive with its 64 MiB reserve.
+            self.assertGreaterEqual(general * 1024**2, 10 * 1024**3 + 64 * 1024**2)
+            self.assertEqual(config["vm"]["memory_mib"], 2048)
+            self.assertEqual(config["vm"]["dynamic_memory"], {
+                "enabled": True, "documents_keep_mib": 1024, "free_page_reporting": True,
+            })
+            self.assertEqual(config["gateway"]["dynamic_memory"], {
+                "enabled": True, "free_page_reporting": True,
+            })
 
     def test_unknown_or_ambiguous_backend_is_rejected(self):
         for arguments in [

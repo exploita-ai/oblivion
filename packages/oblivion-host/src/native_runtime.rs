@@ -1012,10 +1012,15 @@ fn exclude_from_backup(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Half of the computer's memory, from 6 to 12 GiB. The controller divides it
-/// between its Safes; a guest only takes pages from the host as it uses them.
+/// Half of the computer's memory below 24 GiB, from 6 to 12 GiB; 16 GiB on
+/// larger hosts so many Safes can hold active agents together. Hosts allocate
+/// guest pages lazily, and the controller admits open Safes by working set.
 fn runtime_memory(physical_mib: u64) -> u64 {
-    (physical_mib / 2).clamp(6144, 12288)
+    if physical_mib >= 24 * 1024 {
+        16384
+    } else {
+        (physical_mib / 2).clamp(6144, 12288)
+    }
 }
 
 fn physical_memory() -> Result<u64> {
@@ -3123,8 +3128,8 @@ mod tests {
     fn the_runtime_takes_half_of_the_computer_memory_within_fixed_bounds() {
         assert_eq!(runtime_memory(8 * 1024), 6144);
         assert_eq!(runtime_memory(16 * 1024), 8192);
-        assert_eq!(runtime_memory(24 * 1024), 12288);
-        assert_eq!(runtime_memory(128 * 1024), 12288);
+        assert_eq!(runtime_memory(24 * 1024), 16384);
+        assert_eq!(runtime_memory(128 * 1024), 16384);
         assert!(physical_memory().unwrap() > 1024);
     }
 

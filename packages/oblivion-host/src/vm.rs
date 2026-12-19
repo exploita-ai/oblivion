@@ -494,7 +494,11 @@ impl Config {
         } else {
             ("/usr/bin/qemu-system-x86_64", "q35", "ttyS0")
         };
-        let balloon = if matches!(role, Role::Session) && self.dynamic_memory.enabled {
+        // Safe and gateway guests report free pages to the host. Only the Safe
+        // has a Documents balloon target; the gateway keeps its configured RAM.
+        let balloon = if self.dynamic_memory.enabled
+            && matches!(role, Role::Session | Role::Gateway)
+        {
             balloon_device(binary, self.dynamic_memory.free_page_reporting)
         } else {
             None
@@ -1620,6 +1624,19 @@ mod dynamic_memory_tests {
         assert_eq!(vm.dynamic_memory.documents_target_mib(4096), 2048);
         let vm = config(r#"{"enabled":true,"documents_keep_mib":8192}"#);
         assert_eq!(vm.dynamic_memory.documents_target_mib(4096), 0);
+    }
+
+    #[test]
+    fn gateway_accepts_free_page_reporting_without_a_documents_target() {
+        let gateway: Config = serde_json::from_str(
+            r#"{"root":"/unused","kernel":"/unused/kernel","initrd":"/unused/initrd",
+                "filesystem":"/unused/root.squashfs","memory_mib":768,"cpus":1,
+                "dynamic_memory":{"enabled":true,"free_page_reporting":true}}"#,
+        )
+        .unwrap();
+        assert!(gateway.dynamic_memory.enabled);
+        assert!(gateway.dynamic_memory.free_page_reporting);
+        assert_eq!(gateway.dynamic_memory.documents_target_mib(gateway.memory_mib), 0);
     }
 
     #[test]

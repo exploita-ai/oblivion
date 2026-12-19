@@ -1,5 +1,7 @@
 # Consumo di una Safe — misure e proposta di leve
 
+> **Aggiornamento 19/12/2026**: i default sono stati cambiati dalla politica multi-Safe descritta in [`MANY-SAFES-20261219.md`](MANY-SAFES-20261219.md) (tetto Safe 2048 MiB, volume nuovo 1024 MiB, memoria dinamica accesa, ammissione a working set, controller 16 GiB su host ≥24 GiB). Le misure sotto restano il riferimento storico della build dev93–dev95.
+
 > Studio interno del 19 dicembre 2026, in italiano. **Nessun default è stato cambiato.** Il prototipo di memoria dinamica è opt-in e spento di default; gateway non modificato.
 
 Lo scopo è capire quanto consumano davvero una o più Safe, separando memoria reale, memoria allocata e disco, e valutare se si può usare Oblivion su computer da 8 e 16 GB o con più Safe aperte. Le misure sono state prese sugli stessi binari installati usati dalla qualifica (`1.0.0~dev93`, `~dev94`, `~dev95`), con profili e password sintetici.

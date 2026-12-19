@@ -354,21 +354,29 @@ class Backing:
         return self.fence()
 
 
-def safe_memory(total_mib, gateway_mib, ephemeral_mib):
-    """Share this VM between two online Safes, from 1 to 4 GiB each.
+SAFE_MEMORY_MIB = 2048
+SESSION_MIB = 1024
+DOCUMENTS_KEEP_MIB = 1024
 
-    The controller keeps 512 MiB and reserves 128 MiB beside every guest, as in
-    storage.rs. A RAM-only Safe also needs room for its volume.
+
+def runtime_config(config, size, destination):
+    """Add the multi-Safe storage and memory policy to the image defaults.
+
+    Each Safe has a 2 GiB ceiling, enough for one agent with the guest's RAM
+    swap. Admission reserves only its working set, so the controller can keep
+    many Safes open while the ceiling stays a hard per-VM bound. New Safes use
+    1 GiB volumes so ten fit the 16 GiB archive; a Safe can still be grown.
+    Free-page reporting returns idle guest pages on every Safe and gateway, and
+    Documents mode leaves a 1 GiB working set outside the balloon.
     """
-    share = (total_mib - 512) // 2 - (gateway_mib + 128) - 128 - ephemeral_mib
-    return max(1024, min(4096, share // 128 * 128))
-
-
-def total_memory():
-    for line in Path('/proc/meminfo').read_text().splitlines():
-        if line.startswith('MemTotal:'):
-            return int(line.split()[1]) // 1024
-    raise RuntimeError('memory_unavailable')
+    config.update(general_image=str(destination / 'general.luks'),
+                  general_mib=min(1024 * 1024, size // (1024 * 1024) - 512),
+                  session_mib=SESSION_MIB, ephemeral_mib=512)
+    config['vm']['memory_mib'] = SAFE_MEMORY_MIB
+    config['vm']['dynamic_memory'] = {'enabled': True, 'documents_keep_mib': DOCUMENTS_KEEP_MIB,
+                                      'free_page_reporting': True}
+    config['gateway']['dynamic_memory'] = {'enabled': True, 'free_page_reporting': True}
+    return config
 
 
 def prepare(fd, backend, identity, size, *, live):
@@ -395,11 +403,7 @@ def prepare(fd, backend, identity, size, *, live):
             DESTINATION.chmod(0o700)
     if not live:
         Backing(fd, identity, DESTINATION, RUNTIME / 'backing-state').fence()
-    config = json.loads(Path('/etc/oblivion/controller.json').read_text())
-    config.update(general_image=str(DESTINATION / 'general.luks'),
-                  general_mib=min(1024 * 1024, size // (1024 * 1024) - 512),
-                  session_mib=2048, ephemeral_mib=512)
-    config['vm']['memory_mib'] = safe_memory(total_memory(), config['gateway']['memory_mib'], config['ephemeral_mib'])
+    config = runtime_config(json.loads(Path('/etc/oblivion/controller.json').read_text()), size, DESTINATION)
     if not live:
         config['backing_fence'] = True
     config_fd = os.open(RUNTIME / 'controller.json', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
