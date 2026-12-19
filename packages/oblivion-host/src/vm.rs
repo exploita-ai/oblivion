@@ -77,6 +77,48 @@ enum Accelerator {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DynamicMemory {
+    #[serde(default)]
+    enabled: bool,
+    /// Memory the guest keeps outside the balloon in Documents mode.
+    /// Agents always start fully deflated.
+    #[serde(default = "default_documents_keep_mib")]
+    documents_keep_mib: u32,
+    #[serde(default = "default_true")]
+    free_page_reporting: bool,
+}
+
+fn default_documents_keep_mib() -> u32 { 1024 }
+fn default_true() -> bool { true }
+
+impl Default for DynamicMemory {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            documents_keep_mib: default_documents_keep_mib(),
+            free_page_reporting: true,
+        }
+    }
+}
+
+impl DynamicMemory {
+    fn validate(&self) -> Result<()> {
+        require(
+            (256..=32768).contains(&self.documents_keep_mib),
+            "invalid_vm_dynamic_memory",
+        )
+    }
+
+    fn documents_target_mib(&self, memory_mib: u32) -> u32 {
+        if !self.enabled {
+            return 0;
+        }
+        memory_mib.saturating_sub(self.documents_keep_mib)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     root: PathBuf,
     kernel: PathBuf,
@@ -86,6 +128,8 @@ pub struct Config {
     cpus: u8,
     #[serde(default)]
     accelerator: Accelerator,
+    #[serde(default)]
+    dynamic_memory: DynamicMemory,
     #[cfg(feature = "lab-emulation")]
     #[serde(default)]
     guest_early_console: bool,
@@ -99,6 +143,7 @@ impl Config {
             "invalid_vm_memory",
         )?;
         require((1..=16).contains(&self.cpus), "invalid_vm_cpus")?;
+        self.dynamic_memory.validate()?;
         for path in [&self.root, &self.kernel, &self.initrd, &self.filesystem] {
             require(
                 path.is_absolute()
@@ -162,7 +207,9 @@ impl Config {
         channel.write_all(format!("{token}native\n{web_access}\n").as_bytes())
             .map_err(|_| Error("session_channel_failed"))?;
         channel.read_exact(&mut ready).map_err(|_| Error("session_channel_failed"))?;
-        require(&ready == b"ready\n", "invalid_session_ready")
+        require(&ready == b"ready\n", "invalid_session_ready")?;
+        self.apply_balloon(0);
+        Ok(())
     }
 
     pub fn start_role(&self, role: Role) -> Result<()> {
@@ -202,7 +249,15 @@ impl Config {
             return Err(Error(documents_failure(closed, &observe_session())));
         }
         match &ready {
-            b"ready\n" => Ok(()),
+            b"ready\n" => {
+                let target = if native {
+                    0
+                } else {
+                    self.dynamic_memory.documents_target_mib(self.memory_mib)
+                };
+                self.apply_balloon(target);
+                Ok(())
+            }
             // documents-ready.sh reports a vault preparation that failed.
             b"vault\n" => Err(Error("documents_vault_failed")),
             _ => Err(Error("invalid_session_ready")),
@@ -234,7 +289,23 @@ impl Config {
         require(
             oblivion_host::volume::resized(target, device, filesystem),
             "session_resize_failed",
-        )
+        )?;
+        self.apply_balloon(0);
+        Ok(())
+    }
+
+    /// Best-effort dynamic memory policy. The device is optional: a QEMU
+    /// without virtio-balloon, or a monitor that rejects the command, keeps
+    /// the fixed-memory behaviour of the VM that is already running.
+    fn apply_balloon(&self, target_mib: u32) {
+        if !self.dynamic_memory.enabled {
+            return;
+        }
+        let _ = qmp_arguments(
+            Role::Session,
+            "balloon",
+            json!({"value": u64::from(target_mib) * 1024 * 1024}),
+        );
     }
 
     fn launch(&self, role: Role, network: bool, documents: bool, resize: bool, native: bool, share: bool, live_export: bool) -> Result<()> {
@@ -423,6 +494,11 @@ impl Config {
         } else {
             ("/usr/bin/qemu-system-x86_64", "q35", "ttyS0")
         };
+        let balloon = if matches!(role, Role::Session) && self.dynamic_memory.enabled {
+            balloon_device(binary, self.dynamic_memory.free_page_reporting)
+        } else {
+            None
+        };
         let console = if matches!(role, Role::Session) {
             "hvc0"
         } else {
@@ -510,6 +586,9 @@ impl Config {
                     format!("virtio-blk-pci,drive=clients,serial={CLIENT_SERIAL}"),
                 ]);
             }
+        }
+        if let Some(device) = balloon {
+            args.extend(["-device".to_owned(), device]);
         }
         if matches!(role, Role::Import) {
             args.extend([
@@ -967,6 +1046,34 @@ mod client_copy_tests {
             assert_eq!(client_copy(&root, HYPERV), None, "{case}");
             fs::remove_dir_all(&root).unwrap();
         }
+    }
+}
+
+/// Virtio-balloon is probed once per launch. `free-page-reporting=on` lets the
+/// guest return free and page-cache pages proactively; an older QEMU that
+/// lacks the property still gets a plain balloon, and a QEMU without the
+/// device keeps the fixed-memory path.
+fn balloon_device(binary: &str, free_page_reporting: bool) -> Option<String> {
+    let output = Command::new(binary)
+        .args(["-device", "virtio-balloon-pci,help"])
+        .env_clear()
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let help = String::from_utf8_lossy(&output.stdout);
+    Some(balloon_device_from_help(&help, free_page_reporting))
+}
+
+fn balloon_device_from_help(help: &str, free_page_reporting: bool) -> String {
+    if free_page_reporting && help.contains("free-page-reporting") {
+        "virtio-balloon-pci,free-page-reporting=on".to_owned()
+    } else {
+        "virtio-balloon-pci".to_owned()
     }
 }
 
@@ -1477,4 +1584,60 @@ fn read_qmp(reader: &mut BufReader<Channel<'_>>) -> Result<Value> {
         }
     }
     serde_json::from_slice(&bytes).map_err(|_| Error("invalid_vm_response"))
+}
+
+#[cfg(test)]
+mod dynamic_memory_tests {
+    use super::*;
+
+    const BASE: &str = r#"{
+        "root":"/unused", "kernel":"/unused/kernel", "initrd":"/unused/initrd",
+        "filesystem":"/unused/root.squashfs", "memory_mib":4096, "cpus":1
+    }"#;
+
+    fn config(extra: &str) -> Config {
+        let text = BASE.replacen("}", &format!(",\"dynamic_memory\":{extra}}}"), 1);
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn existing_configuration_keeps_fixed_memory_by_default() {
+        let vm: Config = serde_json::from_str(BASE).unwrap();
+        assert!(!vm.dynamic_memory.enabled);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(vm.memory_mib), 0);
+        assert_eq!(vm.dynamic_memory.documents_keep_mib, 1024);
+        assert!(vm.dynamic_memory.free_page_reporting);
+    }
+
+    #[test]
+    fn documents_keep_a_working_set_and_agents_start_deflated() {
+        let vm = config(r#"{"enabled":true}"#);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(4096), 3072);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(1920), 896);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(1024), 0);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(768), 0);
+        let vm = config(r#"{"enabled":true,"documents_keep_mib":2048}"#);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(4096), 2048);
+        let vm = config(r#"{"enabled":true,"documents_keep_mib":8192}"#);
+        assert_eq!(vm.dynamic_memory.documents_target_mib(4096), 0);
+    }
+
+    #[test]
+    fn unknown_or_unsafe_dynamic_settings_are_rejected() {
+        assert!(serde_json::from_str::<Config>(&BASE.replacen("}", r#","dynamic_memory":{"enabled":true,"other":1}}"#, 1)).is_err());
+        assert!(serde_json::from_str::<Config>(&BASE.replacen("}", r#","dynamic_memory":true}"#, 1)).is_err());
+        assert_eq!(config(r#"{"enabled":true,"documents_keep_mib":0}"#).dynamic_memory.validate().err().unwrap().0, "invalid_vm_dynamic_memory");
+        assert_eq!(config(r#"{"enabled":true,"documents_keep_mib":65536}"#).dynamic_memory.validate().err().unwrap().0, "invalid_vm_dynamic_memory");
+        assert!(config(r#"{"enabled":true,"documents_keep_mib":256}"#).dynamic_memory.validate().is_ok());
+    }
+
+    #[test]
+    fn qemu_capabilities_choose_balloon_with_fallback() {
+        let modern = "virtio-balloon-pci.free-page-reporting bool (defaults: off)\nvirtio-balloon-pci.deflate-on-oom bool\n";
+        assert_eq!(balloon_device_from_help(modern, true), "virtio-balloon-pci,free-page-reporting=on");
+        assert_eq!(balloon_device_from_help(modern, false), "virtio-balloon-pci");
+        assert_eq!(balloon_device_from_help("virtio-balloon-pci.deflate-on-oom bool\n", true), "virtio-balloon-pci");
+        let missing = Command::new("/definitely/not/qemu").args(["-device", "virtio-balloon-pci,help"]).output();
+        assert!(missing.is_err());
+    }
 }
