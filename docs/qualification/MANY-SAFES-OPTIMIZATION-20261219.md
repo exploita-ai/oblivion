@@ -124,7 +124,7 @@ Il punto chiave: la capacità è **logica** (quanto `general` considera occupato
 
 ---
 
-## Piano benchmark disco (in corso)
+## Piano benchmark disco
 
 Per ogni ottimizzazione si misura **prima** (baseline sul sorgente attuale) e **dopo** (sorgente modificato), sullo stesso ambiente usa-e-getta, senza toccare archivi esistenti né credenziali:
 
@@ -134,14 +134,55 @@ Per ogni ottimizzazione si misura **prima** (baseline sul sorgente attuale) e **
 - spazio fisico recuperato dopo `safe delete` (host e archivio) e verifica che l'header LUKS sia cancellato;
 - spazio libero dentro una Safe dopo la creazione e comportamento su riempimento (`safe_full`, `safe grow`).
 
+Ambiente dei benchmark: host QA Debian GNU/Linux 13 (trixie), kernel 6.12.121, QEMU 10.0.13, profilo `live` usa-e-getta separato da archivi e credenziali reali; evidenze JSON in `/private/tmp/oblivion-consumption/evidence/disk-bench-*.json`.
+
 ### Ottimizzazione 1 — volume iniziale Safe più piccolo
 
-Stato: da misurare e implementare.
+**Implementazione:** `SESSION_MIB` in `runtime-prepare.py` passa da 1024 a 512 MiB. La capacità dell'archivio `general` resta 15,5 GiB; ogni nuova Safe riserva 512 MiB (più 64 MiB di riserva dell'archivio, quindi il rifiuto scatta con `576 MiB` liberi insufficienti) e può essere ampliata con `safe grow`. I test `native-runtime.py` sono stati aggiornati (30 Safe su archivio da 16 GiB).
+
+**Benchmark creazione Safe** (stesso host, `oblivion run --name mN --policy offline opencode2 --version` fino al primo rifiuto):
+
+| Metrica | Baseline 1024 MiB | Dopo 512 MiB | Variazione |
+|---|---:|---:|---:|
+| Safe create con successo | 15 | 30 | +15 (+100%) |
+| Tentativi fino al rifiuto | 16 | 31 | — |
+| Messaggio di rifiuto | `needs 1088 MiB ... 124 MiB are free` | `needs 576 MiB ... 124 MiB are free` | riserva 512+64 |
+| Tempo totale del ciclo | 143,4 s | 284,0 s | +140,6 s (×2 Safe) |
+| Tempo medio per Safe | 9,11 s (8,44–10,21) | 9,04 s (8,55–10,31) | −0,07 s |
+| `storage.raw` allocato a fine ciclo | 1.551,4 MiB | 2.823,0 MiB | +1.271,6 MiB (×1,82) |
+| Allocato medio per Safe | 103,4 MiB | 94,1 MiB | −9,3 MiB (−9%) |
+
+Evidenze: `disk-bench-baseline-create.json`/`.txt`, `disk-bench-512-create.json`/`.txt`.
 
 ### Ottimizzazione 2 — recupero spazio fisico dopo `safe delete`
 
-Stato: da misurare e implementare.
+**Implementazione:**
+- `cryptsetup open` di `general` usa `--allow-discards` (solo General, non le Safe);
+- dopo `erase_deleted_volumes` e la rimozione del cestino, `trim_released_space()` esegue `FITRIM` su `/run/oblivion/general` (libera i blocchi del volume Safe cancellato dentro `general.luks`), un `sync()` per far committare il journal ext4 esterno, poi `FITRIM` su `/var/lib/oblivion` (libera i blocchi esterni verso `vdb`);
+- il disco dati del controller è esposto da QEMU con `virtio-blk-pci,discard=on` e nodo `raw` con `"discard":"unmap"`; i dischi read-only/boot restano `discard=off`/`ignore`. La catena è best-effort: un host o filesystem senza discard mantiene il comportamento precedente.
+
+**Diagnosi chiave:** senza il `sync()` tra i due `FITRIM`, il secondo `FITRIM` riportava di aver liberato 15.993.528.320 byte ma ometteva ~366 MiB (93.690 blocchi da 4 KiB) appena liberati da `general.luks`, perché i blocchi erano ancora in transazione/journal ext4 esterna; `storage.raw` non calava (1.090,9 MiB prima e dopo `safe delete`). Con `sync()` i blocchi liberati entrano nel `FITRIM` esterno e QEMU esegue `fallocate(PUNCH_HOLE|KEEP_SIZE)` sul file host.
+
+**Benchmark `write-delete`** (300 MiB importati con `oblivion files import` in Safe `m1`, chiusa, poi `oblivion safe delete m1`):
+
+| Fase | Senza ottimizzazione (512/no-trim) | Con ottimizzazione run 1 | Con ottimizzazione run 2 |
+|---|---:|---:|---:|
+| Prima apertura Safe | 702,9 MiB | 795,0 MiB | 794,9 MiB |
+| Dopo `files import` 300 MiB | 1.091,0 MiB | 1.091,0 MiB | 1.091,0 MiB |
+| Dopo chiusura Safe | 1.091,0 MiB | 1.091,0 MiB | 1.091,0 MiB |
+| Dopo `safe delete` | 1.091,0 MiB | **725,0 MiB** | **733,0 MiB** |
+| Recupero dopo delete | 0 MiB | **366,0 MiB** | **358,0 MiB** |
+| Tempo import 300 MiB | 14,07 s | 11,68 s | 12,59 s |
+| Tempo `safe delete` | 0,73 s | 0,79 s | 0,71 s |
+
+Nota: il valore pre-import varia tra profili freschi (702,9 vs ~795 MiB) per scritture di primo avvio della Safe non deterministiche; il confronto controllato è `dopo import → dopo delete`, identico a 1.091,0 MiB in tutti i run. Il recupero di 358–366 MiB comprende i ~296 MiB allocati dal payload da 300 MiB più i blocchi di metadati/spazio della Safe; il tempo di `safe delete` non aumenta in modo misurabile (+0,06/−0,02 s). La verifica dell'header LUKS cancellato resta coperta dai test di `oblivion-storage` (`erase_deleted_volumes`), invariata.
+
+Evidenze: `disk-bench-notrim-write-delete.json`, `disk-bench-trim-sync-write-delete.json`, `disk-bench-trim-sync-write-delete-2.json`.
+
+**Nota collaterale (bug trovato durante il benchmark):** `file-channel.py` nella Safe rifiutava il campo `replace` inviato da `Request::Import` dopo il commit `68e0b4d537`, causando `transfer_peer_failed` a 0 byte. Corretto in `guest/file-channel.py` (campo richiesto per `import`, validazione booleana) con test in `tests/file-channel.py`; l'import 300 MiB è poi riuscito in 11,58–14,07 s.
+
+**Stato:** implementata e verificata su Debian; Mac (Apple VZ) e Windows (VHDX/HCS) non ancora misurati per il reclaim fisico (dipende dal supporto discard del backend host).
 
 ### Ottimizzazione 3 — crescita e thin provisioning
 
-Stato: da valutare dopo le misure delle precedenti.
+Stato: da valutare dopo le misure delle precedenti. Nota: con 512 MiB il limite logico arriva a 30 Safe; restano da progettare auto-grow durante l'uso della Safe, avvisi di riempimento e comportamento `safe grow` sui tre OS.
