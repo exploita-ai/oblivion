@@ -107,7 +107,7 @@ fn sender_does_not_write_payload_when_the_receiver_lacks_space() {
     let source = Tree::new();
     let path = source.0.join("note");
     fs::write(&path, b"reviewed contents").unwrap();
-    let upload = stream::PreparedUpload::prepare(&[path], context(Direction::Import), &mut || Ok(())).unwrap();
+    let mut upload = stream::PreparedUpload::prepare(&[path], context(Direction::Import), &mut || Ok(())).unwrap();
     let digest = upload.summary().unwrap().manifest_sha256;
     let (sender, receiver) = UnixStream::pair().unwrap();
     let peer = std::thread::spawn(move || {
@@ -133,7 +133,7 @@ fn a_receiver_without_space_says_how_much_is_free_before_any_payload() {
     let source = Tree::new();
     let path = source.0.join("note");
     fs::write(&path, b"reviewed contents").unwrap();
-    let upload =
+    let mut upload =
         stream::PreparedUpload::prepare(&[path], context(Direction::Import), &mut || Ok(()))
             .unwrap();
     let digest = upload.summary().unwrap().manifest_sha256;
@@ -232,7 +232,7 @@ fn prepared_upload_retains_the_reviewed_selection_and_counts_only_document_bytes
     let source = Tree::new();
     fs::write(source.0.join("note"), vec![b'a'; BYTES]).unwrap();
     let context = context(Direction::Import);
-    let prepared =
+    let mut prepared =
         stream::PreparedUpload::prepare(&[source.0.join("note")], context.clone(), &mut || Ok(()))
             .unwrap();
     let summary = prepared.summary().unwrap();
@@ -307,7 +307,7 @@ fn changed_upload_after_review_never_finishes_or_publishes_under_the_old_digest(
     let source = Tree::new();
     fs::write(source.0.join("note"), vec![b'a'; BYTES]).unwrap();
     let context = context(Direction::Import);
-    let prepared =
+    let mut prepared =
         stream::PreparedUpload::prepare(&[source.0.join("note")], context.clone(), &mut || Ok(()))
             .unwrap();
     let summary = prepared.summary().unwrap();
@@ -438,7 +438,7 @@ fn upload_requires_the_reviewed_digest_before_any_offer_or_payload() {
     use std::io::Read;
     let source = Tree::new();
     fs::write(source.0.join("note"), b"original").unwrap();
-    let prepared = stream::PreparedUpload::prepare(
+    let mut prepared = stream::PreparedUpload::prepare(
         &[source.0.join("note")],
         context(Direction::Import),
         &mut || Ok(()),

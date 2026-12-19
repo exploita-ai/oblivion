@@ -523,7 +523,7 @@ pub fn file_copy(error: &str) -> Option<String> {
             return Some("Oblivion copies only into a folder that belongs to your account (or to Administrators) and that other accounts cannot change. Nothing was copied. Choose a folder in your home folder, such as Documents or Downloads. (destination_not_controlled)".into());
         }
         "safe_full" => {
-            return Some("This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)".into());
+            return Some("This Safe is full. Nothing was copied. Delete files in it, or make it larger while it stays open with oblivion safe grow SAFE MIB. (safe_full)".into());
         }
         "copy_in_progress" => {
             return Some("Another file copy into this Safe is still running. Nothing was copied. Wait until it finishes, then run the command again. (copy_in_progress)".into());

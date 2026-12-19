@@ -555,7 +555,7 @@ pub fn import_does_not_fit(
                 "SAFE".into()
             };
             format!(
-                "Delete files in {what}, or close it and make it larger with oblivion safe grow {name} MIB."
+                "Delete files in {what}, or make it larger while it stays open with oblivion safe grow {name} MIB."
             )
         }
     };

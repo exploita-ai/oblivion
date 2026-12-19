@@ -23,7 +23,7 @@ fn context(direction: Direction) -> Context {
     }
 }
 fn upload(
-    prepared: stream::PreparedUpload,
+    mut prepared: stream::PreparedUpload,
     target: &Path,
 ) -> io::Result<oblivion_transfer::Receipt> {
     let inbox = Tree::new();

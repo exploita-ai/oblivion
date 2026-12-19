@@ -19,7 +19,7 @@ Safe also accept its full ID from `oblivion safes`.
 | `oblivion safe open research` | Open the Safe offline for Files. |
 | `oblivion safe open research --already-open` | Keep an open Safe available for Files. Fails without prompting if Oblivion or the Safe is locked. |
 | `oblivion safe rename research "Field notes"` | Change the Safe's display name. |
-| `oblivion safe grow research 4096` | Increase a closed persistent Safe to 4096 MiB. |
+| `oblivion safe grow research 4096` | Increase a persistent Safe to 4096 MiB. An open Safe grows in place while its files and agents keep running; a closed Safe grows through a verified copy. |
 | `oblivion safe delete research` | Delete a closed Safe for good, after you type `DELETE`. Exported backups and Shares are not touched. |
 | `oblivion close research` | Close and lock one Safe. |
 | `oblivion lock` | Cut the network, let open Safes save for up to ten seconds, close them and lock the archive. |

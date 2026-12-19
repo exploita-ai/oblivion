@@ -1,4 +1,5 @@
 use oblivion_cli::controller::{Call, Controller};
+use oblivion_wire::control::Operation;
 use oblivion_cli::file_copy::{CopyCommand, CopyInput, export_outcome};
 use oblivion_cli::files;
 use oblivion_host::autolock::Opening;
@@ -565,7 +566,7 @@ fn copy(
             }
             console_progress(phase, bytes, summary.bytes, &mut last_progress)
         };
-        let mut import = |watch| {
+        let import = |watch, attachment: &mut Option<(UnixStream, String)>| {
             // Only a reviewed manifest can acquire the import destination.
             let request = Request::Import {
                 id: context.id.clone(),
@@ -574,13 +575,34 @@ fn copy(
                 name: context.name.clone(),
                 replace,
             };
-            file_channel(&opening, &request, watch, &mut attachment)
+            file_channel(&opening, &request, watch, attachment)
         };
         let receipt = match prepared {
-            PreparedCopy::Upload(prepared) => {
-                let sent = import(watch).and_then(|mut channel| {
+            PreparedCopy::Upload(mut prepared) => {
+                // Keep a second watch handle for one retry after automatic growth.
+                let retry_watch = watch.as_ref().map(OwnedFd::try_clone).transpose()?;
+                let mut sent = import(watch, &mut attachment).and_then(|mut channel| {
                     Ok(prepared.send(&mut channel, &digest, &mut observer)?)
                 });
+                let retry = match &sent {
+                    Err(error) if !signals.requested() => {
+                        growth_needed(error.as_ref(), summary.bytes)
+                    }
+                    _ => None,
+                };
+                if let Some((needed, free)) = retry {
+                    // Release the failed import attachment before expanding the Safe.
+                    if let Some(old) = attachment.take() {
+                        let _ = end_attachment(Some(old), false, |client| {
+                            control::release_agent(client, &context.safe_id)
+                        });
+                    }
+                    if request_automatic_growth(&opening, &context.safe_id, needed, free).is_ok() {
+                        sent = import(retry_watch, &mut attachment).and_then(|mut channel| {
+                            Ok(prepared.send(&mut channel, &digest, &mut observer)?)
+                        });
+                    }
+                }
                 return match sent {
                     // The signal ended the copy at its next write (L-505).
                     Err(_) if signals.requested() => {
@@ -595,7 +617,7 @@ fn copy(
                     sent => Ok(Copied::Complete(sent?)),
                 };
             }
-            PreparedCopy::MediaImport(prepared) => prepared.send(&mut import(watch)?, &digest, &mut observer)?,
+            PreparedCopy::MediaImport(prepared) => prepared.send(&mut import(watch, &mut attachment)?, &digest, &mut observer)?,
             PreparedCopy::MediaExport(prepared) => {
                 let CopySelection::MediaExport { device, .. } = &selection else { unreachable!() };
                 // The privileged writable attachment starts only after the
@@ -839,6 +861,49 @@ fn not_writable(
             export_outcome(destination, name, operation)
         )
     })
+}
+
+/// The bytes an automatic growth must cover when a receiver refuses an import.
+fn growth_needed(
+    error: &(dyn std::error::Error + 'static),
+    bytes: u64,
+) -> Option<(u64, Option<u64>)> {
+    use oblivion_transfer::copy_protocol::DestinationFull;
+    if let Some(full) = DestinationFull::of(error) {
+        return Some((
+            full.needed,
+            full.free_mib
+                .map(|free| u64::from(free) * oblivion_host::volume::MIB),
+        ));
+    }
+    (error.to_string() == "safe_full").then_some((bytes, None))
+}
+
+/// Ask the controller to enlarge the open Safe using its cached family key.
+fn request_automatic_growth(
+    opening: &Opening,
+    safe_id: &str,
+    needed: u64,
+    free: Option<u64>,
+) -> control::Result<()> {
+    let request = oblivion_host::volume::Request::GrowAuto {
+        id: safe_id.to_owned(),
+        needed,
+        free,
+    };
+    if let Err(code) = request.validate() {
+        return Err(code.into());
+    }
+    let payload = serde_json::to_vec(&request)?;
+    let mut controller = NativeFiles(control::Client::new());
+    controller.request(Call {
+        operation: Operation::SessionStorage,
+        slot: Some(opening.slot),
+        session: None,
+        expected_session: Some(safe_id),
+        secret: &payload,
+    })?;
+    Ok(())
 }
 
 /// An import, from this computer or a USB drive, that does not fit in the Safe.

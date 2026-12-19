@@ -1,0 +1,31 @@
+[Unit]
+Description=Enlarge the mounted Safe filesystem after its vault device grew
+Requires=oblivion-vault.service
+After=oblivion-vault.service dev-virtio\x2dports-%i.device
+BindsTo=dev-virtio\x2dports-%i.device
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /usr/lib/oblivion/guest/grow.py /dev/virtio-ports/%I
+UMask=0077
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+# The mounted filesystem must stay read-write for an online resize.
+ReadWritePaths=/vault
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=128M
+TasksMax=16
+RuntimeMaxSec=1200
+TimeoutStopSec=5
+KillMode=control-group
+Restart=no
+StandardInput=null
+StandardOutput=null
+StandardError=null

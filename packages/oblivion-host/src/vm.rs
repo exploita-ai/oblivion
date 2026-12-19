@@ -1350,6 +1350,22 @@ pub fn share_port(id: &str, import: bool) -> Result<UnixStream> {
     session_port(id, if import { "share-import" } else { "share-export" })
 }
 
+/// A fresh channel for an online filesystem expansion inside the running Safe.
+pub fn grow_port(id: &str) -> Result<UnixStream> {
+    session_port(id, "grow")
+}
+
+/// Refresh the running VM's view of the enlarged vault block device. QEMU
+/// accepts the same size as a no-op, so an interrupted grow can be retried.
+pub fn resize_vault(bytes: u64) -> Result<()> {
+    qmp_arguments(
+        Role::Session,
+        "block_resize",
+        json!({"device":"vault","size":bytes}),
+    )
+    .map(drop)
+}
+
 fn session_port(id: &str, role: &str) -> Result<UnixStream> {
     require(
         id.len() == 32

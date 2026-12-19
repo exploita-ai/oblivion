@@ -31,7 +31,7 @@ fn desktop_upload_publishes_one_working_tree_and_recovers_the_same_receipt() {
             direction: Direction::Import,
             name: "gbsoftware".into(),
         };
-        let prepared =
+        let mut prepared =
             stream::PreparedUpload::prepare(&[source.0.join("project")], context, &mut || Ok(()))
                 .unwrap();
         let summary = prepared.summary().unwrap();
@@ -119,7 +119,7 @@ fn publication_preserves_even_an_existing_empty_destination_directory() {
             direction: Direction::Import,
             name: "occupied".into(),
         };
-        let prepared =
+        let mut prepared =
             stream::PreparedUpload::prepare(&[source.0.join("project")], context, &mut || Ok(()))?;
         let summary = prepared.summary()?;
         prepared.send(

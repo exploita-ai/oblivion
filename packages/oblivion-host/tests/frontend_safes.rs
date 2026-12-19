@@ -142,6 +142,50 @@ fn storage_growth_uses_a_free_maintenance_slot_and_sends_the_password_privately(
 }
 
 #[test]
+fn open_storage_growth_uses_the_active_slot_and_keeps_the_safe_open() {
+    let (fixture, listener) = Fixture::new();
+    let server = std::thread::spawn(move || {
+        loop {
+            let mut stream = accept(&listener);
+            let (request, secret) = receive(&mut stream);
+            match request.operation {
+                Operation::Status => {
+                    let mut source = state();
+                    source["open_sessions"] =
+                        serde_json::json!([{"slot":0,"id":SAFE,"mode":"agent","recovery_required":false}]);
+                    reply(&mut stream, &source.to_string(), None);
+                }
+                Operation::SessionStorage => {
+                    assert_eq!(request.slot.index(), 0);
+                    assert!(request.session.is_none());
+                    assert_eq!(request.expected_session.as_deref(), Some(SAFE));
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&secret).unwrap(),
+                        serde_json::json!({"action":"grow","id":SAFE,"mib":4096,"password":"SYNTHETIC_PASSWORD_CANARY"})
+                    );
+                    reply(&mut stream, "", None);
+                    break;
+                }
+                operation => panic!("Unexpected open-growth operation: {operation:?}"),
+            }
+        }
+    });
+    let mut terminal = RunTerminal::new(&fixture.path);
+    let command = safe::parse(&["grow", "GB", "4096"].map(String::from)).unwrap();
+    let mut output = Vec::new();
+    assert_eq!(
+        safe::execute(&mut terminal, command, &mut output).unwrap(),
+        0
+    );
+    assert_eq!(terminal.prompts, ["Safe password"]);
+    assert!(terminal.attached.is_empty());
+    assert_eq!(scope::current().index(), 0);
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("while it stays open") && !output.contains("CANARY"));
+    server.join().unwrap();
+}
+
+#[test]
 fn safe_syntax_and_capacity_are_checked_by_the_compiled_launcher_before_startup() {
     for args in [
         vec!["safe", "open"],

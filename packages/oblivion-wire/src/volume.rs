@@ -19,6 +19,14 @@ pub enum Request {
         mib: u64,
         password: Zeroizing<String>,
     },
+    /// Internal request from a file import that found its Safe full. The host
+    /// derives the new size from the current volume and uses the family
+    /// capability cached for the already open Safe; no password is sent.
+    GrowAuto {
+        id: String,
+        needed: u64,
+        free: Option<u64>,
+    },
     Discard {
         id: String,
     },
@@ -39,6 +47,15 @@ impl Request {
                 size(*mib)?;
                 if !(1..=1024).contains(&password.len()) {
                     return Err("invalid_secret_length");
+                }
+            }
+            Self::GrowAuto { id, needed, free } => {
+                identifier(id)?;
+                if !(1..=MAX_MIB * MIB).contains(needed) {
+                    return Err("invalid_session_size");
+                }
+                if free.is_some_and(|free| free > *needed) {
+                    return Err("invalid_session_size");
                 }
             }
             Self::Discard { id } => identifier(id)?,

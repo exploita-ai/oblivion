@@ -101,7 +101,7 @@ fn ready() -> (Tree, Tree) {
     // The agent creates the same name while the approved payload is in transit.
     let project = target.0.join("project");
     let sender = std::thread::spawn(move || {
-        let prepared = stream::PreparedUpload::prepare(
+        let mut prepared = stream::PreparedUpload::prepare(
             &[source.0.join("project")],
             sender_context,
             &mut || Ok(()),
@@ -146,7 +146,7 @@ fn import_mode(source: &Tree, inbox: &Tree, target: &Tree, replace: bool) -> (St
             }
             result.map(|_| ()).map_err(|error| error.to_string())
         });
-        let prepared = stream::PreparedUpload::prepare(
+        let mut prepared = stream::PreparedUpload::prepare(
             &[source.0.join("project")],
             context.clone(),
             &mut || Ok(()),
@@ -1139,4 +1139,32 @@ fn the_next_export_counts_a_discarded_export_apart_from_unfinished_ones() {
         b"original"
     );
     assert!(!inbox.exists());
+}
+
+#[test]
+fn a_refusal_before_staging_allows_retrying_the_same_reviewed_operation() {
+    // Automatic Safe growth retries the import with the ID the person
+    // reviewed. The receiver's space refusal leaves only its context record.
+    let inbox = Tree::new();
+    let target = Tree::new();
+    let reviewed = context(Direction::Import);
+    stream::operations::begin(&inbox.0, &target.0, &reviewed).unwrap();
+    let records = inbox.0.join("operations").join(ID);
+    assert_eq!(fs::read_dir(&records).unwrap().count(), 1);
+    stream::operations::begin(&inbox.0, &target.0, &reviewed).unwrap();
+
+    let changed = Context {
+        name: "another".into(),
+        ..reviewed.clone()
+    };
+    assert!(stream::operations::begin(&inbox.0, &target.0, &changed).is_err());
+
+    // Once staging exists, the same ID is never accepted again.
+    fs::create_dir(inbox.0.join(ID)).unwrap();
+    assert!(stream::operations::begin(&inbox.0, &target.0, &reviewed).is_err());
+    fs::remove_dir(inbox.0.join(ID)).unwrap();
+
+    // A discarded record is final even though its operation directory is small.
+    fs::write(records.join("discarded"), b"").unwrap();
+    assert!(stream::operations::begin(&inbox.0, &target.0, &reviewed).is_err());
 }

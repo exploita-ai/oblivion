@@ -1385,6 +1385,9 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 oblivion_host::volume::Request::Grow { id, mib, password } => {
                     config.grow(&id, mib, password.as_bytes())
                 }
+                oblivion_host::volume::Request::GrowAuto { id, needed, free } => {
+                    config.grow_auto(&id, needed, free)
+                }
                 oblivion_host::volume::Request::Discard { id } => discard_growth(&id),
                 oblivion_host::volume::Request::Usage {} => {
                     let response = session_admin(oblivion_host::safe_admin::Command::Usage {})?;
@@ -2905,6 +2908,104 @@ impl Config {
     }
 
     fn grow(&self, id: &str, mib: u64, secret: &[u8]) -> Result<()> {
+        validate_id(id)?;
+        if let Some((open, _)) = session_info()? {
+            require(open == id, "session_changed")?;
+            return self.grow_online(id, Some(secret), |current, available| {
+                oblivion_host::volume::online_growth(current, mib, available).map_err(Error)
+            });
+        }
+        self.grow_closed(id, mib, secret)
+    }
+
+    fn grow_auto(&self, id: &str, needed: u64, free: Option<u64>) -> Result<()> {
+        validate_id(id)?;
+        self.grow_online(id, None, |current, available| {
+            let target =
+                oblivion_host::volume::automatic_growth(current, needed, free).map_err(Error)?;
+            oblivion_host::volume::online_target(current, target, available).map_err(Error)
+        })
+    }
+
+    /// Expand a Safe while its VM and agents keep running. The LUKS2 file is
+    /// extended in place, the mapping and QEMU's vault device are resized, and
+    /// the mounted filesystem is enlarged online through the root guest port.
+    fn grow_online(
+        &self,
+        id: &str,
+        secret: Option<&[u8]>,
+        target_for: impl FnOnce(u64, u64) -> Result<u64>,
+    ) -> Result<()> {
+        let (open, mode) = session_info()?.ok_or(Error("session_not_open"))?;
+        require(open == id, "session_changed")?;
+        require(matches!(mode.as_str(), "documents" | "agent"), "session_not_open")?;
+        require(!recovery_required()?, "recovery_required")?;
+        require(
+            mount_mode()? == MountMode::ReadWrite && mapping_open("oblivion-general")?,
+            "general_not_writable",
+        )?;
+        require(!ephemeral_session()?, "session_growth_unavailable")?;
+        require(!crate::vm::stopped()?, "session_not_open")?;
+        crate::family_rotation_host::require_available(id)?;
+        crate::backup_host::require_safe_available(id)?;
+        let path = persistent_safe_path(id)?;
+        require(
+            !path
+                .with_extension("growing")
+                .try_exists()
+                .map_err(|_| Error("image_check_failed"))?,
+            "pending_session_growth",
+        )?;
+        let file = trusted_volume(&path)?;
+        let current = file
+            .metadata()
+            .map_err(|_| Error("metadata_failed"))?
+            .len();
+        let available = available_bytes()?;
+        let target = target_for(current, available)?;
+        let vm = self.vm.as_ref().ok_or(Error("vm_not_configured"))?;
+        vm.validate()?;
+        // Reject a bad password or missing family capability before extending.
+        let credential = self.growth_credential(&path, id, secret)?;
+        extend_volume(&file, current, target)?;
+        crypt_resize("oblivion-session", credential.key.as_ref())?;
+        let device = block_device_bytes(&scope::path(SESSION))?;
+        require(
+            oblivion_host::volume::resized(target, device, device),
+            "session_resize_failed",
+        )?;
+        resize_mounted_session(target, device)
+    }
+
+    fn growth_credential(
+        &self,
+        path: &Path,
+        id: &str,
+        secret: Option<&[u8]>,
+    ) -> Result<SafeCredential> {
+        if let Some(secret) = secret {
+            self.admit_family()?;
+            return safe_credential(path, Some(id), secret);
+        }
+        // Automatic growth runs inside the authorized worker of the open Safe:
+        // the daemon supplies only that slot's cached capability for this ID.
+        let capability =
+            crate::ipc::authorized_family(id)?.ok_or(Error("family_not_authorized"))?;
+        let token = safe_family_token(path)?;
+        crate::family_rotation_host::require_family_available(token.descriptor.family_id())?;
+        require(
+            token.safe_id == id && token.descriptor.family_id() == capability.family_id(),
+            "safe_identity_mismatch",
+        )?;
+        let key = family::credential_for_safe(&capability, &token.safe_id).map_err(Error)?;
+        Ok(SafeCredential {
+            token,
+            capability,
+            key,
+        })
+    }
+
+    fn grow_closed(&self, id: &str, mib: u64, secret: &[u8]) -> Result<()> {
         let mut original = closed_session_file(id)?;
         let current = original
             .metadata()
@@ -4717,6 +4818,128 @@ mod agent_safe_tests {
         assert!(!inherited.exists());
         remove_child_network(&inherited).unwrap_or_else(|error| panic!("{}", error.0));
     }
+}
+
+fn trusted_volume(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| Error("file_unavailable"))?;
+    let meta = file.metadata().map_err(|_| Error("metadata_failed"))?;
+    require(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0 && meta.nlink() == 1,
+        "unsafe_file",
+    )?;
+    Ok(file)
+}
+
+fn extend_volume(file: &File, current: u64, target: u64) -> Result<()> {
+    let allocation = if target > current {
+        file.set_len(target)
+            .map_err(|_| Error("growth_extension_failed"))?;
+        let result = unsafe {
+            libc::posix_fallocate(
+                file.as_raw_fd(),
+                current as libc::off_t,
+                (target - current) as libc::off_t,
+            )
+        };
+        if result != 0 {
+            // The mapping has not been resized yet: the original length is
+            // safe to restore when allocating the tail fails.
+            let _ = file.set_len(current);
+            let _ = file.sync_all();
+        }
+        result
+    } else {
+        // Only missing blocks are allocated. Existing ciphertext is untouched.
+        unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, target as libc::off_t) }
+    };
+    if allocation != 0 {
+        return Err(Error(if matches!(allocation, libc::ENOSPC | libc::EDQUOT) {
+            "insufficient_growth_space"
+        } else {
+            "growth_extension_failed"
+        }));
+    }
+    file.sync_all().map_err(|_| Error("sync_failed"))
+}
+
+fn crypt_resize(name: &str, secret: &[u8]) -> Result<()> {
+    let scoped = if name == "oblivion-session" {
+        scope::current().mapping(name)
+    } else {
+        name.to_owned()
+    };
+    run(
+        "/usr/sbin/cryptsetup",
+        &[
+            "resize",
+            "--disable-external-tokens",
+            "--key-file",
+            "-",
+            scoped.as_str(),
+        ],
+        Some(secret),
+    )
+    .map_err(|_| Error("session_resize_mapping_failed"))
+}
+
+fn block_device_bytes(path: &str) -> Result<u64> {
+    let file = File::open(path).map_err(|_| Error("session_resize_mapping_failed"))?;
+    let mut bytes = 0u64;
+    require(
+        unsafe { libc::ioctl(file.as_raw_fd(), 0x8008_1272, &mut bytes) } == 0,
+        "session_resize_mapping_failed",
+    )?;
+    Ok(bytes)
+}
+
+fn resize_mounted_session(target: u64, device: u64) -> Result<()> {
+    let id = random_id()?;
+    let result = (|| -> Result<()> {
+        let stream = crate::vm::grow_port(&id)?;
+        let mut channel =
+            oblivion_host::channel::Channel::new(&stream, Duration::from_secs(1200));
+        let mut ready = [0u8; 5];
+        channel
+            .read_exact(&mut ready)
+            .map_err(|_| Error("session_resize_failed"))?;
+        require(&ready == b"OBG1\n", "session_resize_failed")?;
+        // Refresh QEMU's block device before telling the guest its new size.
+        crate::vm::resize_vault(device)?;
+        let mut request = [0u8; 9];
+        request[0] = b'G';
+        request[1..].copy_from_slice(&device.to_be_bytes());
+        channel
+            .write_all(&request)
+            .map_err(|_| Error("session_resize_failed"))?;
+        let mut report = [0u8; 16];
+        channel
+            .read_exact(&mut report)
+            .map_err(|_| Error("session_resize_failed"))?;
+        let reported = u64::from_be_bytes(report[..8].try_into().unwrap());
+        let filesystem = u64::from_be_bytes(report[8..].try_into().unwrap());
+        // grow.py reports which step failed in place of the sizes.
+        if reported == 0 {
+            return Err(Error(match filesystem {
+                2 => "session_filesystem_resize_failed",
+                4 => "session_resize_incomplete",
+                _ => "session_resize_failed",
+            }));
+        }
+        require(
+            reported == device
+                && oblivion_host::volume::resized(target, reported, filesystem),
+            "session_resize_failed",
+        )?;
+        Ok(())
+    })();
+    let cleanup = crate::vm::remove_copy_port(&id);
+    result?;
+    cleanup
 }
 
 fn crypt_open(path: &Path, name: &str, secret: &[u8], readonly: bool) -> Result<()> {

@@ -51,7 +51,7 @@ fn grammar_validates_complete_names_and_capacity_before_runtime() {
                 .err()
                 .unwrap()
                 .to_string(),
-            "Choose the new size in MiB, from 128 to 1048576 and larger than the Safe is now."
+            "Choose the new size in MiB, from 128 to 1048576."
         );
     }
 }
@@ -355,6 +355,36 @@ fn safe_names_match_in_either_unicode_spelling_and_are_saved_in_one() {
 }
 
 #[test]
+fn grow_uses_the_active_slot_and_expected_session_while_the_safe_stays_open() {
+    let value = active();
+    let mut runtime = Runtime::new(vec![
+        status(&value),
+        status(&value),
+        response(Operation::SessionStorage, ""),
+    ]);
+    let mut output = Vec::new();
+    safe::execute(&mut runtime, command(&["grow", "GB", "2048"]), &mut output).unwrap();
+    runtime.finished();
+    assert_eq!(runtime.events, ["password:Safe password"]);
+    let request = &runtime.sent[2];
+    assert_eq!(request.slot, Some(1));
+    assert_eq!(request.expected.as_deref(), Some(ID));
+    assert!(request.session.is_none());
+    let request = serde_json::from_slice::<oblivion_wire::volume::Request>(&request.body).unwrap();
+    request.validate().unwrap();
+    let oblivion_wire::volume::Request::Grow { id, mib, password } = request else {
+        panic!("expected grow")
+    };
+    assert_eq!(id, ID);
+    assert_eq!(mib, 2048);
+    assert_eq!(&*password, "synthetic unlock password");
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Making the Safe larger while it stays open. Files and agents keep running.\nSafe storage is now 2048 MiB.\n"
+    );
+}
+
+#[test]
 fn grow_reserves_a_free_maintenance_slot_and_sends_the_shared_closed_target_request() {
     let mut value = closed();
     value["open_sessions"] =
@@ -469,8 +499,13 @@ fn grow_rejects_ineligible_storage_and_exhausted_slots_before_password_entry() {
         {"slot":0,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","mode":"agent","recovery_required":false},
         {"slot":1,"id":"cccccccccccccccccccccccccccccccc","mode":"agent","recovery_required":false}
     ]);
+    let mut starting = active();
+    starting["open_sessions"][0]["mode"] = json!("starting");
     for (value, message) in [
-        (active(), "Close the Safe before increasing its storage"),
+        (
+            starting,
+            "Wait until the Safe has finished opening, then increase its storage.",
+        ),
         (
             readonly,
             "Safes can grow only while Oblivion is unlocked normally, not in RAM-only or read-only mode.",

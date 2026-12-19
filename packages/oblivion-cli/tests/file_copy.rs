@@ -445,12 +445,12 @@ fn an_import_that_does_not_fit_says_what_it_needs_what_is_free_and_how_to_make_r
     };
     assert_eq!(
         import_does_not_fit(full(Some(312)).as_ref(), "qa-l-b", || false).unwrap(),
-        "These files need 477 MiB and the Safe has 312 MiB free. Nothing was copied. Delete files in the Safe, or close it and make it larger with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
+        "These files need 477 MiB and the Safe has 312 MiB free. Nothing was copied. Delete files in the Safe, or make it larger while it stays open with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
     );
     // A Safe image that does not report its free space yet.
     assert_eq!(
         import_does_not_fit(full(None).as_ref(), "qa-l-b", || false).unwrap(),
-        "These files need 477 MiB, more than the Safe has free. Nothing was copied. Delete files in the Safe, or close it and make it larger with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
+        "These files need 477 MiB, more than the Safe has free. Nothing was copied. Delete files in the Safe, or make it larger while it stays open with oblivion safe grow qa-l-b MIB. (insufficient_destination_space)"
     );
     assert_eq!(
         import_does_not_fit(full(Some(312)).as_ref(), "temp", || true).unwrap(),
@@ -460,7 +460,7 @@ fn an_import_that_does_not_fit_says_what_it_needs_what_is_free_and_how_to_make_r
     let filled: Box<dyn std::error::Error> = std::io::Error::other("safe_full").into();
     assert_eq!(
         import_does_not_fit(filled.as_ref(), "my safe", || false).unwrap(),
-        "This Safe is full. Nothing was copied. Delete files in it, or close it and make it larger with oblivion safe grow SAFE MIB. (safe_full)"
+        "This Safe is full. Nothing was copied. Delete files in it, or make it larger while it stays open with oblivion safe grow SAFE MIB. (safe_full)"
     );
     assert!(
         import_does_not_fit(filled.as_ref(), "temp", || true)

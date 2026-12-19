@@ -14,6 +14,57 @@ pub fn growth(current: u64, mib: u64, available: u64) -> Result<u64, &'static st
     Ok(target)
 }
 
+/// An open Safe grows in place: only the new tail needs archive space. The
+/// same target is allowed so a retry can finish an interrupted expansion.
+pub fn online_growth(current: u64, mib: u64, available: u64) -> Result<u64, &'static str> {
+    online_target(current, size(mib)?, available)
+}
+
+pub fn online_target(current: u64, target: u64, available: u64) -> Result<u64, &'static str> {
+    if target < current {
+        return Err("session_growth_only");
+    }
+    let extension = target - current;
+    if available < extension.saturating_add(RESERVE_BYTES) {
+        return Err("insufficient_growth_space");
+    }
+    Ok(target)
+}
+
+/// Automatic growth for an import that does not fit an open Safe. It covers
+/// the missing bytes plus a fixed headroom for filesystem metadata and rounds
+/// the total to 128 MiB steps, always adding at least one step.
+pub fn automatic_growth(current: u64, needed: u64, free: Option<u64>) -> Result<u64, &'static str> {
+    if !(1..=MAX_MIB * MIB).contains(&needed) {
+        return Err("invalid_session_size");
+    }
+    let missing = match free {
+        Some(free) if free <= needed => needed - free,
+        Some(_) => return Err("invalid_session_size"),
+        None => needed,
+    };
+    const STEP: u64 = 128 * MIB;
+    const HEADROOM: u64 = RESERVE_BYTES;
+    let minimum = current
+        .checked_add(missing)
+        .and_then(|value| value.checked_add(HEADROOM))
+        .ok_or("invalid_session_size")?;
+    let rounded = minimum
+        .checked_add(STEP - 1)
+        .ok_or("invalid_session_size")?
+        / STEP
+        * STEP;
+    let target = rounded.max(
+        current
+            .checked_add(STEP)
+            .ok_or("invalid_session_size")?,
+    );
+    if target > MAX_MIB * MIB {
+        return Err("session_growth_limit");
+    }
+    Ok(target)
+}
+
 pub fn resized(target: u64, device: u64, filesystem: u64) -> bool {
     // LUKS2 reserves its header. resize2fs leaves out a last block group too
     // small for its own tables: resize.py accepts exactly that gap, which

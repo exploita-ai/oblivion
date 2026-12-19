@@ -17,6 +17,7 @@ chmod 0644 /etc/profile.d/oblivion-safe.sh
 cp /usr/lib/oblivion/guest/oblivion-safe-tools.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-file@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-safe-admin@.service /etc/systemd/system/
+cp /usr/lib/oblivion/guest/oblivion-grow@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-share-export@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-share-import@.service /etc/systemd/system/
 cp /usr/lib/oblivion/guest/oblivion-resize.service /etc/systemd/system/
@@ -43,6 +44,7 @@ printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.agent.*", OWNER=
 # Bind each file service to its unique channel, not the recycled kernel slot.
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.file.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-file@$attr{name}.service"' > /etc/udev/rules.d/75-oblivion-file.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.admin.*", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-safe-admin@$attr{name}.service"' > /etc/udev/rules.d/76-oblivion-safe-admin.rules
+printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.grow.*", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-grow@$attr{name}.service"' > /etc/udev/rules.d/78-oblivion-grow.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.share-export.*", OWNER="1000", GROUP="1000", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-share-export@%k.service"' > /etc/udev/rules.d/77-oblivion-share.rules
 printf '%s\n' 'SUBSYSTEM=="virtio-ports", ATTR{name}=="oblivion.share-import.*", OWNER="root", GROUP="root", MODE="0600", TAG+="systemd", ENV{SYSTEMD_WANTS}="oblivion-share-import@%k.service"' >> /etc/udev/rules.d/77-oblivion-share.rules
 printf '/dev/vdb /vault ext4 nodev,nosuid,noatime 0 0\n' >> /etc/fstab

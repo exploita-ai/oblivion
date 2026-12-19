@@ -73,8 +73,10 @@ impl PreparedUpload {
         &self.plan
     }
 
+    /// The prepared selection can be sent again after a receiver refuses it
+    /// for space: files are reopened and verified against the reviewed hashes.
     pub fn send(
-        mut self,
+        &mut self,
         channel: &mut Channel,
         approved_digest: &str,
         observer: &mut dyn FnMut(Phase, u64) -> io::Result<()>,

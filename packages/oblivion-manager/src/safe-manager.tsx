@@ -146,11 +146,14 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       : undefined
   }
   // A size that is not larger is refused here, before the password is asked.
+  // An open Safe accepts its current size so an interrupted grow can finish.
   const growProblem = (value: string) => {
     const current = safe() ? state()?.session_sizes?.[safe()!] : undefined
     const mib = current === undefined ? undefined : Math.floor(current / 1024 ** 2)
+    const opened = active().some((entry) => entry.id === safe())
     return !/^\d+$/.test(value) || Number(value) < 512 ? "Enter a capacity of at least 512 MiB."
-      : mib !== undefined && Number(value) <= mib ? `Choose more than ${mib} MiB: a Safe can only grow.`
+      : mib !== undefined && (opened ? Number(value) < mib : Number(value) <= mib)
+        ? opened ? `Choose at least ${mib} MiB: a Safe can only grow.` : `Choose more than ${mib} MiB: a Safe can only grow.`
       : undefined
   }
   const selectedOpen = () => active().find((opened) => opened.id === safe())
@@ -485,7 +488,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     if (page() === "settings") return [...(safe() ? [
       { name: "Network", description: `Change ${safeTitle()}'s gateway policy and inspect its verified route.`, action: "Open network settings", run: () => section("network") },
       { name: "Rename Safe", description: "Change this Safe's title while preserving its files and conversations.", action: "Rename", run: () => section("rename") },
-      { name: "Increase storage", description: "Increase the encrypted capacity of a closed Safe. This requires its password.", disabled: selectedOpen() ? "Close this Safe before increasing its storage." : undefined, action: "Increase storage", run: () => section("grow") },
+      { name: "Increase storage", description: "Increase the encrypted capacity of a Safe. While it stays open, files and agents keep running. This requires its password.", action: "Increase storage", run: () => section("grow") },
     ] : []),
       { name: "Automatic lock", description: "Set inactivity timers for every Safe and Oblivion. Only human input keeps work open.", action: "Configure automatic lock", run: () => section("idle") },
       { name: "Personal backups", description: "Back up a complete closed Safe, including saved logins, or restore its original encrypted volume. Inspect interrupted transfers separately from Share.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
@@ -653,7 +656,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
           const alreadyOpen = args[0] === "safe" && args[1] === "open" && (props.overlay || selectedOpen())
           return await execute(alreadyOpen ? [...args, "--already-open"] : args, undefined, false) === 0
         }} back={() => props.overlay ? void leave() : section("safes")} />}</Show>
-      <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? nameProblem(value, safe()) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
+      <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: page() === "grow" && selectedOpen() ? `${safeTitle()} · expands while the Safe stays open` : safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? nameProblem(value, safe()) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
       <Show when={vanished() && ["network", "files", "rename", "grow"].includes(page())}><FormView form={{ title: `Safe ${context()!.slice(0, 8)} is not available`, description: `${gone()}\nNothing on this page can act on another Safe.`, fields: [], submit: "Back to Safes", run: async () => {} }}
         cancel={() => section("safes")} submit={() => section("safes")} /></Show>
       <Show when={vanished() && ["password", "backups"].includes(page())}><text flexShrink={0} fg={theme.feedback.warning}>{gone()}</text></Show>

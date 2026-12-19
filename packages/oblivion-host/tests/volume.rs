@@ -1,4 +1,7 @@
-use oblivion_host::volume::{MIB, Request, Usage, growth, resized, size};
+use oblivion_host::volume::{
+    MAX_MIB, MIB, Request, Usage, automatic_growth, growth, online_growth, online_target,
+    resized, size,
+};
 
 #[test]
 fn capacity_requires_reserved_replacement_space_and_never_shrinks() {
@@ -9,6 +12,33 @@ fn capacity_requires_reserved_replacement_space_and_never_shrinks() {
     assert!(growth(512 * MIB, 256, 10_000 * MIB).is_err());
     assert!(growth(512 * MIB, 2048, 2048 * MIB).is_err());
     assert_eq!(growth(512 * MIB, 2048, 2112 * MIB).unwrap(), 2048 * MIB);
+}
+
+#[test]
+fn open_growth_needs_only_the_new_tail_and_allows_completion_retry() {
+    assert_eq!(online_growth(512 * MIB, 1024, 576 * MIB).unwrap(), 1024 * MIB);
+    assert!(online_growth(512 * MIB, 1024, 575 * MIB).is_err());
+    assert_eq!(online_growth(512 * MIB, 512, 64 * MIB).unwrap(), 512 * MIB);
+    assert!(online_growth(512 * MIB, 256, 10_000 * MIB).is_err());
+    assert_eq!(online_target(600 * MIB, 640 * MIB, 104 * MIB).unwrap(), 640 * MIB);
+    assert!(online_target(600 * MIB, 640 * MIB, 103 * MIB).is_err());
+}
+
+#[test]
+fn automatic_growth_covers_missing_bytes_with_headroom_and_128_mib_steps() {
+    // 512 + 300 + 64 = 876 -> 896 MiB; only the new tail and reserve are needed.
+    let target = automatic_growth(512 * MIB, 300 * MIB, None).unwrap();
+    assert_eq!(target, 896 * MIB);
+    assert_eq!(online_target(512 * MIB, target, (target - 512 * MIB) + 64 * MIB).unwrap(), target);
+    assert!(online_target(512 * MIB, target, (target - 512 * MIB) + 63 * MIB).is_err());
+    // Named free space: 300 - 220 = 80 missing -> 512 + 80 + 64 = 656 -> 768.
+    assert_eq!(automatic_growth(512 * MIB, 300 * MIB, Some(220 * MIB)).unwrap(), 768 * MIB);
+    // Always at least one full step, even for a one-byte deficit.
+    assert_eq!(automatic_growth(512 * MIB, 1, Some(0)).unwrap(), 640 * MIB);
+    assert_eq!(automatic_growth(600 * MIB, 10, None).unwrap(), 768 * MIB);
+    assert!(automatic_growth(512 * MIB, 0, None).is_err());
+    assert!(automatic_growth(512 * MIB, 1, Some(2)).is_err());
+    assert!(automatic_growth(MAX_MIB * MIB, 1, None).is_err());
 }
 
 #[test]
@@ -28,6 +58,28 @@ fn storage_requests_reject_paths_and_never_expose_secrets_in_debug() {
     )
     .unwrap();
     assert!(request.validate().is_ok());
+    for json in [
+        r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":1048576,"free":null}"#,
+        r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":1048576,"free":0}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert!(request.validate().is_ok());
+    }
+    for json in [
+        r#"{"action":"grow-auto","id":"../vault","needed":1048576,"free":null}"#,
+        r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":0,"free":null}"#,
+        r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":1099511627777,"free":null}"#,
+        r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":1048576,"free":1048577}"#,
+    ] {
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert!(request.validate().is_err());
+    }
+    assert!(
+        serde_json::from_str::<Request>(
+            r#"{"action":"grow-auto","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","needed":1048576,"free":null,"password":"x"}"#
+        )
+        .is_err()
+    );
 }
 
 #[test]

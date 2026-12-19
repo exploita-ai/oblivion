@@ -47,7 +47,37 @@ pub(super) fn begin_at(root: &Directory, target: &Directory, context: &Context) 
         Err(error) => return Err(error),
     };
     operations.require_private()?;
-    let operation = operations.create_directory(&context.id)?;
+    let operation = match operations.create_directory(&context.id) {
+        Ok(value) => value,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            // A receiver refusal before any staging, such as too little free
+            // space, leaves only the context record. The reviewed operation
+            // may retry with the same ID after the Safe grows. Once staging,
+            // publication, recovery or discard exists, the ID stays refused.
+            let retryable = (|| -> io::Result<bool> {
+                let existing = operations.directory(&context.id)?;
+                existing.require_private()?;
+                let names = existing.names(4)?;
+                if names.len() != 1 || names[0] != "context.json" {
+                    return Ok(false);
+                }
+                let record: Record = read(&existing, "context.json", 8192)?;
+                Ok(record.version == 1
+                    && record.context.id == context.id
+                    && record.context.safe_id == context.safe_id
+                    && record.context.opening == context.opening
+                    && record.context.direction == context.direction
+                    && record.context.name == context.name
+                    && record.target == target
+                    && optional(root.directory(&context.id))?.is_none())
+            })();
+            if matches!(retryable, Ok(true)) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     let record = Record {
         version: 1,
         context: context.clone(),

@@ -48,7 +48,7 @@ impl Action {
             Self::Grow { name, mib } => {
                 session_title::validate(name)?;
                 volume::size(*mib).map_err(|_| {
-                    "Choose the new size in MiB, from 128 to 1048576 and larger than the Safe is now."
+                    "Choose the new size in MiB, from 128 to 1048576."
                 })?;
             }
         }
@@ -255,43 +255,79 @@ pub fn execute<R: run::Runtime>(
             if !state.sessions.contains(&id) {
                 return Err("Safe storage growth requires writable persistent storage".into());
             }
-            if active.is_some() {
-                return Err("Close the Safe before increasing its storage".into());
-            }
+            // An open Safe grows in place while its files and agents keep
+            // running. A closed Safe uses a free maintenance slot and an
+            // enlarged copy, so the original stays intact until verified.
+            let online = match active {
+                Some(safe) if matches!(safe.mode.as_deref(), Some("documents" | "agent")) => {
+                    Some(safe)
+                }
+                Some(_) => {
+                    return Err(
+                        "Wait until the Safe has finished opening, then increase its storage."
+                            .into(),
+                    )
+                }
+                None => None,
+            };
+            let target = mib.saturating_mul(volume::MIB);
             // Said before the password: the controller refuses it only after.
-            if let Some(current) = state.session_sizes.get(&id)
-                && mib.saturating_mul(volume::MIB) <= *current
-            {
-                return Err(format!(
-                    "Safe {} already holds {} MiB. Choose more than {} MiB. Nothing was changed. (session_growth_only)",
-                    state.shown_name(&id),
-                    current / volume::MIB,
-                    current / volume::MIB
-                )
-                .into());
-            }
-            // Growing writes an enlarged copy and keeps the original until the
-            // copy is verified, so the archive needs the whole new size free.
-            if let Some(available) = state.available_bytes {
-                let needed = mib
-                    .saturating_mul(volume::MIB)
-                    .saturating_add(volume::RESERVE_BYTES);
-                if available < needed {
+            if let Some(current) = state.session_sizes.get(&id) {
+                let too_small = if online.is_some() {
+                    target < *current
+                } else {
+                    target <= *current
+                };
+                if too_small {
+                    let relation = if online.is_some() { "at least" } else { "more than" };
                     return Err(format!(
-                        "Growing this Safe to {mib} MiB needs {} MiB free in the encrypted archive, because Oblivion keeps the old copy until the new one is checked, and {} MiB are free. Nothing was changed. Delete a Safe you no longer need, or choose a smaller size.",
-                        needed / volume::MIB,
-                        available / volume::MIB
+                        "Safe {} already holds {} MiB. Choose {} {} MiB. Nothing was changed. (session_growth_only)",
+                        state.shown_name(&id),
+                        current / volume::MIB,
+                        relation,
+                        current / volume::MIB
                     )
                     .into());
                 }
             }
-            // The Linux worker temporarily owns this slot's mapper and resize
-            // VM. A closed target must not reuse another Safe's active slot.
-            let slot = run::free_slot(runtime, &state)?;
+            if let Some(available) = state.available_bytes {
+                if online.is_some() {
+                    let current = state.session_sizes.get(&id).copied().unwrap_or(0);
+                    let needed = target
+                        .saturating_sub(current)
+                        .saturating_add(volume::RESERVE_BYTES);
+                    if available < needed {
+                        return Err(format!(
+                            "Growing this Safe to {mib} MiB needs {} MiB free in the encrypted archive while it stays open, and {} MiB are free. Nothing was changed. Delete a Safe you no longer need, or choose a smaller size.",
+                            needed / volume::MIB,
+                            available / volume::MIB
+                        )
+                        .into());
+                    }
+                } else {
+                    // Growing writes an enlarged copy and keeps the original
+                    // until the copy is verified, so the whole new size is needed.
+                    let needed = target.saturating_add(volume::RESERVE_BYTES);
+                    if available < needed {
+                        return Err(format!(
+                            "Growing this Safe to {mib} MiB needs {} MiB free in the encrypted archive, because Oblivion keeps the old copy until the new one is checked, and {} MiB are free. Nothing was changed. Delete a Safe you no longer need, or choose a smaller size.",
+                            needed / volume::MIB,
+                            available / volume::MIB
+                        )
+                        .into());
+                    }
+                }
+            }
+            let slot = match online {
+                Some(safe) => safe.slot,
+                // The Linux worker temporarily owns this slot's mapper and
+                // resize VM. A closed target must not reuse an active slot.
+                None => run::free_slot(runtime, &state)?,
+            };
             let secret = runtime.password("Safe password")?;
             let password = std::str::from_utf8(&secret).map_err(|_| "invalid_secret_encoding")?;
             let request = volume::Request::Grow {
-                id,
+                id: id.clone(),
                 mib,
                 password: Zeroizing::new(password.to_owned()),
             };
@@ -299,12 +335,22 @@ pub fn execute<R: run::Runtime>(
             let payload = Zeroizing::new(
                 serde_json::to_vec(&request).map_err(|_| "invalid_storage_request")?,
             );
-            writeln!(diagnostics, "Checking the Safe, then making it larger. This takes about a minute.")?;
+            if online.is_some() {
+                writeln!(
+                    diagnostics,
+                    "Making the Safe larger while it stays open. Files and agents keep running."
+                )?;
+            } else {
+                writeln!(
+                    diagnostics,
+                    "Checking the Safe, then making it larger. This takes about a minute."
+                )?;
+            }
             runtime.request(Call {
                 operation: Operation::SessionStorage,
                 slot: Some(slot),
                 session: None,
-                expected_session: None,
+                expected_session: online.map(|_| id.as_str()),
                 secret: &payload,
             })?;
             writeln!(diagnostics, "Safe storage is now {mib} MiB.")?;
