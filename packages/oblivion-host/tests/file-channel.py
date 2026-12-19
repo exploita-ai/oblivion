@@ -26,6 +26,7 @@ class NativeFiles(unittest.TestCase):
             request = {"operation": operation, "id": "a" * 32, "safe_id": "b" * 32, "opening": "c" * 32}
             if operation == "import":
                 request["name"] = "project città"
+                request["replace"] = False
             command, metadata = self.request(request)
             self.assertEqual(command, ["/usr/bin/oblivion-copy", "native-files", "/vault/home/.oblivion-file-staging", "/vault/workspace", "3600000"])
             self.assertEqual(json.loads(metadata), request)
@@ -51,6 +52,14 @@ class NativeFiles(unittest.TestCase):
                         {**request, "operation": "import", "name": "../outside"}, {**request, "operation": "import", "name": ""}):
             with self.assertRaises(ValueError):
                 self.request(invalid)
+        request = {"operation": "import", "id": "a" * 32, "safe_id": "b" * 32, "opening": "c" * 32, "name": "note", "replace": True}
+        command, metadata = self.request(request)
+        self.assertEqual(json.loads(metadata), request)
+        for replace in ("yes", 1, None):
+            with self.assertRaises(ValueError):
+                self.request({**request, "replace": replace})
+        with self.assertRaises(ValueError):
+            self.request({key: value for key, value in request.items() if key != "replace"})
 
     def test_export_retains_only_explicit_guest_roots(self):
         command, metadata = self.request({"operation": "export"})

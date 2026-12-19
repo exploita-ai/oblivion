@@ -48,13 +48,15 @@ def command(fd):
             raise ValueError("invalid_file_request")
         return (["/usr/bin/oblivion-copy", "native-files", "/vault/home/.oblivion-file-staging", "/vault/workspace", "3600000"], json.dumps(value).encode())
     if operation in ("import", "status", "recover", "discard"):
-        expected = {"operation", "id", "safe_id", "opening"} | ({"name"} if operation == "import" else set())
+        expected = {"operation", "id", "safe_id", "opening"} | ({"name", "replace"} if operation == "import" else set())
         if set(value) != expected or any(not isinstance(value[key], str) or not re.fullmatch(r"[0-9a-f]{32}", value[key]) for key in ("id", "safe_id", "opening")):
             raise ValueError("invalid_file_request")
         if operation == "import":
             name = value["name"]
             if not isinstance(name, str) or not name or len(name.encode()) > 255 or any(char in name for char in "/\\\0") or name in (".", ".."):
                 raise ValueError("invalid_import_name")
+            if type(value["replace"]) is not bool:
+                raise ValueError("invalid_file_request")
         return (["/usr/bin/oblivion-copy", "native-files", "/vault/home/.oblivion-file-staging", "/vault/workspace", "3600000"], json.dumps(value).encode())
     if operation == "export" and set(value) == {"operation"}:
         return (["/usr/bin/oblivion-copy", "documents", "/vault", "3600000"], None)
