@@ -77,13 +77,13 @@ class NativeRuntime(unittest.TestCase):
 
     def test_runtime_defaults_fit_many_safes_in_the_archive_and_controller(self):
         defaults = json.loads((HOST.parents[2] / "script/oblivion/live-controller.json").read_text())
-        for size, general in ((16 * 1024**3, 15872), (13_107_200_000, 11988)):
+        for size, general, fresh in ((16 * 1024**3, 15872, 30), (13_107_200_000, 11988, 23)):
             config = prepare.runtime_config(json.loads(json.dumps(defaults)), size, Path("/var/lib/oblivion"))
-            self.assertEqual(config["session_mib"], 1024)
+            self.assertEqual(config["session_mib"], 512)
             self.assertEqual(config["ephemeral_mib"], 512)
             self.assertEqual(config["general_mib"], general)
-            # Ten fresh 1 GiB Safes fit the archive with its 64 MiB reserve.
-            self.assertGreaterEqual(general * 1024**2, 10 * 1024**3 + 64 * 1024**2)
+            # Fresh 512 MiB Safes fit the archive with its 64 MiB reserve.
+            self.assertGreaterEqual(general * 1024**2, fresh * 512 * 1024**2 + 64 * 1024**2)
             self.assertEqual(config["vm"]["memory_mib"], 2048)
             self.assertEqual(config["vm"]["dynamic_memory"], {
                 "enabled": True, "documents_keep_mib": 1024, "free_page_reporting": True,
