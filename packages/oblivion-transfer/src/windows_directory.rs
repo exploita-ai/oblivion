@@ -503,13 +503,37 @@ impl Directory {
         self.rename_file_exclusive(&file, destination, to)
     }
 
+    pub fn move_replace_file(
+        &self,
+        from: &str,
+        destination: &Self,
+        to: &str,
+        expected: &FileIdentity,
+    ) -> io::Result<()> {
+        component(to)?;
+        let file = self.child(
+            from,
+            FILE_READ_ATTRIBUTES | DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            false,
+        )?;
+        require(expected.matches(&file)?, "publication_changed")?;
+        self.rename_file(&file, destination, to, true)
+    }
+
     fn rename_file_exclusive(&self, file: &File, destination: &Self, to: &str) -> io::Result<()> {
+        self.rename_file(file, destination, to, false)
+    }
+
+    fn rename_file(&self, file: &File, destination: &Self, to: &str, replace: bool) -> io::Result<()> {
         let name = to.encode_utf16().collect::<Vec<_>>();
         let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
         let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
         let rename = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
         unsafe {
-            (*rename).Anonymous.ReplaceIfExists = false;
+            (*rename).Anonymous.ReplaceIfExists = replace;
             (*rename).RootDirectory = destination.0.file.as_raw_handle();
             (*rename).FileNameLength = (name.len() * 2) as u32;
             std::ptr::copy_nonoverlapping(

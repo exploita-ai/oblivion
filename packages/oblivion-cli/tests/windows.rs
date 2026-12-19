@@ -1073,6 +1073,7 @@ fn complete_windows_import_command_sends_only_selected_manifest_and_verified_pay
                 expected_opening: Some(COPY_OPENING.into()),
                 events_output: false,
                 confirmed: true,
+                replace: false,
                 json: false,
             }
         )
@@ -1180,6 +1181,7 @@ fn complete_windows_export_command_publishes_recovers_and_never_reports_denied_r
                 expected_opening: Some(COPY_OPENING.into()),
                 events_output: false,
                 confirmed: true,
+                replace: false,
                 json: false,
             },
         );

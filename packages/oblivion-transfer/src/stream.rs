@@ -315,14 +315,28 @@ pub struct PreparedDownload<T: Transport> {
     target: Directory,
     context: Context,
     plan: Plan,
+    replace: bool,
 }
 
 impl<T: Transport> PreparedDownload<T> {
     pub fn prepare(
+        channel: T,
+        selected: &[String],
+        target: &Path,
+        context: Context,
+    ) -> io::Result<Self> {
+        Self::prepare_with_replace(channel, selected, target, context, false)
+    }
+
+    /// `replace` is true only for an explicit replace choice made before the
+    /// destination names were reviewed. It can replace a regular file, never
+    /// a directory, symlink or other entry.
+    pub fn prepare_with_replace(
         mut channel: T,
         selected: &[String],
         target: &Path,
         context: Context,
+        replace: bool,
     ) -> io::Result<Self> {
         context.validate()?;
         require(
@@ -334,9 +348,20 @@ impl<T: Transport> PreparedDownload<T> {
         let target = Directory::open(target)?;
         target.require_destination()?;
         target.identity()?;
-        require_free_name(&target, &context.name)?;
+        if replace {
+            match target.source(&context.name) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(existing) => require(!existing.metadata()?.is_dir(), "destination_exists")?,
+                Err(error) => return Err(error),
+            }
+        } else {
+            require_free_name(&target, &context.name)?;
+        }
         let (manifest, plan) =
             request_selection(&mut channel, selected, &context.id, selection_plan)?;
+        if replace {
+            require_destination_available(&target, &context.name, &manifest, &plan, true)?;
+        }
         #[cfg(windows)]
         crate::windows_destination::validate(&manifest, &context.name)?;
         let prepared = Self {
@@ -345,6 +370,7 @@ impl<T: Transport> PreparedDownload<T> {
             target,
             context,
             plan,
+            replace,
         };
         prepared.summary()?;
         Ok(prepared)
@@ -482,6 +508,7 @@ impl<T: Transport> PreparedDownload<T> {
             &self.plan.selected,
             &receipt,
             &self.manifest,
+            self.replace,
         )?;
         write_message(&mut self.channel, &receipt)?;
         self.channel.flush()?;
@@ -712,13 +739,49 @@ pub fn download_open_file<T: Transport>(
     Ok(receipt)
 }
 
-/// Publication never replaces a file. Say so before the payload is sent, so a
-/// repeated copy neither runs for nothing nor leaves a second private copy.
+/// Publication never replaces a file unless the person chose replace before
+/// review. Say so before the payload is sent, so a repeated copy neither runs
+/// for nothing nor leaves a second private copy.
 fn require_free_name(target: &Directory, name: &str) -> io::Result<()> {
     match target.source(name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         _ => Err(invalid("destination_exists")),
     }
+}
+
+fn require_destination_available(
+    target: &Directory,
+    name: &str,
+    manifest: &Manifest,
+    plan: &Plan,
+    replace: bool,
+) -> io::Result<()> {
+    match target.source(name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(existing) => {
+            require(replace, "destination_exists")?;
+            require(!existing.metadata()?.is_dir(), "destination_exists")?;
+            let selected_file = plan.mappings.len() == 1
+                && manifest
+                    .entries()
+                    .first()
+                    .is_some_and(|entry| entry.path() == plan.selected.as_str() && matches!(entry, crate::Entry::File { .. }));
+            require(selected_file, "destination_replace_not_file")?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn require_root_file(manifest: &Manifest, selected: &str) -> io::Result<()> {
+    require(
+        manifest
+            .entries()
+            .first()
+            .is_some_and(|entry| entry.path() == selected && matches!(entry, crate::Entry::File { .. })),
+        "destination_replace_not_file",
+    )
 }
 
 /// The local launcher chooses both roots, name and ceiling. The peer supplies
@@ -729,6 +792,19 @@ pub fn receive_directory<T: Transport>(
     inbox: &Path,
     target: &Path,
     context: &crate::native_files::Context,
+) -> io::Result<Receipt> {
+    receive_directory_with_replace(channel, inbox, target, context, false)
+}
+
+/// Import receiver with an explicit conflict choice. With `replace`, only an
+/// existing regular file may be replaced by an incoming regular file.
+#[cfg(unix)]
+pub fn receive_directory_with_replace<T: Transport>(
+    channel: &mut T,
+    inbox: &Path,
+    target: &Path,
+    context: &crate::native_files::Context,
+    replace: bool,
 ) -> io::Result<Receipt> {
     let name = context.name.as_str();
     let limits = Limits {
@@ -757,7 +833,18 @@ pub fn receive_directory<T: Transport>(
     let selected = manifest.entries()[0].path().to_owned();
     require(!selected.contains('/'), "invalid_source_selection")?;
     require_selection(&manifest, &selected)?;
-    require_free_name(&target, name)?;
+    if replace {
+        match target.source(name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(existing) => {
+                require(!existing.metadata()?.is_dir(), "destination_exists")?;
+                require_root_file(&manifest, &selected)?;
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        require_free_name(&target, name)?;
+    }
     // Reject an import that already exceeds its staging filesystem before the
     // sender starts writing to the virtio channel.
     let free = guard.free_space()?;
@@ -770,7 +857,7 @@ pub fn receive_directory<T: Transport>(
     channel.write_all(b"receive\n")?;
     let receipt = crate::filesystem::receive_at(channel, &manifest, &guard, &request.approval.id)?;
     channel.check()?;
-    publish(&guard, &target, name, &selected, &receipt, &manifest)?;
+    publish(&guard, &target, name, &selected, &receipt, &manifest, replace)?;
     write_message(channel, &receipt)?;
     Ok(receipt)
 }
@@ -781,6 +868,7 @@ struct Publication {
     name: String,
     selected: String,
     source: FileIdentity,
+    replace: bool,
 }
 
 /// Finish only the verified operation's publication under its inbox lock.
@@ -837,6 +925,7 @@ fn publish(
     selected: &str,
     receipt: &Receipt,
     manifest: &Manifest,
+    replace: bool,
 ) -> io::Result<()> {
     let transaction = inbox.directory(&receipt.id)?;
     let mut offer = transaction.create_file("manifest.pending")?;
@@ -855,6 +944,7 @@ fn publish(
         name: name.to_owned(),
         selected: selected.to_owned(),
         source: FileIdentity::of(&file)?,
+        replace,
     };
     let mut record = transaction.create_file("publication.pending")?;
     serde_json::to_writer(&mut record, &publication).map_err(|_| invalid("invalid_publication"))?;
@@ -874,10 +964,27 @@ fn finish_publication(
     let current = target.source(&publication.name);
     match current {
         Ok(file) => {
-            require(
-                target.same_device(&file)? && publication.source.matches(&file)?,
-                "destination_exists",
-            )?;
+            if target.same_device(&file)? && publication.source.matches(&file)? {
+                // A recovered operation already published this exact inode.
+            } else {
+                require(publication.replace, "destination_exists")?;
+                require(!file.metadata()?.is_dir(), "destination_exists")?;
+                drop(file);
+                let parent = selected_parent(transaction, &publication.selected)?;
+                let selected = publication
+                    .selected
+                    .rsplit('/')
+                    .next()
+                    .ok_or_else(|| invalid("invalid_selection"))?;
+                let staged = parent.source(selected)?;
+                require(
+                    target.same_device(&staged)? && publication.source.matches(&staged)?,
+                    "publication_changed",
+                )?;
+                drop(staged);
+                parent.move_replace_file(selected, target, &publication.name, &publication.source)?;
+                parent.sync()?;
+            }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let parent = selected_parent(transaction, &publication.selected)?;

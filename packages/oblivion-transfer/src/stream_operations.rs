@@ -499,6 +499,7 @@ pub fn serve<T: Transport>(
             safe_id,
             opening,
             name,
+            replace,
         } => {
             let context = Context {
                 id,
@@ -508,7 +509,7 @@ pub fn serve<T: Transport>(
                 name,
             };
             begin(inbox, target, &context)?;
-            super::receive_directory(channel, inbox, target, &context)?;
+            super::receive_directory_with_replace(channel, inbox, target, &context, replace)?;
             Ok(())
         }
         Request::Status {

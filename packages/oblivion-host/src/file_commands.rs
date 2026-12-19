@@ -130,6 +130,7 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
         expected_opening,
         events_output,
         confirmed,
+        replace,
         json,
     } = command;
     let exporting = matches!(&selection, CopyInput::Download { .. } | CopyInput::MediaExport { .. });
@@ -211,6 +212,7 @@ pub fn run(command: CopyCommand) -> control::Result<i32> {
             &safe,
             events_output,
             confirmed,
+            replace,
             json,
         )
     })
@@ -434,6 +436,7 @@ fn copy(
     safe: &str,
     events_output: bool,
     confirmed: bool,
+    replace: bool,
     json: bool,
 ) -> control::Result<i32> {
     let mut events = events_output
@@ -523,11 +526,12 @@ fn copy(
                     watch,
                     &mut attachment,
                 )?;
-                PreparedCopy::Download(PreparedDownload::prepare(
+                PreparedCopy::Download(PreparedDownload::prepare_with_replace(
                     channel,
                     selected,
                     destination,
                     context.clone(),
+                    replace,
                 )?)
             }
         };
@@ -568,6 +572,7 @@ fn copy(
                 safe_id: context.safe_id.clone(),
                 opening: context.opening.clone(),
                 name: context.name.clone(),
+                replace,
             };
             file_channel(&opening, &request, watch, &mut attachment)
         };
@@ -1307,6 +1312,7 @@ mod tests {
                 "GB",
                 false,
                 confirmed,
+                false,
                 false,
             )
         })

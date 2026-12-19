@@ -157,6 +157,8 @@ test.each(["literal", "path-field-drop", "browser-drop", "desktop-picker"])("an 
   const app = await testRender(() => <NativeFiles safe="0123456789abcdef0123456789abcdef" name="Research" runtime={runtime} run={async (args) => { commands.push(args); await runtime.run(args); return args[0] !== "files" }} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressEnter()
     if (spelling === "browser-drop") {
       await visible(app, "0 selected")
@@ -353,6 +355,8 @@ test.each(["unmounted", "stale-opening"])("copy preflight rejects %s before reco
   const app = await testRender(() => <Show when={mounted()}><NativeFiles safe="0123456789abcdef0123456789abcdef" name="Research" opening={"d".repeat(32)} transfers={transfers} runtime={runtime} run={async (args) => { commands.push(args); return await base.run(args) === 0 }} back={() => {}} /></Show>, { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressEnter()
     await enter(app, fixture.file)
     await visible(app, "Review local path")

@@ -23,6 +23,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
     let mut device = None;
     let mut events_output = false;
     let mut confirmed = false;
+    let mut replace = false;
     let mut json = false;
     let mut options = args.iter().skip(1);
     while let Some(value) = options.next() {
@@ -36,6 +37,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
             "--json" => json = true,
             "--events" => events_output = true,
             "--yes" => confirmed = true,
+            "--replace" => replace = true,
             "--operation" => {
                 if operation_id.is_some() {
                     return Err("Duplicate --operation".into());
@@ -106,6 +108,9 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
     }
     if usb_export && (confirmed || name.is_some()) {
         return Err("USB export requires manifest approval and uses its own operation folder. Omit --yes and --name.".into());
+    }
+    if replace && device.is_some() {
+        return Err("USB copies use their own operation folder; omit --replace.".into());
     }
     for value in operation_id.iter().chain(expected_opening.iter()) {
         if !valid_id(value) {
@@ -179,6 +184,7 @@ pub fn parse(args: &[String]) -> Result<CopyCommand> {
         expected_opening,
         events_output,
         confirmed,
+        replace,
         json,
     })
 }
@@ -193,6 +199,9 @@ pub struct CopyCommand {
     pub expected_opening: Option<String>,
     pub events_output: bool,
     pub confirmed: bool,
+    /// Explicit replace choice for an existing regular destination file.
+    /// Without it a conflict is always refused.
+    pub replace: bool,
     /// A finished copy prints its receipt instead of a sentence.
     pub json: bool,
 }

@@ -129,17 +129,22 @@ fn ready() -> (Tree, Tree) {
     (inbox, target)
 }
 fn import(source: &Tree, inbox: &Tree, target: &Tree) -> (String, usize) {
+    import_mode(source, inbox, target, false)
+}
+
+fn import_mode(source: &Tree, inbox: &Tree, target: &Tree, replace: bool) -> (String, usize) {
     let context = context(Direction::Import);
     stream::operations::begin(&inbox.0, &target.0, &context).unwrap();
     let (sender, receiver) = UnixStream::pair().unwrap();
     std::thread::scope(|scope| {
         let guest = scope.spawn(|| {
             let mut channel = channel(receiver);
-            let result = stream::receive_directory(&mut channel, &inbox.0, &target.0, &context);
+            let result = stream::receive_directory_with_replace(&mut channel, &inbox.0, &target.0, &context, replace);
             if let Err(error) = &result {
-                assert_eq!(oblivion_transfer::endpoint::failure::exit_status(error), 67);
-                channel.write_all(b"faildup\n").unwrap();
+                assert_ne!(oblivion_transfer::endpoint::failure::exit_status(error), 0);
+                let _ = channel.write_all(b"faildup\n");
             }
+            result.map(|_| ()).map_err(|error| error.to_string())
         });
         let prepared = stream::PreparedUpload::prepare(
             &[source.0.join("project")],
@@ -153,11 +158,12 @@ fn import(source: &Tree, inbox: &Tree, target: &Tree) -> (String, usize) {
             &summary.manifest_sha256,
             &mut |_, _| Ok(()),
         );
-        guest.join().unwrap();
-        (
-            result.map_or_else(|error| error.to_string(), |_| "copied".into()),
-            summary.skipped_links,
-        )
+        let receiver_result = guest.join().unwrap();
+        let outcome = match receiver_result {
+            Err(error) => error,
+            Ok(()) => result.map_or_else(|error| error.to_string(), |_| "copied".into()),
+        };
+        (outcome, summary.skipped_links)
     })
 }
 #[test]
@@ -192,6 +198,98 @@ fn links_are_left_out_and_an_existing_name_is_refused_before_the_payload() {
         "unsupported_source"
     );
 }
+#[test]
+fn explicit_import_replace_swaps_only_a_regular_file_not_a_directory_or_collection() {
+    // A regular incoming file replaces an existing regular file.
+    let source = Tree::new();
+    fs::write(source.0.join("project"), b"incoming").unwrap();
+    let target = Tree::new();
+    fs::write(target.0.join("project"), b"existing").unwrap();
+    let inbox = Tree::new();
+    assert_eq!(import_mode(&source, &inbox, &target, false).0, "destination_exists");
+    assert_eq!(fs::read(target.0.join("project")).unwrap(), b"existing");
+    assert_eq!(import_mode(&source, &Tree::new(), &target, true).0, "copied");
+    assert_eq!(fs::read(target.0.join("project")).unwrap(), b"incoming");
+    assert!(fs::symlink_metadata(target.0.join("project")).unwrap().is_file());
+
+    // An existing directory is never replaced.
+    let target = Tree::new();
+    fs::create_dir(target.0.join("project")).unwrap();
+    fs::write(target.0.join("project/keep.txt"), b"keep").unwrap();
+    let inbox = Tree::new();
+    assert_eq!(import_mode(&source, &inbox, &target, true).0, "destination_exists");
+    assert_eq!(fs::read(target.0.join("project/keep.txt")).unwrap(), b"keep");
+    assert!(!inbox.0.join(ID).join("files").exists());
+
+    // A collection cannot replace an existing file.
+    let folder = Tree::new();
+    fs::create_dir(folder.0.join("project")).unwrap();
+    fs::write(folder.0.join("project/note.txt"), b"note").unwrap();
+    let target = Tree::new();
+    fs::write(target.0.join("project"), b"keep file").unwrap();
+    assert_eq!(import_mode(&folder, &Tree::new(), &target, true).0, "destination_replace_not_file");
+    assert_eq!(fs::read(target.0.join("project")).unwrap(), b"keep file");
+
+    // A symbolic link at the destination is never followed or replaced.
+    let outside = Tree::new();
+    fs::write(outside.0.join("elsewhere"), b"outside").unwrap();
+    let target = Tree::new();
+    std::os::unix::fs::symlink(outside.0.join("elsewhere"), target.0.join("project")).unwrap();
+    let outcome = import_mode(&source, &Tree::new(), &target, true).0;
+    assert!(outcome != "copied", "a symlink must not be replaced: {outcome}");
+    assert_eq!(fs::read(outside.0.join("elsewhere")).unwrap(), b"outside");
+    assert!(fs::symlink_metadata(target.0.join("project")).unwrap().is_symlink());
+}
+
+#[test]
+fn explicit_export_replace_swaps_a_single_regular_file_atomically() {
+    let source = Tree::new();
+    fs::write(source.0.join("project"), b"incoming export").unwrap();
+    let target = Tree::new();
+    fs::write(target.0.join("project"), b"existing export").unwrap();
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    let sender = std::thread::spawn(move || {
+        let mut channel = channel(sender);
+        let request: OfferRequest = read_message(&mut channel, 4096).unwrap();
+        let plan = oblivion_transfer::selection::Plan::new(&[oblivion_transfer::selection::Input {
+            path: request.paths[0].clone(),
+            directory: false,
+        }])
+        .unwrap();
+        write_message(
+            &mut channel,
+            &oblivion_transfer::endpoint::SelectionOffer {
+                directories: vec![false],
+                plan,
+            },
+        )
+        .unwrap();
+        let mut selection = Selection::prepare(&source.0, &["project".into()], LIMITS).unwrap();
+        selection.manifest().write(&mut channel).unwrap();
+        let _: Approval = read_message(&mut channel, 1024).unwrap();
+        selection.send_data(&mut channel).unwrap();
+        let _: oblivion_transfer::Receipt = read_message(&mut channel, 1024).unwrap();
+        channel.write_all(b"copied\n").unwrap();
+    });
+    let prepared = stream::PreparedDownload::prepare_with_replace(
+        channel(receiver),
+        &["workspace/project".into()],
+        &target.0,
+        context(Direction::Export),
+        true,
+    )
+    .unwrap();
+    let summary = prepared.summary().unwrap();
+    let received = prepared
+        .receive(&summary.manifest_sha256, &mut |_, _| Ok(()))
+        .unwrap();
+    sender.join().unwrap();
+    received.finish();
+    assert_eq!(fs::read(target.0.join("project")).unwrap(), b"incoming export");
+    assert!(fs::symlink_metadata(target.0.join("project")).unwrap().is_file());
+    assert!(!target.0.join(".oblivion-transfers").exists());
+}
+
 #[test]
 fn an_export_refuses_an_existing_name_before_asking_for_the_files() {
     let target = Tree::new();

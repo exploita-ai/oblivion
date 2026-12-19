@@ -54,6 +54,7 @@ fn destination(inbox: &Tree, target: &Tree) -> (Channel, JoinHandle<io::Result<(
             safe_id: SAFE.into(),
             opening: OPENING.into(),
             name: context().name,
+            replace: false,
         },
     )
     .unwrap();

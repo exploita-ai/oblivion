@@ -21,14 +21,16 @@ test.each([[80, 24], [160, 50]])("Files overlay stays scoped and returns without
   const commands: string[][] = []
   const app = await testRender(() => <SafeManager initial={{ ...initial, open_sessions: [{ slot: 1, id, mode: "agent", recovery_required: false }] }} overlay={{ page: "files", safe: id }} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
   try {
-    await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("Development / Files")
-    expect(app.captureCharFrame()).toContain("Back to agent")
-    expect(app.captureCharFrame()).not.toContain("Lock Oblivion")
-    expect(app.captureCharFrame()).not.toContain("Your Safes")
+    let frame = ""
+    const ready = performance.now() + 2000
+    while (performance.now() < ready && !frame.includes("No host mount")) { await Bun.sleep(5); await app.renderOnce(); frame = app.captureCharFrame() }
+    expect(frame).toContain("Files")
+    expect(frame).toContain("Back to agent")
+    expect(frame).not.toContain("Lock Oblivion")
+    expect(frame).not.toContain("Your Safes")
     await app.mockInput.pressKey("\x1bOP")
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("Development / Files")
+    expect(app.captureCharFrame()).toContain("No host mount")
     await app.mockInput.pressEscape()
     expect(exits).toBe(1)
     expect(commands).toEqual([])
@@ -50,11 +52,16 @@ test("Files export only requests an interactive open for a closed Safe in the ma
     try {
       await app.renderOnce()
       await app.mockInput.pressKey("\x1b[18~")
+      const ready = performance.now() + 2000
+      while (performance.now() < ready && !app.captureCharFrame().includes("No host mount")) { await Bun.sleep(5); await app.renderOnce() }
+      expect(app.captureCharFrame()).toContain("No host mount")
+      await app.mockInput.pressKey("m")
       await app.renderOnce()
-      expect(app.captureCharFrame()).toContain("Files are shared")
+      expect(app.captureCharFrame()).toContain("Explicit copies")
       await app.mockInput.pressArrow("down")
       await app.mockInput.pressEnter()
-      await app.renderOnce()
+      const deadline = performance.now() + 2000
+      while (performance.now() < deadline && !app.captureCharFrame().includes("Choose Safe files")) { await Bun.sleep(5); await app.renderOnce() }
       expect(commands).toEqual([["safe", "open", id, ...(open ? ["--already-open"] : [])]])
       expect(app.captureCharFrame()).toContain("Choose Safe files")
     } finally { await app.dispose() }

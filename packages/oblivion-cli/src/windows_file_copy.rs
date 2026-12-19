@@ -84,6 +84,7 @@ pub fn run(runtime: &mut Runtime, command: CopyCommand) -> Result<i32> {
         &command.safe,
         command.events_output,
         command.confirmed,
+        command.replace,
         command.json,
     )
 }
@@ -175,6 +176,7 @@ fn copy(
     safe: &str,
     events_output: bool,
     confirmed: bool,
+    replace: bool,
     json: bool,
 ) -> Result<i32> {
     let mut events = events_output
@@ -214,13 +216,14 @@ fn copy(
             &mut attachment,
             &stop,
             &mut started,
+            replace,
         ),
         Selection::Download {
             selected,
             destination,
         } => (|| -> Result<Copied> {
             attachment = Some(runtime.attach_file_export(opening, Arc::clone(&stop))?);
-            let prepared = PreparedDownload::prepare(
+            let prepared = PreparedDownload::prepare_with_replace(
                 attachment
                     .as_mut()
                     .ok_or("file_attachment_missing")?
@@ -228,6 +231,7 @@ fn copy(
                 selected,
                 destination,
                 context.clone(),
+                replace,
             )?;
             let summary = prepared.summary()?;
             if !approve(
@@ -413,6 +417,7 @@ fn import(
     attachment: &mut Option<FileAttachment>,
     stop: &Arc<AtomicBool>,
     started: &mut bool,
+    replace: bool,
 ) -> Result<Copied> {
     let mut source = SourceSelection::prepare(
         paths,
@@ -461,6 +466,7 @@ fn import(
                 safe_id: context.safe_id.clone(),
                 opening: context.opening.clone(),
                 name: context.name.clone(),
+                replace,
             },
             Arc::clone(stop),
         )

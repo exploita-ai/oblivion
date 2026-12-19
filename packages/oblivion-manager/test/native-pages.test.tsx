@@ -119,6 +119,8 @@ test("file export reviews the Safe source and explicit local destination before 
   }
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible("Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible("workspace/")

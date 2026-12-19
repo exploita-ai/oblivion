@@ -29,11 +29,38 @@ or `--path` for export; multiple selections require `--name`. One approved
 manifest covers the whole collection, including destination names and overlapping
 selections. A single selected item keeps its existing layout.
 
-In the manager, open **Files → Import**. In terminals that send a bracketed
-paste on drop, drop files or folders into the picker. Review the resolved
-paths and add them to your selection. **P** opens **Enter path** to type,
-paste or drop one local path or `file://` URL. Both paths lead to the same
-copy review and approval.
+In the manager, **Files** opens one panel with two panes: **This computer**
+and the Safe's files. Breadcrumbs show each folder, **Tab** switches panes,
+**Space** selects items across folders, **Enter** opens folders, and **I** or
+**E** copies the selected items into the Safe or out to this computer. Drag
+and drop, **P** (**Enter path**, including local `file://` URLs) and **D**
+(desktop picker) add local paths to the host pane; dropping local files while
+the Safe pane is focused imports them, and dropping one local folder there
+while Safe items are selected exports the selection into that folder. The same panel opens from
+the manager's documents mode and with **F7** inside a Safe. **M** keeps the
+fuller menu, including USB transfers and recovery; **H** opens transfer
+history consistent with `oblivion files status`.
+
+Imports and exports run as per-item queue entries with their own state and
+progress. Failed entries can be retried without repeating completed ones.
+No host filesystem is mounted in a Safe and no Safe filesystem is mounted on
+this computer: every copy uses the same bounded controller/transfer boundary
+and manifest approval.
+
+If an item already exists at the destination, the manager asks before copying:
+**Replace existing**, **Rename new copy**, or **Skip this item**, with
+**Apply to all** for the rest of a queue. Replacement is available only when a
+single regular incoming file replaces an existing regular file; directories
+and collections must be renamed or skipped. Nothing is overwritten silently.
+The CLI refuses an existing destination unless you pass `--replace` explicitly
+on a file copy (`--replace` cannot be combined with `--usb`), and the transfer
+layer still accepts only a regular file for an atomic replacement. Manager
+conflict checks use the same rule.
+
+Export destinations can be picked from recent folders in the chooser. After a
+published export, **Show in folder** opens the destination file or folder in
+the local file manager. **Retry copy** starts a new reviewed operation instead
+of silently repeating an uncertain one.
 
 While attached to an agent or shell, **F7** opens Files and **F9** opens Network
 for its Safe. **Esc** returns to the guest terminal.

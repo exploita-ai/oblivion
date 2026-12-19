@@ -26,7 +26,7 @@ async function fixture() {
   let onRun = (_args: string[]) => {}
   const runtime = { ...preview,
     status: async () => ({ ...current, idle_lock: { ...current.idle_lock, safes: current.idle_lock.safes.map((entry) => ({ ...entry, opening: { ...entry.opening, nonce: nonce() } })) } }),
-    query: async (args: string[]) => { if (args[1] === "transfers") return { safe_id: safe, opening: nonce(), direction: "import", entries: [], next_cursor: null, skipped: 0 }; queries.push(args); if (fail) throw new Error("Lost response"); return response },
+    query: async (args: string[]) => { if (args[0] === "files" && args[1] === "list") return { path: "workspace", entries: [], next_cursor: null, skipped: 0 }; if (args[1] === "transfers") return { safe_id: safe, opening: nonce(), direction: "import", entries: [], next_cursor: null, skipped: 0 }; queries.push(args); if (fail) throw new Error("Lost response"); return response },
   }
   return { transfers, commands, queries, runtime, nonce, setNonce, blocked, setBlocked,
     setResponse(value: Partial<FileOutcome>) { response = { ...response, ...value } },
@@ -47,6 +47,8 @@ async function visible(app: Awaited<ReturnType<typeof testRender>>, value: strin
 
 async function inspect(app: Awaited<ReturnType<typeof testRender>>) {
   await app.renderOnce()
+  await app.mockInput.pressKey("m")
+  await visible(app, "Explicit copies")
   await app.mockInput.pressArrow("down")
   await app.mockInput.pressArrow("down")
   await app.mockInput.pressEnter()
@@ -217,6 +219,8 @@ test("USB recovery requires a fresh read-only review and explicit publication", 
     { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressArrow("down")

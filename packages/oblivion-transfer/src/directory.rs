@@ -305,6 +305,36 @@ impl Directory {
         self.rename_exclusive(from, destination, to)
     }
 
+    /// Publish a verified regular file over an existing regular file in one
+    /// atomic rename. Callers must have checked that the destination entry is
+    /// a regular file; a directory or symlink at `to` is never replaced.
+    pub fn move_replace_file(
+        &self,
+        from: &str,
+        destination: &Self,
+        to: &str,
+        expected: &FileIdentity,
+    ) -> io::Result<()> {
+        let file = self.source(from)?;
+        require(!file.metadata()?.is_dir(), "publication_changed")?;
+        require(expected.matches(&file)?, "publication_changed")?;
+        drop(file);
+        let from = component(from)?;
+        let to = component(to)?;
+        if unsafe {
+            libc::renameat(
+                self.0.as_raw_fd(),
+                from.as_ptr(),
+                destination.0.as_raw_fd(),
+                to.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn rename_exclusive(
         &self,
         from: &str,

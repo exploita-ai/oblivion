@@ -689,7 +689,8 @@ test.each([[60, "A rather long Safe name for the panel… / Files"], [100, "A ra
   const initial = { ...opened, session_titles: { ...opened.session_titles, [id]: "A rather long Safe name for the panel header" }, open_sessions: [{ slot: 0, id, mode: "agent" as const, recovery_required: false }] }
   const app = await testRender(() => <SafeManager initial={initial} overlay={{ page: "files", safe: id }} runtime={fixture} />, { width, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
   try {
-    await app.renderOnce()
+    const deadline = performance.now() + 2000
+    while (performance.now() < deadline && !app.captureCharFrame().includes("OBLIVION")) { await Bun.sleep(5); await app.renderOnce() }
     const parts = app.captureCharFrame().split("\n")[0]!.trim().split(/ {2,}/)
     expect(parts).toEqual(width === 100 ? ["OBLIVION", title, "Safe panel"] : ["OBLIVION", title])
   } finally { await app.dispose() }

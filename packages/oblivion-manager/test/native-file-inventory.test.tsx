@@ -29,6 +29,7 @@ async function fixture() {
   const runtime = { ...base,
     status: async () => ({ ...current, idle_lock: { ...current.idle_lock, safes: current.idle_lock.safes.map((entry) => ({ ...entry, opening: { ...entry.opening, nonce: nonce() } })) } }),
     query: async (args: string[]) => {
+      if (args[0] === "files" && args[1] === "list") return { path: "workspace", entries: [], next_cursor: null, skipped: 0 }
       queries.push(args)
       if (args[1] === "transfers") return reply(args)
       if (args[1] !== "status") throw new Error("Unexpected query")
@@ -52,6 +53,8 @@ async function visible(app: Awaited<ReturnType<typeof testRender>>, text: string
 
 async function inventory(app: Awaited<ReturnType<typeof testRender>>, ready = true) {
   await app.renderOnce()
+  await app.mockInput.pressKey("m")
+  await visible(app, "Explicit copies")
   await app.mockInput.pressArrow("down")
   await app.mockInput.pressArrow("down")
   await app.mockInput.pressEnter()

@@ -96,6 +96,8 @@ async function visible(app: Awaited<ReturnType<typeof testRender>>, text: string
 
 async function prepare(app: Awaited<ReturnType<typeof testRender>>, state: Awaited<ReturnType<typeof fixture>>) {
   await app.renderOnce()
+  await app.mockInput.pressKey("m")
+  await visible(app, "Explicit copies")
   await app.mockInput.pressEnter()
   await visible(app, "Enter path")
   await app.mockInput.pressKey("p")
@@ -141,6 +143,8 @@ test("USB selection waits for browser detachment before preparing the reviewed i
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "sdb1")
@@ -188,6 +192,8 @@ test("USB export reviews the Safe selection and displays the verified removal re
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "workspace/")
@@ -233,6 +239,8 @@ test("a finished export to a folder shows its receipt without asking the destina
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 80, height: 24, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "workspace/")
@@ -254,6 +262,7 @@ test("a finished export to a folder shows its receipt without asking the destina
     state.finish()
     await visible(app, "Copy completed and verified.")
     await visible(app, "keeps no Oblivion record")
+    await visible(app, "Show in folder")
     // The export removed its records, so the receipt in hand is the proof.
     expect(state.queries).toHaveLength(0)
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
@@ -265,6 +274,8 @@ test("an import name already in the workspace is refused before any copy starts"
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={state.runtime} run={state.run} back={() => {}} />, { width: 120, height: 30, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressEnter()
     await visible(app, "Enter path")
     await app.mockInput.pressKey("p")
@@ -280,9 +291,13 @@ test("an import name already in the workspace is refused before any copy starts"
     await Bun.sleep(20)
     await app.mockInput.pressEnter()
     await app.mockInput.pressEnter()
-    await visible(app, "project is already in this Safe's workspace. Choose another name.")
+    await visible(app, "Destination already exists")
+    expect(app.captureCharFrame()).toContain("Existing · directory")
     expect(state.requests).toHaveLength(0)
     expect(app.captureCharFrame()).not.toContain("--name")
+    await app.mockInput.pressKey("s")
+    await visible(app, "Skipped. Nothing was copied.")
+    expect(state.requests).toHaveLength(0)
   } finally { await app.dispose(); await rm(state.root, { recursive: true }) }
 })
 
@@ -303,6 +318,8 @@ test("an export the destination refused shows its cause and one outcome", async 
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={opening} transfers={state.transfers} runtime={runtime} run={state.run} back={() => {}} />, { width: 160, height: 50, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "workspace/")
@@ -484,6 +501,8 @@ test.each([[80, 24], [160, 50]])("collection review shows every backend alias an
   const app = await testRender(() => <NativeFiles safe={safe} name="Research" opening={state.nonce()} transfers={state.transfers} runtime={state.runtime} run={state.run} back={() => {}} />, { width, height, kittyKeyboard: true })
   try {
     await app.renderOnce()
+    await app.mockInput.pressKey("m")
+    await visible(app, "Explicit copies")
     await app.mockInput.pressEnter()
     for (const source of sources) {
       await visible(app, "Enter path")
@@ -541,6 +560,8 @@ test.each([[80, 24], [120, 40]])("naming an export of 30 items keeps the name fi
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("F7")
+    await visible(app, "No host mount")
+    await app.mockInput.pressKey("m")
     await visible(app, "Explicit copies")
     await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()

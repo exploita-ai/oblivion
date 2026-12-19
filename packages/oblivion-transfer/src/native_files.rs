@@ -221,6 +221,7 @@ pub enum Request {
         safe_id: String,
         opening: String,
         name: String,
+        replace: bool,
     },
     Transfers {
         safe_id: String,
