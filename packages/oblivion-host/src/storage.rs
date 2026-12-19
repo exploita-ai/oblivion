@@ -647,6 +647,10 @@ struct Config {
     #[serde(default)]
     gateway_network: bool,
     #[serde(default)]
+    gateway_mode: crate::vm::GatewayMode,
+    #[serde(default)]
+    gateway_pool: crate::vm::PoolConfig,
+    #[serde(default)]
     backing_fence: bool,
 }
 
@@ -699,6 +703,8 @@ struct Status {
     gateway_state: Option<String>,
     gateway_vm_state: Option<String>,
     gateway_network: bool,
+    gateway_mode: crate::vm::GatewayMode,
+    gateway_pool: Option<crate::gateway_pool::PoolState>,
     transfers_configured: bool,
     safe_access: safe_access::Status,
     network_status: network::Observation,
@@ -767,6 +773,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
     }
     require(args.len() >= 3 && args[0] == "--config", "usage")?;
     let config = Config::read(Path::new(&args[1]))?;
+    crate::gateway::configure_mode(config.gateway_mode, config.gateway_pool.clone());
     if args.len() == 3 && args[2] == "serve" {
         return crate::ipc::serve(Path::new(&args[1]), config.manager_uid);
     }
@@ -805,6 +812,17 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             config.manager_uid,
         );
     }
+    if args.len() == 3 && op == "gateway-pool-run" {
+        require(!recovery_required()?, "recovery_required")?;
+        require(!session_info()?.is_some_and(|entry| entry.1 == "share"), "safe_maintenance_active")?;
+        require(mount_mode()? != MountMode::Closed, "general_not_open")?;
+        require(config.gateway_mode == crate::vm::GatewayMode::Pooled, "gateway_pool_not_configured")?;
+        let gateway = config
+            .gateway
+            .as_ref()
+            .ok_or(Error("gateway_not_configured"))?;
+        return crate::gateway_pool::serve(gateway, &config.gateway_pool);
+    }
     if args.len() == 3 && op == "gateway-host-run" {
         require(!recovery_required()?, "recovery_required")?;
         require(!session_info()?.is_some_and(|entry| entry.1 == "share"), "safe_maintenance_active")?;
@@ -814,11 +832,11 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             .as_ref()
             .ok_or(Error("gateway_not_configured"))?;
         let (saved, selected) = transport_profiles()?;
-        return crate::gateway::serve(
-            gateway,
-            selected.unwrap_or(saved).into_transport(),
-            config.gateway_network,
-        );
+        let transport = selected.unwrap_or(saved).into_transport();
+        if crate::gateway::pooled() {
+            return crate::gateway::serve_pool(gateway, transport, config.gateway_network);
+        }
+        return crate::gateway::serve(gateway, transport, config.gateway_network);
     }
     require(
         args.len()
@@ -1959,6 +1977,12 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 laboratory_emulation: cfg!(feature = "lab-emulation"),
                 transfers_configured: config.import.is_some() || config.export.is_some(),
                 gateway_network: config.gateway_network,
+                gateway_mode: config.gateway_mode,
+                gateway_pool: if config.gateway_mode == crate::vm::GatewayMode::Pooled {
+                    Some(crate::gateway_pool::PoolState::read(&config.gateway_pool)?)
+                } else {
+                    None
+                },
                 recovery_required: recovery_required()?
                     || backing_unavailable
                     || runtime_record("session-recovery-required").exists()
@@ -2456,6 +2480,7 @@ impl Config {
             (65536..=1048576).contains(&config.pbkdf_memory_kib),
             "invalid_kdf_memory",
         )?;
+        config.gateway_pool.validate()?;
         Ok(config)
     }
 
@@ -4439,7 +4464,7 @@ mod ram_only_tests {
         let config = Config {
             general_image: sentinel.into(), general_mib: 512, session_mib: 128, ephemeral_mib: 128,
             pbkdf_memory_kib: 65536, manager_uid: 1000, vm: None, gateway: None, import: None,
-            export: None, onion: None, gateway_network: false, backing_fence: false,
+            export: None, onion: None, gateway_network: false, gateway_mode: crate::vm::GatewayMode::Dedicated, gateway_pool: crate::vm::PoolConfig::default(), backing_fence: false,
         };
         assert_eq!(config.initialize(b"not-a-persistent-password").err().map(|error| error.0), Some("volume_busy"));
         assert_eq!(config.create(b"not-a-persistent-password", 128, false).err().map(|error| error.0), Some("general_not_writable"));
@@ -4519,7 +4544,7 @@ mod agent_safe_tests {
             general_image: "/unused/general.luks".into(), general_mib: 512, session_mib: 128, ephemeral_mib: 128,
             // Below Argon2's allowed minimum, so cryptsetup fails after file allocation.
             pbkdf_memory_kib: 1, manager_uid: 1000, vm: None, gateway: None, import: None, export: None,
-            onion: None, gateway_network: false, backing_fence: false,
+            onion: None, gateway_network: false, gateway_mode: crate::vm::GatewayMode::Dedicated, gateway_pool: crate::vm::PoolConfig::default(), backing_fence: false,
         };
         let vm = serde_json::from_str(r#"{
             "root":"/unused", "kernel":"/unused/kernel", "initrd":"/unused/initrd",
@@ -4581,7 +4606,7 @@ mod agent_safe_tests {
         file.set_len(child.mib * MIB).unwrap();
         let config = Config { general_image: "/unused/general.luks".into(), general_mib: 512, session_mib: 128, ephemeral_mib: 128,
             pbkdf_memory_kib: 65536, manager_uid: 1000, vm: None, gateway: None, import: None, export: None,
-            onion: None, gateway_network: false, backing_fence: false };
+            onion: None, gateway_network: false, gateway_mode: crate::vm::GatewayMode::Dedicated, gateway_pool: crate::vm::PoolConfig::default(), backing_fence: false };
         let closed = config.reserved_mib(&[]).unwrap_or_else(|error| panic!("{}", error.0));
         assert_eq!(closed, RAM_PROFILE_RESERVE_MIB + 128);
         let slot = scope::Slot::try_from(1).unwrap();
@@ -5952,6 +5977,7 @@ pub(crate) fn network_profile() -> Result<PathBuf> {
 }
 
 fn gateway_reserved() -> Result<bool> {
+    if crate::gateway::pooled() { return Ok(false); }
     if !crate::vm::stopped_role(crate::vm::Role::Gateway)? { return Ok(true); }
     Ok(!matches!(crate::gateway::state()?.as_str(), "inactive" | "failed"))
 }
@@ -5963,6 +5989,8 @@ fn gateway_reserved() -> Result<bool> {
 /// limit and the MemAvailable checks remain the hard bounds.
 const SAFE_WORKING_SET_MIB: u64 = 512;
 const GATEWAY_WORKING_SET_MIB: u64 = 320;
+const POOL_BASE_MIB: u64 = 256;
+const POOL_CELL_MIB: u64 = 96;
 const SAFE_START_PEAK_MIB: u64 = 768;
 
 fn memory_admission(memory: &str, reserved: u64, additional: u64, peak: u64, error: &'static str) -> Result<()> {
@@ -5985,6 +6013,7 @@ impl Config {
     }
 
     fn gateway_working_set(&self) -> u64 {
+        if crate::gateway::pooled() { return 0; }
         self.gateway.as_ref().map_or(0, |gateway| gateway.reservation_mib().min(GATEWAY_WORKING_SET_MIB))
     }
 
@@ -6012,10 +6041,23 @@ impl Config {
     fn admit_agent(&self, network: bool) -> Result<()> {
         let opened = open_sessions()?;
         require(!opened.iter().any(|entry| entry.recovery_required), "recovery_required")?;
-        let additional = if network && !gateway_reserved()? { self.gateway_working_set() } else { 0 };
         // Both a prepared Safe and one converted from Documents boot a new
         // guest; the starting gateway also needs its working set available.
         let guest_peak = self.session_start_peak();
+        if network && crate::gateway::pooled() {
+            let state = crate::gateway_pool::PoolState::read(&self.gateway_pool)?;
+            let active = u32::from(state.active_vms);
+            let busy = u32::from(state.busy_cells);
+            let free = active.saturating_mul(u32::from(state.cells)) > busy;
+            if !free && state.active_vms >= state.max_vms {
+                return Err(Error("gateway_pool_full"));
+            }
+            let needs_vm = active == 0 || !free;
+            let additional = POOL_CELL_MIB + if needs_vm { POOL_BASE_MIB } else { 0 };
+            return self.admit_memory(self.reserved_mib(&opened)?, additional, additional + guest_peak,
+                "insufficient_gateway_memory");
+        }
+        let additional = if network && !gateway_reserved()? { self.gateway_working_set() } else { 0 };
         self.admit_memory(self.reserved_mib(&opened)?, additional, additional + guest_peak,
             if network { "insufficient_gateway_memory" } else { "insufficient_session_memory" })
     }
@@ -6056,7 +6098,7 @@ impl Config {
                 } else { 0 };
                 Ok(total + bytes)
             })?;
-        opened.iter().try_fold(profile + children, |total, entry| scope::within(entry.slot, || {
+        let total = opened.iter().try_fold(profile + children, |total, entry| scope::within(entry.slot, || {
             let ram_disk = match fs::symlink_metadata(scope::path(EPHEMERAL)) {
                 Ok(metadata) => metadata.len().div_ceil(MIB),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
@@ -6065,7 +6107,12 @@ impl Config {
             // An open volume commits one guest even while it is rebooting.
             // A gateway is committed only once its owner/VM has started.
             Ok(total + guest + ram_disk + if gateway != 0 && gateway_reserved()? { gateway } else { 0 })
-        }))
+        }))?;
+        let pool = if crate::gateway::pooled() {
+            let state = crate::gateway_pool::PoolState::read(&self.gateway_pool)?;
+            POOL_BASE_MIB * u64::from(state.active_vms) + POOL_CELL_MIB * u64::from(state.busy_cells)
+        } else { 0 };
+        Ok(total + pool)
     }
 
     fn admit_memory(&self, reserved: u64, additional: u64, peak: u64, error: &'static str) -> Result<()> {

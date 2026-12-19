@@ -70,7 +70,13 @@ requires resealing pending tasks as part of the rotation transaction.
 
 ## Network model
 
-Each online Safe connects only to its own gateway VM. Application traffic uses
+Each online Safe connects only to its own isolated gateway: a dedicated gateway
+VM in the default mode, or its own isolated cell (network namespace, NIC pair,
+UIDs, cgroup and Tor process) inside a pooled gateway VM when the controller is
+configured with `gateway_mode: "pooled"`. In pooled mode up to four cells share
+one gateway VM kernel, QEMU process and supervisor; cells never share Tor,
+proxy workers, rules, tokens or network state, and a cell reuse resets its
+namespaces and recreates its NICs. Application traffic uses
 Tor or the selected SOCKS5 endpoint. Public destination DNS resolution happens
 through that transport; UDP, IPv6 bypasses, direct DNS and direct connections
 are denied. The host's DHCP/Wi-Fi boundary is separate.

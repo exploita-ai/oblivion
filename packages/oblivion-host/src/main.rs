@@ -7,6 +7,8 @@ mod family_rotation_host;
 #[cfg(target_os = "linux")]
 mod gateway;
 #[cfg(target_os = "linux")]
+mod gateway_pool;
+#[cfg(target_os = "linux")]
 mod safe_access_store;
 #[cfg(target_os = "linux")]
 mod ipc;

@@ -2,7 +2,7 @@ use oblivion_host::scope;
 use crate::storage::{Error, Result, require};
 use oblivion_host::channel::{self, Channel};
 use oblivion_transport::policy::Tools;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,10 +25,62 @@ pub const EXPORT_UID: u32 = 1103;
 pub const EXPORT_DEVICE: &str = "/dev/mapper/oblivion-export";
 pub const IMPORT_DEVICE: &str = "/dev/mapper/oblivion-import";
 
-#[derive(Clone, Copy)]
+/// Per-cell NIC MACs inside a pool VM. The cell byte keeps pairs unique and
+/// the generation byte forces a fresh link identity after every reuse.
+pub fn pool_mac(cell: u8, generation: u32, outside: bool) -> String {
+    format!("52:54:00:{:02x}:{:02x}:{:02x}", if outside { 0x71 } else { 0x70 }, cell, (generation & 0xff) as u8)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GatewayMode {
+    #[default]
+    Dedicated,
+    Pooled,
+}
+
+fn default_pool_memory_mib() -> u32 { 1024 }
+fn default_pool_cpus() -> u8 { 2 }
+fn default_pool_max_vms() -> u8 { 4 }
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoolConfig {
+    #[serde(default = "default_pool_cells")]
+    pub cells: u8,
+    #[serde(default = "default_pool_memory_mib")]
+    pub memory_mib: u32,
+    #[serde(default = "default_pool_cpus")]
+    pub cpus: u8,
+    #[serde(default = "default_pool_max_vms")]
+    pub max_vms: u8,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            cells: default_pool_cells(),
+            memory_mib: default_pool_memory_mib(),
+            cpus: default_pool_cpus(),
+            max_vms: default_pool_max_vms(),
+        }
+    }
+}
+
+impl PoolConfig {
+    pub fn validate(&self) -> Result<()> {
+        require((1..=4).contains(&self.cells), "invalid_pool_cells")?;
+        require((512..=4096).contains(&self.memory_mib), "invalid_pool_memory")?;
+        require((1..=4).contains(&self.cpus), "invalid_pool_cpus")?;
+        require((1..=8).contains(&self.max_vms), "invalid_pool_max_vms")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Session,
     Gateway,
+    PoolGateway(u8),
     Import,
     Export,
     OnionUplink,
@@ -38,6 +90,14 @@ pub enum Role {
 
 impl Role {
     fn name(self) -> String {
+        // Pool VMs belong to the controller-level broker, outside any slot.
+        if let Self::PoolGateway(index) = self {
+            return if index == 0 {
+                "oblivion-gateway-pool-vm".to_owned()
+            } else {
+                format!("oblivion-gateway-pool-vm-{index}")
+            };
+        }
         scope::current().name(match self {
             Self::Session => "oblivion-session",
             Self::Gateway => "oblivion-gateway-vm",
@@ -46,10 +106,14 @@ impl Role {
             Self::OnionUplink => "oblivion-onion-uplink",
             Self::OnionGateway => oblivion_host::onion_vm::Kind::Gateway.name(),
             Self::OnionFile => oblivion_host::onion_vm::Kind::File.name(),
+            Self::PoolGateway(_) => unreachable!(),
         })
     }
 
     fn uid(self) -> u32 {
+        if matches!(self, Self::PoolGateway(_)) {
+            return GATEWAY_UID;
+        }
         scope::uid(match self {
             Self::Session => VM_UID,
             Self::Gateway => GATEWAY_UID,
@@ -58,6 +122,7 @@ impl Role {
             Self::OnionUplink => GATEWAY_UID,
             Self::OnionGateway => oblivion_host::onion_vm::GATEWAY_UID,
             Self::OnionFile => oblivion_host::onion_vm::FILE_UID,
+            Self::PoolGateway(_) => unreachable!(),
         })
     }
 
@@ -66,7 +131,7 @@ impl Role {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Accelerator {
     #[default]
@@ -75,7 +140,7 @@ enum Accelerator {
     Tcg,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DynamicMemory {
     #[serde(default)]
@@ -89,6 +154,7 @@ struct DynamicMemory {
 }
 
 fn default_documents_keep_mib() -> u32 { 1024 }
+fn default_pool_cells() -> u8 { 4 }
 fn default_true() -> bool { true }
 
 impl Default for DynamicMemory {
@@ -130,6 +196,8 @@ pub struct Config {
     accelerator: Accelerator,
     #[serde(default)]
     dynamic_memory: DynamicMemory,
+    #[serde(default = "default_pool_cells")]
+    pool_cells: u8,
     #[cfg(feature = "lab-emulation")]
     #[serde(default)]
     guest_early_console: bool,
@@ -143,6 +211,7 @@ impl Config {
             "invalid_vm_memory",
         )?;
         require((1..=16).contains(&self.cpus), "invalid_vm_cpus")?;
+        require((1..=4).contains(&self.pool_cells), "invalid_pool_cells")?;
         self.dynamic_memory.validate()?;
         for path in [&self.root, &self.kernel, &self.initrd, &self.filesystem] {
             require(
@@ -192,6 +261,27 @@ impl Config {
         Ok(())
     }
 
+    /// A shared gateway pool VM reuses the gateway image with its own size
+    /// ceiling and a fixed number of isolated cell NIC pairs.
+    pub fn for_pool(&self, cells: u8, memory_mib: u32, cpus: u8) -> Result<Config> {
+        require((1..=4).contains(&cells), "invalid_pool_cells")?;
+        let result = Config {
+            root: self.root.clone(),
+            kernel: self.kernel.clone(),
+            initrd: self.initrd.clone(),
+            filesystem: self.filesystem.clone(),
+            memory_mib,
+            cpus,
+            accelerator: self.accelerator,
+            dynamic_memory: DynamicMemory { enabled: true, documents_keep_mib: 1024, free_page_reporting: true },
+            pool_cells: cells,
+            #[cfg(feature = "lab-emulation")]
+            guest_early_console: self.guest_early_console,
+        };
+        result.validate()?;
+        Ok(result)
+    }
+
     pub fn start_agent(&self, token: &str, web_access: &str, tools: Tools) -> Result<()> {
         require(matches!(web_access, "strict" | "open"), "invalid_web_access")?;
         self.launch(Role::Session, true, false, false, true, false, false)?;
@@ -214,6 +304,11 @@ impl Config {
 
     pub fn start_role(&self, role: Role) -> Result<()> {
         self.launch(role, false, false, false, false, false, false)
+    }
+
+    pub fn start_pool(&self, index: u8) -> Result<()> {
+        require(index < 8, "invalid_pool_index")?;
+        self.launch(Role::PoolGateway(index), false, false, false, false, false, false)
     }
 
     pub fn start_live_export(&self) -> Result<()> {
@@ -364,7 +459,7 @@ impl Config {
             "PrivateDevices=yes".to_owned(),
             format!(
                 "PrivateNetwork={}",
-                if !matches!(role, Role::Gateway) {
+                if !matches!(role, Role::Gateway | Role::PoolGateway(_)) {
                     "yes"
                 } else {
                     "no"
@@ -372,7 +467,7 @@ impl Config {
             ),
             format!(
                 "RestrictAddressFamilies={}",
-                if !matches!(role, Role::Gateway) {
+                if !matches!(role, Role::Gateway | Role::PoolGateway(_)) {
                     "AF_UNIX"
                 } else {
                     "AF_UNIX AF_INET"
@@ -402,7 +497,7 @@ impl Config {
             "TimeoutStopSec=5".to_owned(),
             "SendSIGKILL=yes".to_owned(),
             "Restart=no".to_owned(),
-            "TasksMax=128".to_owned(),
+            "TasksMax=256".to_owned(),
             format!("MemoryMax={}M", self.memory_mib + 512),
             "MemorySwapMax=0".to_owned(),
         ];
@@ -432,6 +527,10 @@ impl Config {
             // No ordering dependency: the owner's ExecStopPost waits for this
             // VM, so Before=owner/controller would deadlock their stop jobs.
             args.push("--property=BindsTo=oblivion-gateway-host.service".to_owned());
+        }
+        if matches!(role, Role::PoolGateway(_)) {
+            // The controller-level pool owner stops all pool VMs when it stops.
+            args.push("--property=BindsTo=oblivion-gateway-pool.service".to_owned());
         }
         if matches!(role, Role::OnionGateway | Role::OnionFile) {
             // The owner waits for cleanup; adding Before=owner would deadlock
@@ -480,7 +579,12 @@ impl Config {
             ]);
         }
         if network {
-            args.push("--property=BindReadOnlyPaths=/run/oblivion-gateway-vm/inside.sock:/run/oblivion-session/network.sock".to_owned());
+            let source = if crate::gateway::pooled() {
+                crate::gateway::pool_inside_socket()?
+            } else {
+                "/run/oblivion-gateway-vm/inside.sock".to_owned()
+            };
+            args.push(format!("--property=BindReadOnlyPaths={source}:/run/oblivion-session/network.sock"));
         }
         if matches!(self.accelerator, Accelerator::Kvm) {
             args.extend([
@@ -497,7 +601,7 @@ impl Config {
         // Safe and gateway guests report free pages to the host. Only the Safe
         // has a Documents balloon target; the gateway keeps its configured RAM.
         let balloon = if self.dynamic_memory.enabled
-            && matches!(role, Role::Session | Role::Gateway)
+            && matches!(role, Role::Session | Role::Gateway | Role::PoolGateway(_))
         {
             balloon_device(binary, self.dynamic_memory.free_page_reporting)
         } else {
@@ -548,7 +652,7 @@ impl Config {
             // has no guest_early_console field and rejects that configuration.
             "-serial".to_owned(), serial,
             "-kernel".to_owned(), "/kernel".to_owned(), "-initrd".to_owned(), "/initrd".to_owned(),
-            "-append".to_owned(), format!("root=/dev/vda ro rootfstype=squashfs {logging} panic=-1{}{}{}{}{}{}{}", if network { " oblivion.network=1" } else { "" }, if documents { " oblivion.documents=1" } else { "" }, if resize { " oblivion.resize=1" } else { "" }, if native { " oblivion.native=1" } else { "" }, if share { " oblivion.share=1" } else { "" }, if live_export { " oblivion.live-export=1" } else { "" }, if ram { " oblivion.ram=1" } else { "" }),
+            "-append".to_owned(), format!("root=/dev/vda ro rootfstype=squashfs {logging} panic=-1{}{}{}{}{}{}{}{}", if network { " oblivion.network=1" } else { "" }, if documents { " oblivion.documents=1" } else { "" }, if resize { " oblivion.resize=1" } else { "" }, if native { " oblivion.native=1" } else { "" }, if share { " oblivion.share=1" } else { "" }, if live_export { " oblivion.live-export=1" } else { "" }, if ram { " oblivion.ram=1" } else { "" }, if let Role::PoolGateway(_) = role { format!(" oblivion.pool={}", self.pool_cells) } else { String::new() }),
             "-drive".to_owned(), "file=/root.squashfs,format=raw,if=none,id=root,readonly=on".to_owned(),
             "-device".to_owned(), "virtio-blk-pci,drive=root,serial=oblivion-root".to_owned(),
         ]);
@@ -661,6 +765,58 @@ impl Config {
                 "-device".to_owned(),
                 "virtio-net-pci,netdev=outside,mac=52:54:00:6f:00:02,romfile=".to_owned(),
             ]);
+        }
+        if let Role::PoolGateway(index) = role {
+            require(index < 8, "invalid_pool_index")?;
+            args.extend([
+                "-S".to_owned(),
+                "-device".to_owned(),
+                "virtio-serial-pci,id=oblivion-pool-serial".to_owned(),
+            ]);
+            // Q35 does not allow hotplugging devices directly on pcie.0.
+            // Each cell pair owns two root ports so its NICs can be removed
+            // and recreated with a fresh generation through QMP.
+            for cell in 0..self.pool_cells {
+                for (offset, kind) in ["inside", "outside"].into_iter().enumerate() {
+                    let port = 1 + cell * 2 + offset as u8;
+                    let port_id = match kind {
+                        "inside" => format!("rpc{cell}in"),
+                        _ => format!("rpc{cell}out"),
+                    };
+                    args.extend([
+                        "-device".to_owned(),
+                        format!("pcie-root-port,id={port_id},bus=pcie.0,addr=0x{:x},chassis={port},slot={port}", port + 15),
+                    ]);
+                }
+            }
+            for cell in 0..self.pool_cells {
+                for kind in ["inside", "outside"] {
+                    let id = if kind == "inside" { format!("pin{cell}") } else { format!("pout{cell}") };
+                    let mac = pool_mac(cell, 0, kind == "outside");
+                    let bus = if kind == "inside" { format!("rpc{cell}in") } else { format!("rpc{cell}out") };
+                    if kind == "inside" {
+                        args.extend([
+                            "-netdev".to_owned(),
+                            format!("stream,id={id},server=on,addr.type=unix,addr.path={}/in-{cell}-0.sock", role.runtime()),
+                            "-device".to_owned(),
+                            format!("virtio-net-pci,id={id}d,netdev={id},mac={mac},romfile=,bus={bus}"),
+                        ]);
+                    } else {
+                        args.extend([
+                            "-netdev".to_owned(),
+                            format!("user,id={id},ipv6=off"),
+                            "-device".to_owned(),
+                            format!("virtio-net-pci,id={id}d,netdev={id},mac={mac},romfile=,bus={bus}"),
+                        ]);
+                    }
+                }
+                args.extend([
+                    "-chardev".to_owned(),
+                    format!("socket,id=control{cell},path={}/control-{cell}.sock,server=on,wait=off", role.runtime()),
+                    "-device".to_owned(),
+                    format!("virtserialport,chardev=control{cell},bus=oblivion-pool-serial.0,name=oblivion.gateway.{cell}"),
+                ]);
+            }
         }
         if matches!(role, Role::OnionGateway | Role::OnionFile) {
             require(!network && !documents && !resize, "invalid_onion_launch")?;
@@ -1323,6 +1479,107 @@ pub fn resume_gateway() -> Result<()> {
     Ok(())
 }
 
+pub fn pool_cont(index: u8) -> Result<()> {
+    qmp(Role::PoolGateway(index), "cont")?;
+    Ok(())
+}
+
+fn qmp_optional(role: Role, operation: &str, arguments: Value) -> Result<Value> {
+    qmp_descriptor_full(role, operation, arguments, None, true)
+}
+
+/// Remove one old cell link pair from a shared pool VM. QEMU unplugs the
+/// frontend asynchronously, so netdev removal is retried while the guest
+/// finishes releasing the device.
+pub fn pool_remove_pair(index: u8, cell: u8) -> Result<()> {
+    let role = Role::PoolGateway(index);
+    let inside = format!("pin{cell}");
+    let outside = format!("pout{cell}");
+    for id in [&inside, &outside] {
+        let _ = qmp_optional(role, "device_del", json!({"id": format!("{id}d")}));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for id in [&inside, &outside] {
+        loop {
+            let response = qmp_optional(role, "netdev_del", json!({"id": id}))?;
+            if response != Value::Null {
+                break;
+            }
+            // A missing netdev is already removed. Probe with a harmless
+            // query through the human monitor when the retry deadline passes.
+            if Instant::now() >= deadline {
+                let text = qmp_optional(role, "human-monitor-command", json!({"command-line": "info network"}))?;
+                let listed = text.get("return").and_then(Value::as_str)
+                    .is_some_and(|value| value.lines().any(|line| line.split_whitespace().any(|part| part == id)));
+                if listed { return Err(Error("vm_control_rejected")); }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    // netdev_del can be accepted before the frontend disappears from the
+    // machine. The next generation reuses the pair's device IDs and root
+    // ports, so wait for QEMU to finish unrealizing both NICs; otherwise
+    // device_add fails with a duplicate ID or an occupied slot.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tree = qmp_optional(
+            role,
+            "human-monitor-command",
+            json!({"command-line": "info qtree"}),
+        )?;
+        let text = tree
+            .get("return")
+            .and_then(Value::as_str)
+            .ok_or(Error("vm_control_rejected"))?;
+        let inside_gone = !text.contains(&format!("id \"{inside}d\""));
+        let outside_gone = !text.contains(&format!("id \"{outside}d\""));
+        if inside_gone && outside_gone {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(Error("vm_control_rejected"));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
+/// Add a fresh cell pair with a new generation identity and socket path.
+pub fn pool_add_pair(index: u8, cell: u8, generation: u32) -> Result<()> {
+    let role = Role::PoolGateway(index);
+    let runtime = role.runtime();
+    let inside = format!("pin{cell}");
+    let outside = format!("pout{cell}");
+    let inside_socket = format!("{runtime}/in-{cell}-{generation}.sock");
+    // Never leave a stale Unix socket from an interrupted reset in place.
+    let _ = fs::remove_file(&inside_socket);
+    let inside_netdev = qmp_optional(role, "netdev_add", json!({
+        "type": "stream", "id": inside, "server": true,
+        "addr": {"type": "unix", "path": inside_socket}
+    }))?;
+    require(inside_netdev != Value::Null, "vm_control_rejected")?;
+    let inside_device = qmp_optional(role, "device_add", json!({
+        "driver": "virtio-net-pci", "id": format!("{inside}d"), "netdev": inside,
+        "mac": pool_mac(cell, generation, false), "romfile": "", "bus": format!("rpc{cell}in")
+    }))?;
+    require(inside_device != Value::Null, "vm_control_rejected")?;
+    let outside_netdev = qmp_optional(role, "netdev_add", json!({
+        "type": "user", "id": outside, "ipv6": false
+    }))?;
+    require(outside_netdev != Value::Null, "vm_control_rejected")?;
+    let outside_device = qmp_optional(role, "device_add", json!({
+        "driver": "virtio-net-pci", "id": format!("{outside}d"), "netdev": outside,
+        "mac": pool_mac(cell, generation, true), "romfile": "", "bus": format!("rpc{cell}out")
+    }))?;
+    require(outside_device != Value::Null, "vm_control_rejected")?;
+    Ok(())
+}
+
+pub fn pool_inside_socket(index: u8, cell: u8, generation: u32) -> String {
+    format!("{}/in-{cell}-{generation}.sock", Role::PoolGateway(index).runtime())
+}
+
 pub fn resume_transfer(role: Role) -> Result<()> {
     qmp(role, "cont")?;
     Ok(())
@@ -1486,6 +1743,16 @@ fn qmp_descriptor(
     arguments: Value,
     descriptor: Option<&std::fs::File>,
 ) -> Result<Value> {
+    qmp_descriptor_full(role, operation, arguments, descriptor, false)
+}
+
+fn qmp_descriptor_full(
+    role: Role,
+    operation: &str,
+    arguments: Value,
+    descriptor: Option<&std::fs::File>,
+    optional: bool,
+) -> Result<Value> {
     // Copy hotplug/cleanup runs outside the foreground storage request. QEMU's
     // Unix monitor accepts one client: serialize those callers per VM rather
     // than allowing a directory refresh to consume an unrelated monitor frame.
@@ -1568,6 +1835,9 @@ fn qmp_descriptor(
             let response = read_qmp(&mut reader)?;
             if response.get("event").is_some() {
                 continue;
+            }
+            if optional && response.get("error").is_some() && command == operation {
+                return Ok(Value::Null);
             }
             require(
                 response.get("error").is_none() && response.get("return").is_some(),
@@ -1672,5 +1942,40 @@ mod dynamic_memory_tests {
         assert_eq!(balloon_device_from_help("virtio-balloon-pci.deflate-on-oom bool\n", true), "virtio-balloon-pci");
         let missing = Command::new("/definitely/not/qemu").args(["-device", "virtio-balloon-pci,help"]).output();
         assert!(missing.is_err());
+    }
+}
+
+#[cfg(test)]
+mod pool_configuration_tests {
+    use super::*;
+
+    #[test]
+    fn pool_configuration_defaults_and_strict_validation() {
+        let pool = PoolConfig::default();
+        assert_eq!((pool.cells, pool.memory_mib, pool.cpus, pool.max_vms), (4, 1024, 2, 4));
+        assert!(pool.validate().is_ok());
+        let custom: PoolConfig = serde_json::from_str(r#"{"cells":2,"memory_mib":768,"cpus":1,"max_vms":3}"#).unwrap();
+        assert!(custom.validate().is_ok());
+        assert!(serde_json::from_str::<PoolConfig>(r#"{"cells":4,"unknown":1}"#).is_err());
+        assert!(serde_json::from_str::<PoolConfig>(r#"{"cells":0}"#).unwrap().validate().is_err());
+        assert!(serde_json::from_str::<PoolConfig>(r#"{"cells":5}"#).unwrap().validate().is_err());
+        assert!(serde_json::from_str::<PoolConfig>(r#"{"memory_mib":511}"#).unwrap().validate().is_err());
+        assert!(serde_json::from_str::<PoolConfig>(r#"{"max_vms":9}"#).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn gateway_mode_parses_only_the_two_modes() {
+        assert!(matches!(serde_json::from_str::<GatewayMode>("\"dedicated\"").unwrap(), GatewayMode::Dedicated));
+        assert!(matches!(serde_json::from_str::<GatewayMode>("\"pooled\"").unwrap(), GatewayMode::Pooled));
+        assert!(serde_json::from_str::<GatewayMode>("\"shared\"").is_err());
+    }
+
+    #[test]
+    fn pool_macs_identify_cell_generation_and_side() {
+        assert_eq!(pool_mac(0, 0, false), "52:54:00:70:00:00");
+        assert_eq!(pool_mac(0, 0, true), "52:54:00:71:00:00");
+        assert_eq!(pool_mac(3, 7, false), "52:54:00:70:03:07");
+        assert_ne!(pool_mac(1, 1, false), pool_mac(1, 1, true));
+        assert_ne!(pool_mac(1, 1, false), pool_mac(1, 2, false));
     }
 }

@@ -1,0 +1,34 @@
+[Unit]
+Description=Oblivion shared gateway pool owner
+After=local-fs.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/oblivion-storage --config /etc/oblivion/controller.json gateway-pool-run
+ExecStopPost=-/usr/bin/systemctl stop oblivion-gateway-pool-vm.service oblivion-gateway-pool-vm-1.service oblivion-gateway-pool-vm-2.service oblivion-gateway-pool-vm-3.service oblivion-gateway-pool-vm-4.service oblivion-gateway-pool-vm-5.service oblivion-gateway-pool-vm-6.service oblivion-gateway-pool-vm-7.service
+Restart=no
+KillMode=control-group
+TimeoutStartSec=90
+TimeoutStopSec=30
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_KILL
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/oblivion -/run/oblivion-gateway-pool-vm -/run/oblivion-gateway-pool-vm-1 -/run/oblivion-gateway-pool-vm-2 -/run/oblivion-gateway-pool-vm-3 -/run/oblivion-gateway-pool-vm-4 -/run/oblivion-gateway-pool-vm-5 -/run/oblivion-gateway-pool-vm-6 -/run/oblivion-gateway-pool-vm-7
+ReadOnlyPaths=/run/oblivion/general
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+StandardInput=null
+StandardOutput=null
+StandardError=null

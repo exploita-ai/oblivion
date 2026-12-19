@@ -2,6 +2,17 @@
 set -eu
 test "$(id -u)" = 0
 test "$(wc -l < /proc/swaps)" = 1
+# A pooled gateway VM has no root-namespace data interfaces. The pool
+# supervisor quarantines the root namespace and configures each cell namespace.
+case " $(cat /proc/cmdline) " in
+    *" oblivion.pool="*) exit 0 ;;
+esac
+waited=0
+while [ ! -e /sys/class/net/inside0 ] || [ ! -e /sys/class/net/outside0 ]; do
+    waited=$((waited + 1))
+    if [ "$waited" -ge 100 ]; then exit 1; fi
+    sleep 0.1
+done
 # A failed policy load keeps both interfaces down and prevents Tor startup.
 ip link set inside0 down
 ip link set outside0 down

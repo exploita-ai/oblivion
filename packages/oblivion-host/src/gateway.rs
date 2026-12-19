@@ -11,10 +11,57 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 fn unit() -> String { oblivion_host::scope::owner("oblivion-gateway-host") }
+
+static POOL_MODE: AtomicBool = AtomicBool::new(false);
+static POOL_CONFIG: Mutex<Option<vm::PoolConfig>> = Mutex::new(None);
+
+pub(crate) fn configure_mode(mode: vm::GatewayMode, config: vm::PoolConfig) {
+    POOL_MODE.store(mode == vm::GatewayMode::Pooled, Ordering::Relaxed);
+    if let Ok(mut current) = POOL_CONFIG.lock() {
+        *current = Some(config);
+    }
+}
+
+pub(crate) fn pooled() -> bool {
+    POOL_MODE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn pool_config() -> Option<vm::PoolConfig> {
+    POOL_CONFIG.lock().ok().and_then(|current| current.clone())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PoolLease {
+    vm: u8,
+    cell: u8,
+    generation: u32,
+    inside_socket: String,
+}
+
+pub(crate) fn pool_inside_socket() -> Result<String> {
+    let file = crate::storage::trusted_file(&crate::storage::runtime_record("pool-lease.json"))?;
+    let lease: PoolLease = serde_json::from_reader(file)
+        .map_err(|_| Error("gateway_pool_lease_invalid"))?;
+    require(lease.vm < 8 && lease.cell < 4, "gateway_pool_lease_invalid")?;
+    let expected = vm::pool_inside_socket(lease.vm, lease.cell, lease.generation);
+    require(
+        lease.inside_socket == expected
+            && lease.inside_socket.starts_with("/run/oblivion-gateway-pool-vm")
+            && lease.inside_socket.ends_with(".sock")
+            && !lease.inside_socket.bytes().any(|byte| {
+                byte == b',' || byte == b':' || byte == b'%' || byte.is_ascii_whitespace()
+            }),
+        "gateway_pool_lease_invalid",
+    )?;
+    Ok(lease.inside_socket)
+}
 fn socket() -> String { oblivion_host::scope::path("/run/oblivion/gateway-control.sock") }
 
 #[derive(Deserialize, Serialize)]
@@ -135,6 +182,21 @@ pub fn start(wait: bool) -> Result<()> {
         matches!(state()?.as_str(), "inactive" | "failed"),
         "gateway_already_running",
     )?;
+    if pooled() {
+        let broker = "oblivion-gateway-pool.service";
+        let current = vm::unit_state(broker).map_err(|_| Error("gateway_pool_start_failed"))?;
+        if current == "failed" {
+            let _ = vm::execute("/usr/bin/systemctl", &["reset-failed".to_owned(), broker.to_owned()]);
+        }
+        if matches!(vm::unit_state(broker).map_err(|_| Error("gateway_pool_start_failed"))?.as_str(), "inactive" | "failed") {
+            vm::execute("/usr/bin/systemctl", &["start".to_owned(), broker.to_owned()])
+                .map_err(|_| Error("gateway_pool_start_failed"))?;
+        }
+        require(
+            vm::unit_state(broker).map_err(|_| Error("gateway_pool_start_failed"))? == "active",
+            "gateway_pool_start_failed",
+        )?;
+    }
     let arguments = if wait {
         vec!["start".to_owned(), unit()]
     } else {
@@ -166,6 +228,24 @@ pub(crate) fn destroy() -> Result<()> {
     if !matches!(state()?.as_str(), "inactive" | "failed") {
         vm::execute("/usr/bin/systemctl", &["stop".to_owned(), unit()])?;
     }
+    if pooled() {
+        let record = crate::storage::runtime_record("pool-lease.json");
+        let deadline = Instant::now() + Duration::from_secs(35);
+        while record.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if record.exists() {
+            // The release or reset was not confirmed: fail all pool cells shut
+            // before allowing this Safe or any other to continue.
+            for index in 0..8u8 {
+                let _ = vm::stop_role(Role::PoolGateway(index), true);
+            }
+            if fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_file()) {
+                let _ = fs::remove_file(&record);
+            }
+            require(!record.exists(), "gateway_shutdown_unconfirmed")?;
+        }
+    }
     vm::stop_role(Role::Gateway, true)?;
     if state()? == "failed" {
         vm::execute(
@@ -190,13 +270,20 @@ pub fn prepare() -> Result<Zeroizing<String>> {
     );
     // Only the point-to-point Ethernet socket is accessible to the session VM.
     // Its parent remains private to UID 1101; systemd binds this one socket.
-    let path = std::ffi::CString::new(oblivion_host::scope::path("/run/oblivion-gateway-vm/inside.sock")).unwrap();
+    let inside = if pooled() {
+        pool_inside_socket()?
+    } else {
+        oblivion_host::scope::path("/run/oblivion-gateway-vm/inside.sock")
+    };
+    let path = std::ffi::CString::new(inside.as_bytes())
+        .map_err(|_| Error("gateway_network_unavailable"))?;
+    let owner = if pooled() { vm::GATEWAY_UID } else { oblivion_host::scope::uid(vm::GATEWAY_UID) };
     require(
-        unsafe { libc::chown(path.as_ptr(), oblivion_host::scope::uid(vm::GATEWAY_UID), oblivion_host::scope::uid(vm::VM_UID)) } == 0,
+        unsafe { libc::chown(path.as_ptr(), owner, oblivion_host::scope::uid(vm::VM_UID)) } == 0,
         "gateway_network_unavailable",
     )?;
     fs::set_permissions(
-        Path::new(&oblivion_host::scope::path("/run/oblivion-gateway-vm/inside.sock")),
+        Path::new(&inside),
         fs::Permissions::from_mode(0o660),
     )
     .map_err(|_| Error("gateway_network_unavailable"))?;
@@ -332,19 +419,55 @@ pub fn serve(
     stopped
 }
 
+pub fn serve_pool(
+    config: &vm::Config,
+    transport: Transport,
+    network: bool,
+) -> Result<()> {
+    require(
+        network || matches!(transport, Transport::Tor {}),
+        "external_proxy_requires_network",
+    )?;
+    let _lock = lock_named("gateway.lock")?;
+    config.validate()?;
+    let slot = oblivion_host::scope::current().index();
+    let lease = crate::gateway_pool::lease(slot)?;
+    let record = PoolLease {
+        vm: lease.vm,
+        cell: lease.cell,
+        generation: lease.generation,
+        inside_socket: lease.inside_socket.clone(),
+    };
+    let bytes = serde_json::to_vec(&record).map_err(|_| Error("gateway_pool_lease_invalid"))?;
+    crate::storage::write_key_file("pool-lease.json", &bytes)?;
+    let result = connected_stream(&lease.stream, transport, network);
+    let released = crate::gateway_pool::release(&lease.stream);
+    match result {
+        Ok(()) => released,
+        Err(error) => {
+            let _ = released;
+            Err(error)
+        }
+    }
+}
+
 fn connected(transport: Transport, network: bool) -> Result<()> {
-    let mut tor = matches!(transport, Transport::Tor {});
     let stream = UnixStream::connect(format!("{}/control.sock", Role::Gateway.runtime()))
         .map_err(|_| Error("gateway_channel_unavailable"))?;
     peer(&stream, oblivion_host::scope::uid(vm::GATEWAY_UID))?;
-    let mut channel = Channel::new(&stream, Duration::from_secs(60));
     vm::resume_gateway()?;
+    connected_stream(&stream, transport, network)
+}
+
+fn connected_stream(stream: &UnixStream, transport: Transport, network: bool) -> Result<()> {
+    let mut tor = matches!(transport, Transport::Tor {});
+    let mut channel = Channel::new(stream, Duration::from_secs(60));
     let ready: Ready = serde_json::from_slice(&receive(&mut channel)?)
         .map_err(|_| Error("invalid_gateway_ready"))?;
     require(ready.ready && ready.version == 1, "invalid_gateway_ready")?;
     let request = Zeroizing::new(serde_json::to_vec(&serde_json::json!({"operation":"configure-tools", "transport":&transport}))
         .map_err(|_| Error("gateway_encode_failed"))?);
-    let mut channel = Channel::new(&stream, Duration::from_secs(30));
+    let mut channel = Channel::new(stream, Duration::from_secs(30));
     send(&mut channel, &request)?;
     drop(request);
     drop(transport);
@@ -367,16 +490,16 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
             state: saved.as_ref().map(oblivion_tor_state::State::as_str),
         })
         .map_err(|_| Error("gateway_encode_failed"))?;
-        exchange(&stream, &initial, false)?;
-        checkpoint(&stream, &mut saved, writable, false)?
+        exchange(stream, &initial, false)?;
+        checkpoint(stream, &mut saved, writable, false)?
     } else {
         true
     };
     let mut network_ready = !network || bootstrapped;
     if network && tor {
-        exchange(&stream, b"{\"operation\":\"tor-enable\"}", false)?;
+        exchange(stream, b"{\"operation\":\"tor-enable\"}", false)?;
     }
-    let mut observed = observe(&stream)?;
+    let mut observed = observe(stream)?;
     let mut observed_at = Instant::now();
     network_ready = network_ready && observed.isolated && (!network || observed.ready);
     if let Ok(meta) = fs::symlink_metadata(&socket()) {
@@ -397,7 +520,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
     loop {
         if let Some(process) = &session {
             if session_exited(process)? {
-                exchange(&stream, b"{\"operation\":\"revoke\"}", false)?;
+                exchange(stream, b"{\"operation\":\"revoke\"}", false)?;
                 active = false;
                 session = None;
             }
@@ -434,7 +557,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         ok: bool,
                         refused: Vec<Refused>,
                     }
-                    let mut private = Channel::new(&stream, Duration::from_secs(10));
+                    let mut private = Channel::new(stream, Duration::from_secs(10));
                     send(&mut private, b"{\"operation\":\"refused\"}")?;
                     let report: Report = serde_json::from_slice(&receive(&mut private)?)
                         .map_err(|_| Error("invalid_gateway_refusals"))?;
@@ -457,7 +580,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                         operation: "transport-change", transport: selected,
                         state: saved.as_ref().map(oblivion_tor_state::State::as_str),
                     }).map_err(|_| Error("gateway_encode_failed"))?);
-                    let mut private = Channel::new(&stream, Duration::from_secs(150));
+                    let mut private = Channel::new(stream, Duration::from_secs(150));
                     send(&mut private, &bytes)?;
                     let status: Status = serde_json::from_slice(&receive(&mut private)?)
                         .map_err(|_| Error("invalid_gateway_status"))?;
@@ -465,11 +588,11 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     if status.ok {
                         let had_tor = tor;
                         tor = matches!(selected, Transport::Tor {});
-                        if had_tor || tor { checkpoint(&stream, &mut saved, writable, false)?; }
+                        if had_tor || tor { checkpoint(stream, &mut saved, writable, false)?; }
                     }
                     transport_failed = !status.ok;
                     change_error = if status.ok { None } else { change_code(status.error) };
-                    observed = observe(&stream)?;
+                    observed = observe(stream)?;
                     observed_at = Instant::now();
                     checked = Instant::now();
                     network_ready = status.ok && observed.isolated && observed.ready;
@@ -502,9 +625,9 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                 }
                 if matches!(request, Request::Stop {}) {
                     if tor {
-                        checkpoint(&stream, &mut saved, writable, true)?;
+                        checkpoint(stream, &mut saved, writable, true)?;
                     } else {
-                        exchange(&stream, b"{\"operation\":\"shutdown\"}", false)?;
+                        exchange(stream, b"{\"operation\":\"shutdown\"}", false)?;
                     }
                     send(
                         &mut Channel::new(&client, Duration::from_secs(5)),
@@ -534,7 +657,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                     Request::Stop {} | Request::Observe {} | Request::Refused {} | Request::TransportChange { .. } => unreachable!(),
                 };
                 exchange(
-                    &stream,
+                    stream,
                     if matches!(request, Request::Check {}) {
                         b"{\"operation\":\"status\"}"
                     } else {
@@ -544,7 +667,7 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
                 )?;
                 active = next;
                 if matches!(request, Request::Policy { .. }) {
-                    observed = observe(&stream)?;
+                    observed = observe(stream)?;
                     observed_at = Instant::now();
                     network_ready = observed.isolated && observed.ready;
                 }
@@ -564,15 +687,15 @@ fn connected(transport: Transport, network: bool) -> Result<()> {
             Err(_) => return Err(Error("gateway_socket_failed")),
         }
         std::thread::sleep(Duration::from_millis(250));
-        exchange(&stream, b"{\"operation\":\"status\"}", active)?;
+        exchange(stream, b"{\"operation\":\"status\"}", active)?;
         if checked.elapsed() >= Duration::from_secs(4) {
             checked = Instant::now();
             let bootstrapped = if tor && !transport_failed {
-                checkpoint(&stream, &mut saved, writable, false)?
+                checkpoint(stream, &mut saved, writable, false)?
             } else {
                 true
             };
-            observed = observe(&stream)?;
+            observed = observe(stream)?;
             observed_at = Instant::now();
             network_ready = observed.isolated && (!network || (bootstrapped && observed.ready));
         }

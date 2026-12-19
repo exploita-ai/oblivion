@@ -110,10 +110,10 @@ The package owns these current paths only:
 | `/usr/bin/oblivion-manager` | Wrapper setting installed OpenTUI assets and private RAM extraction directory |
 | `/usr/lib/oblivion/manager/` | Compiled manager, matching OpenTUI native library, included license notices |
 | `/usr/lib/oblivion/vm/` | Session, gateway, import, export, onion-gateway, onion-file kernels/initrds/squashfs; confined QEMU root |
-| `/usr/lib/systemd/system/oblivion-*.service` | Eight explicitly allowlisted controller/recovery/owner units; no graphical, debug, clipboard, relay or OS-network services |
+| `/usr/lib/systemd/system/oblivion-*.service` | Explicitly allowlisted controller/recovery/owner units, including the optional shared gateway pool owner; no graphical, debug, clipboard, relay or OS-network services |
 | `/usr/lib/sysusers.d/oblivion.conf` | Fixed per-role service identities for slots 0–31; collision checked before creation |
 | `/etc/oblivion/installation.json` | Root-owned current-format `controller-runtime` marker (private VM only) |
-| `/usr/share/oblivion/controller.template.json` | Non-secret controller defaults for initial configuration |
+| `/usr/share/oblivion/controller.template.json` | Non-secret controller defaults for initial configuration, including `gateway_mode` (`dedicated` default) and `gateway_pool` limits |
 | `/usr/lib/oblivion/debian/` | Configuration helper and dependency/unit declarations |
 | `/usr/share/doc/oblivion-stack/` | License notices, exact file manifest and build inventories |
 

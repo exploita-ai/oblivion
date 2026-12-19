@@ -62,6 +62,9 @@ export const nativeStatus = z.object({
     enabled: z.boolean(), temporary: z.boolean(),
   }).nullable().optional(),
   safe_access: z.object({ current: z.enum(["open", "strict", "offline"]), saved: z.enum(["open", "strict", "offline"]).nullable(), temporary: z.boolean() }),
+  gateway_mode: z.enum(["dedicated", "pooled"]).optional(),
+  gateway_pool: z.object({ cells: z.number().int().min(1).max(4), max_vms: z.number().int().min(1).max(8),
+    active_vms: z.number().int().nonnegative(), busy_cells: z.number().int().nonnegative() }).nullable().optional(),
 })
 
 export type NativeStatus = z.infer<typeof nativeStatus>

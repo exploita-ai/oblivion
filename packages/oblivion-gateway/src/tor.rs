@@ -1,3 +1,4 @@
+use crate::cell::CellEnv;
 use oblivion_tor_state::{LIMIT, State, VERSION};
 use serde::Deserialize;
 use std::fs::{self, File, OpenOptions};
@@ -5,11 +6,31 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
-use std::process::{Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-pub struct Tor;
+pub struct Tor {
+    uid: u32,
+    control_path: PathBuf,
+    cookie_path: PathBuf,
+    state_path: PathBuf,
+    mode: TorMode,
+}
+
+enum TorMode {
+    Service,
+    Process(PoolTor),
+}
+
+struct PoolTor {
+    env: CellEnv,
+    config: PathBuf,
+    data: PathBuf,
+    child: Option<Child>,
+}
 
 /// A recipient's canonical base32 X25519 public key, never its private key.
 #[derive(Deserialize)]
@@ -120,41 +141,140 @@ impl OnionService {
 }
 
 impl Tor {
+    fn dedicated() -> Self {
+        Self {
+            uid: 1200,
+            control_path: PathBuf::from("/run/tor/control"),
+            cookie_path: PathBuf::from("/run/tor/control.authcookie"),
+            state_path: PathBuf::from("/var/lib/tor/state"),
+            mode: TorMode::Service,
+        }
+    }
+
     pub fn initialize(state: Option<State>) -> io::Result<Self> {
+        Self::initialize_mode(Self::dedicated(), state)
+    }
+
+    pub fn initialize_pool(env: &CellEnv, state: Option<State>) -> io::Result<Self> {
+        let config = env.tor_config.clone().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let data = env.tor_data.clone().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let control_path = env.tor_control.clone().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let cookie_path = env.tor_cookie.clone().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let state_path = env.tor_state.clone().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let id = env.cell.ok_or_else(|| io::Error::other("tor_not_initialized"))?;
+        let _ = id;
+        let tor = Self {
+            uid: env.uids.tor,
+            control_path,
+            cookie_path,
+            state_path,
+            mode: TorMode::Process(PoolTor { env: env.clone(), config, data, child: None }),
+        };
+        Self::initialize_mode(tor, state)
+    }
+
+    fn initialize_mode(mut tor: Self, state: Option<State>) -> io::Result<Self> {
         let had_guards = state.as_ref().is_some_and(State::has_guards);
-        // Lazy startup: SOCKS mode must never launch Tor. Starting disabled
-        // here initializes Tor's RAM state before import. Type=simple only
-        // confirms process creation: wait for control before asking it to stop.
-        service("start")?;
-        ready()?;
-        service("stop")?;
-        // Tor has only run with DisableNetwork=1 in this fresh VM. Replace its
-        // initial RAM state before permitting any external connection.
+        // Starting disabled initializes Tor's RAM state before any external
+        // connection is permitted. A saved state replaces it only after stop.
+        tor.start()?;
+        tor.ready()?;
+        tor.stop()?;
         if let Some(state) = state {
+            let data = tor.state_path.parent().ok_or_else(|| io::Error::other("invalid_tor_state"))?;
+            let temporary = data.join("state.oblivion");
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open("/var/lib/tor/state.oblivion")?;
+                .open(&temporary)?;
             file.write_all(state.as_str().as_bytes())?;
             file.sync_all()?;
-            if unsafe { libc::fchown(file.as_raw_fd(), 1200, 1200) } != 0 {
+            if unsafe { libc::fchown(file.as_raw_fd(), tor.uid, tor.uid) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            fs::rename("/var/lib/tor/state.oblivion", "/var/lib/tor/state")?;
+            fs::rename(&temporary, &tor.state_path)?;
         }
-        service("start")?;
-        ready()?;
-        let tor = Self;
+        tor.start()?;
+        tor.ready()?;
         if had_guards && !tor.snapshot(false)?.has_guards() {
             return Err(io::Error::other("tor_state_rejected"));
         }
         Ok(tor)
     }
 
+    fn start(&mut self) -> io::Result<()> {
+        match &mut self.mode {
+            TorMode::Service => service("start"),
+            TorMode::Process(pool) => {
+                let env = &pool.env;
+                let netns = crate::cell::open_netns(env)?;
+                let cgroup = crate::cell::cgroup_path(env);
+                let uid = self.uid;
+                let config = pool.config.clone();
+                let parent = std::process::id() as libc::pid_t;
+                let mut command = Command::new("/usr/bin/tor");
+                command
+                    .arg("-f")
+                    .arg(&config)
+                    .env_clear()
+                    .current_dir("/")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                unsafe {
+                    command.pre_exec(move || {
+                        crate::cell::enter_namespace_and_cgroup(netns.as_ref(), cgroup.as_deref())?;
+                        let mut empty = std::mem::zeroed();
+                        libc::sigemptyset(&mut empty);
+                        if libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) != 0
+                            || libc::setgroups(0, std::ptr::null()) != 0
+                            || libc::setgid(uid) != 0
+                            || libc::setuid(uid) != 0
+                            || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
+                            || libc::getppid() != parent
+                        {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let child = command.spawn()?;
+                drop(command);
+                pool.child = Some(child);
+                Ok(())
+            }
+        }
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        match &mut self.mode {
+            TorMode::Service => service("stop"),
+            TorMode::Process(pool) => {
+                if let Some(mut child) = pool.child.take() {
+                    let pid = child.id() as libc::pid_t;
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        if child.try_wait()?.is_some() {
+                            return Ok(());
+                        }
+                        if Instant::now() >= deadline {
+                            child.kill()?;
+                            child.wait()?;
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub fn enable(&self) -> io::Result<()> {
-        let lines = control("SETCONF DisableNetwork=0\r\n")?;
+        let lines = self.control("SETCONF DisableNetwork=0\r\n")?;
         if !lines.is_empty() {
             return Err(io::Error::other("unexpected_tor_reply"));
         }
@@ -162,7 +282,7 @@ impl Tor {
     }
 
     pub fn disable(&self) -> io::Result<()> {
-        if !control("SETCONF DisableNetwork=1\r\n")?.is_empty() {
+        if !self.control("SETCONF DisableNetwork=1\r\n")?.is_empty() {
             return Err(io::Error::other("unexpected_tor_reply"));
         }
         Ok(())
@@ -173,54 +293,91 @@ impl Tor {
     }
 
     pub fn progress(&self) -> io::Result<u8> {
-        bootstrap_progress(&control("GETINFO status/bootstrap-phase\r\n")?)
+        bootstrap_progress(&self.control("GETINFO status/bootstrap-phase\r\n")?)
     }
 
     pub fn exits(&self) -> io::Result<std::collections::BTreeSet<String>> {
-        Ok(circuits(&information("circuit-status")?)?.into_iter()
+        Ok(circuits(&self.information("circuit-status")?)?.into_iter()
             .filter_map(|circuit| circuit.exit).collect())
     }
 
     pub fn prepare_rotation(&self, excluded: &std::collections::BTreeSet<String>) -> io::Result<()> {
         self.disable()?;
         let exits = excluded.iter().cloned().collect::<Vec<_>>().join(",");
-        if !control(&format!("SETCONF ExcludeExitNodes={exits}\r\n"))?.is_empty() {
+        if !self.control(&format!("SETCONF ExcludeExitNodes={exits}\r\n"))?.is_empty() {
             return Err(io::Error::other("unexpected_tor_reply"));
         }
         Ok(())
     }
 
     pub fn drained(&self) -> io::Result<bool> {
-        Ok(information("circuit-status")?.is_empty() && information("stream-status")?.is_empty())
+        Ok(self.information("circuit-status")?.is_empty() && self.information("stream-status")?.is_empty())
     }
 
     pub fn build_circuit(&self) -> io::Result<u32> {
-        let mut stream = connection()?;
+        let mut stream = self.connection()?;
         stream.write_all(b"EXTENDCIRCUIT 0 purpose=general\r\n")?;
         let line = read_line(&mut stream, Instant::now() + Duration::from_secs(5), &mut 4096)?;
         line.strip_prefix("250 EXTENDED ").and_then(|value| value.parse::<u32>().ok())
             .filter(|id| *id != 0).ok_or_else(|| io::Error::other("circuit_build_failed"))
     }
 
-    /// Whether the circuit is built through a valid exit, or None once Tor
-    /// no longer lists it: it failed at a relay or closed, and never will be.
+    /// Whether the circuit is built through a valid exit, or None once Tor no
+    /// longer lists it: it failed at a relay or closed, and never will be.
     pub fn circuit_state(
         &self,
         id: u32,
         excluded: &std::collections::BTreeSet<String>,
     ) -> io::Result<Option<bool>> {
-        circuit_state(&circuits(&information("circuit-status")?)?, id, excluded)
+        circuit_state(&circuits(&self.information("circuit-status")?)?, id, excluded)
     }
 
-    pub fn snapshot(&self, stop: bool) -> io::Result<State> {
+    pub fn snapshot(&mut self, stop: bool) -> io::Result<State> {
         if stop {
-            service("stop")?;
+            self.stop()?;
         }
         let mut text = String::new();
-        private_file("/var/lib/tor/state")?
+        private_file_at(&self.state_path, self.uid)?
             .take(LIMIT as u64 + 1)
             .read_to_string(&mut text)?;
         State::select(&text).map_err(|_| io::Error::other("invalid_tor_state"))
+    }
+
+    fn ready(&self) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.control("GETINFO version\r\n") {
+                Ok(lines) if lines == [format!("250-version={VERSION}\r\n")] => return Ok(()),
+                Ok(_) => return Err(io::Error::other("unsupported_tor_version")),
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn connection(&self) -> io::Result<UnixStream> {
+        connect_tor(self.uid, &self.control_path, &self.cookie_path)
+    }
+
+    fn control(&self, command: &str) -> io::Result<Vec<String>> {
+        request(&mut self.connection()?, command)
+    }
+
+    fn information(&self, name: &str) -> io::Result<Vec<String>> {
+        let mut stream = self.connection()?;
+        stream.write_all(format!("GETINFO {name}\r\n").as_bytes())?;
+        read_information(&mut stream, name)
+    }
+}
+
+impl Drop for Tor {
+    fn drop(&mut self) {
+        if let TorMode::Process(pool) = &mut self.mode {
+            if let Some(mut child) = pool.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 
@@ -273,12 +430,6 @@ fn circuits(lines: &[String]) -> io::Result<Vec<Circuit>> {
     }).collect()
 }
 
-fn information(name: &str) -> io::Result<Vec<String>> {
-    let mut stream = connection()?;
-    stream.write_all(format!("GETINFO {name}\r\n").as_bytes())?;
-    read_information(&mut stream, name)
-}
-
 fn read_information(stream: &mut UnixStream, name: &str) -> io::Result<Vec<String>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut remaining = 65536;
@@ -323,26 +474,14 @@ fn read_line(stream: &mut UnixStream, deadline: Instant, remaining: &mut usize) 
     Err(io::Error::other("invalid_tor_line"))
 }
 
-fn ready() -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match control("GETINFO version\r\n") {
-            Ok(lines) if lines == [format!("250-version={VERSION}\r\n")] => return Ok(()),
-            Ok(_) => return Err(io::Error::other("unsupported_tor_version")),
-            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn private_file(path: &str) -> io::Result<File> {
+fn private_file_at(path: &Path, uid: u32) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file()
-        || metadata.uid() != 1200
+        || metadata.uid() != uid
         || metadata.mode() & 0o077 != 0
         || metadata.nlink() != 1
     {
@@ -382,14 +521,18 @@ fn service(operation: &str) -> io::Result<()> {
 }
 
 fn connection() -> io::Result<UnixStream> {
+    connect_tor(1200, Path::new("/run/tor/control"), Path::new("/run/tor/control.authcookie"))
+}
+
+fn connect_tor(uid: u32, control_path: &Path, cookie_path: &Path) -> io::Result<UnixStream> {
     let mut cookie = Zeroizing::new(Vec::new());
-    private_file("/run/tor/control.authcookie")?
+    private_file_at(cookie_path, uid)?
         .take(33)
         .read_to_end(&mut cookie)?;
     if cookie.len() != 32 {
         return Err(io::Error::other("invalid_tor_cookie"));
     }
-    let mut stream = UnixStream::connect("/run/tor/control")?;
+    let mut stream = UnixStream::connect(control_path)?;
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = size_of::<libc::ucred>() as libc::socklen_t;
     if unsafe {
@@ -401,7 +544,7 @@ fn connection() -> io::Result<UnixStream> {
             &mut size,
         )
     } != 0
-        || peer.uid != 1200
+        || peer.uid != uid
     {
         return Err(io::Error::other("invalid_tor_peer"));
     }
@@ -416,10 +559,6 @@ fn connection() -> io::Result<UnixStream> {
     stream.write_all(auth.as_bytes())?;
     expect(&mut stream, "250 OK\r\n")?;
     Ok(stream)
-}
-
-fn control(command: &str) -> io::Result<Vec<String>> {
-    request(&mut connection()?, command)
 }
 
 fn request(stream: &mut UnixStream, command: &str) -> io::Result<Vec<String>> {

@@ -1,3 +1,5 @@
+use crate::cell::CellEnv;
+use crate::cell::{cgroup_path, enter_namespace_and_cgroup, open_netns};
 use oblivion_gateway::egress::{ProbeSchedule, Tools};
 use oblivion_transport::Transport;
 use oblivion_transport::policy::Access;
@@ -5,7 +7,6 @@ use oblivion_transport::rules::{Refusals, Refused};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::net::TcpListener;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -54,6 +55,15 @@ enum Request {
     TorSnapshot {
         stop: bool,
     },
+    #[serde(rename = "pool-init")]
+    PoolInit {
+        cell: u8,
+        generation: u32,
+        inside_mac: String,
+        outside_mac: String,
+    },
+    #[serde(rename = "pool-destroy")]
+    PoolDestroy {},
 }
 
 #[derive(Serialize)]
@@ -85,11 +95,15 @@ pub fn run() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     unsafe { libc::umask(0o077) };
+    if let Some(cells) = pool_cells()? {
+        return crate::pool::run(cells);
+    }
     let mut channel = Channel::open()?;
     let mut grant = None;
     // This handshake contains no operational secrets and precedes configuration.
     channel.write(b"{\"ready\":true,\"version\":1}", &mut grant)?;
-    let result = serve(&mut channel, &mut grant);
+    let mut env = CellEnv::dedicated();
+    let result = serve_env(&mut channel, &mut grant, &mut env);
     if let Some(mut grant) = grant.take() {
         grant.stop()?;
     }
@@ -101,7 +115,88 @@ pub fn run() -> io::Result<()> {
     result
 }
 
-fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
+/// A pooled cell thread shares the hardened guest process but owns one virtio
+/// port and one isolated cell. It keeps running across cell generations.
+fn pool_cells() -> io::Result<Option<u8>> {
+    let cmdline = std::fs::read_to_string("/proc/cmdline")?;
+    let mut found = None;
+    for token in cmdline.split_whitespace() {
+        if let Some(value) = token.strip_prefix("oblivion.pool=") {
+            let cells: u8 = value.parse().map_err(|_| io::Error::other("invalid_pool_cells"))?;
+            if !(1..=4).contains(&cells) || found.is_some() {
+                return Err(io::Error::other("invalid_pool_cells"));
+            }
+            found = Some(cells);
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn run_pool_cell(port: &str, env: CellEnv) -> io::Result<()> {
+    let mut channel = Channel::open_port(port)?;
+    let mut grant = None;
+    channel.write(b"{\"ready\":true,\"version\":1}", &mut grant)?;
+    let mut env = env;
+    loop {
+        let error = match serve_env(&mut channel, &mut grant, &mut env) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if let Some(mut current) = grant.take() {
+            let _ = current.stop();
+        }
+        let code = error.to_string();
+        let channel_broken = matches!(
+            error.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock
+        ) || matches!(
+            code.as_str(),
+            "invalid_frame_length"
+                | "invalid_request"
+                | "invalid_pool_operation"
+                | "invalid_pool_initialization"
+                | "cell_cleanup_failed"
+        );
+        if channel_broken {
+            return Err(error);
+        }
+        // A worker or Tor failure inside one cell must not terminate the pool
+        // supervisor: tear down only this cell's process group, network
+        // namespace, tmpfs and cgroup, report a failed status to the broker,
+        // and wait to be reset or leased again. Errors that make the control
+        // channel or cell cleanup untrustworthy still fail the pool VM closed.
+        if env.root.is_some() {
+            let index = env.cell.ok_or_else(|| io::Error::other("invalid_pool_operation"))?;
+            crate::pool::destroy_cell(&env)?;
+            env = crate::pool::empty_cell(index);
+        }
+        if channel.reply_pending {
+            // A request was read and its handler failed. Reply once so the
+            // broker's request/reply pairing stays aligned; the next status
+            // poll makes the owning gateway release this cell.
+            channel.write(
+                &serde_json::to_vec(&Reply {
+                    ok: false,
+                    configured: true,
+                    active: false,
+                    error: Some("cell_failed"),
+                })?,
+                &mut grant,
+            )?;
+        }
+        // Without a pending request the failure happened between frames
+        // (worker exit while idle). Return to serve_env empty; the next
+        // request, including pool-destroy, is paired normally.
+    }
+}
+
+fn serve_env(channel: &mut Channel, grant: &mut Option<Grant>, env: &mut CellEnv) -> io::Result<()> {
+    let pooled = env.cell.is_some();
+    let mut ready = !pooled;
     let mut transport = None;
     let mut tor = None;
     let mut firewall = None;
@@ -116,7 +211,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
     loop {
         if let Some(grant) = grant.as_mut() {
             if !transport_blocked && grant.poll_rotation(transport.as_ref(), tor.as_ref())? {
-                firewall = Some(crate::network::snapshot()?);
+                firewall = Some(crate::network::snapshot(env)?);
             }
         }
         let bytes = channel.read(grant)?;
@@ -129,6 +224,51 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
         drop(bytes);
         let shutdown = matches!(request, Request::Shutdown {});
         match request {
+            Request::PoolInit { cell, generation, inside_mac, outside_mac } if pooled => {
+                if ready || transport.is_some() || grant.is_some() || tor.is_some() {
+                    return Err(io::Error::other("invalid_pool_initialization"));
+                }
+                let index = env.cell.ok_or_else(|| io::Error::other("invalid_pool_initialization"))?;
+                if cell != index {
+                    return Err(io::Error::other("invalid_pool_initialization"));
+                }
+                *env = crate::pool::initialize_cell(index, generation, &inside_mac, &outside_mac)?;
+                ready = true;
+                firewall = None;
+                transport_blocked = false;
+                access = Access::Strict;
+                refused = Refusals::default();
+                probes = ProbeSchedule::default();
+                channel.write(&serde_json::to_vec(&Reply {
+                    ok: true, configured: false, active: false, error: None,
+                })?, grant)?;
+                continue;
+            }
+            Request::PoolDestroy {} if pooled => {
+                if let Some(mut current) = grant.take() {
+                    current.stop()?;
+                }
+                drop(tor.take());
+                crate::pool::destroy_cell(env)?;
+                *env = crate::pool::empty_cell(index_of(env)?);
+                ready = false;
+                transport = None;
+                firewall = None;
+                transport_blocked = false;
+                access = Access::Strict;
+                refused = Refusals::default();
+                probes = ProbeSchedule::default();
+                channel.write(&serde_json::to_vec(&Reply {
+                    ok: true, configured: false, active: false, error: None,
+                })?, grant)?;
+                continue;
+            }
+            Request::PoolInit { .. } | Request::PoolDestroy {} => {
+                return Err(io::Error::other("invalid_pool_operation"));
+            }
+            _ if !ready => {
+                return Err(io::Error::other("pool_cell_not_initialized"));
+            }
             Request::TorInitialize { state } => {
                 if tor.is_some()
                     || grant.is_some()
@@ -142,7 +282,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     .map(oblivion_tor_state::State::parse)
                     .transpose()
                     .map_err(|_| io::Error::other("invalid_tor_state"))?;
-                tor = Some(crate::tor::Tor::initialize(state)?);
+                tor = Some(if pooled { crate::tor::Tor::initialize_pool(env, state)? } else { crate::tor::Tor::initialize(state)? });
             }
             Request::TorEnable {} => {
                 tor.as_ref()
@@ -156,7 +296,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     }
                 }
                 let state = tor
-                    .as_ref()
+                    .as_mut()
                     .ok_or_else(|| io::Error::other("tor_not_initialized"))?
                     .snapshot(stop)?;
                 #[derive(Serialize)]
@@ -183,8 +323,8 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                 if transport.is_some() {
                     return Err(io::Error::other("invalid_configuration"));
                 }
-                crate::network::configure(&selected)?;
-                firewall = Some(crate::network::snapshot()?);
+                crate::network::configure(env, &selected)?;
+                firewall = Some(crate::network::snapshot(env)?);
                 transport = Some(selected);
             }
             Request::TransportChange { transport: selected, state } => {
@@ -192,12 +332,12 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     return Err(io::Error::other("not_configured"));
                 }
                 transport_blocked = true;
-                let result = change_transport(grant, &mut tor, &selected, access, state.as_deref());
+                let result = change_transport(grant, &mut tor, &selected, access, state.as_deref(), env);
                 if result.is_err() {
                     // A failed route is an explicit latched state. The same
                     // private control channel can retry without replacing the
                     // VM or its point-to-point NIC socket.
-                    crate::network::rotation_block()?;
+                    crate::network::rotation_block(env)?;
                     if let Some(grant) = grant.as_mut() {
                         grant.blocked = true;
                         if let Some(mut plane) = grant.plane.take() { plane.stop()?; }
@@ -227,7 +367,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     refused.forget_needs_tor();
                 }
                 transport = Some(selected);
-                firewall = Some(crate::network::snapshot()?);
+                firewall = Some(crate::network::snapshot(env)?);
                 channel.write(&serde_json::to_vec(&Reply {
                     ok: result.is_ok(), configured: true, active: grant.is_some(),
                     error: result.as_ref().err().map(change_failure),
@@ -259,6 +399,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     &token,
                     transport,
                     tools,
+                    env,
                 )?);
                 grant.as_mut().unwrap().rotation_allowed = rotation_allowed;
             }
@@ -281,17 +422,17 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     .as_ref()
                     .ok_or_else(|| io::Error::other("not_configured"))?;
                 if tools.access == Access::Offline {
-                    crate::network::offline()?;
+                    crate::network::offline(env)?;
                     if let Some(tor) = &tor {
                         tor.disable()?;
                     }
                 } else if access == Access::Offline {
-                    crate::network::configure(transport)?;
+                    crate::network::configure(env, transport)?;
                     if let Some(tor) = &tor {
                         tor.enable()?;
                     }
                 }
-                firewall = Some(crate::network::snapshot()?);
+                firewall = Some(crate::network::snapshot(env)?);
                 access = tools.access;
                 refused.retain(&tools);
                 probes.recheck();
@@ -299,6 +440,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                     &previous.token,
                     transport,
                     Some(tools),
+                    env,
                 )?);
                 grant.as_mut().unwrap().rotation_allowed = previous.rotation_allowed;
             }
@@ -331,7 +473,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
             Request::Observe {} => {
                 let isolated = firewall
                     .as_ref()
-                    .is_some_and(|expected| crate::network::isolated(expected).unwrap_or(false));
+                    .is_some_and(|expected| crate::network::isolated(env, expected).unwrap_or(false));
                 if !isolated {
                     return Err(io::Error::other("isolation_lost"));
                 }
@@ -356,6 +498,7 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
                                     Zeroizing::new(serde_json::to_vec(
                                         &serde_json::json!({"probe": transport}),
                                     )?),
+                                    env,
                                 ) {
                                     Ok(_) => probes.record(true, Instant::now()),
                                     Err(error) if error.to_string() == "proxy_login_refused" => {
@@ -394,10 +537,14 @@ fn serve(channel: &mut Channel, grant: &mut Option<Grant>) -> io::Result<()> {
             })?,
             grant,
         )?;
-        if shutdown {
+        if shutdown && !pooled {
             return Ok(());
         }
     }
+}
+
+fn index_of(env: &CellEnv) -> io::Result<u8> {
+    env.cell.ok_or_else(|| io::Error::other("invalid_pool_operation"))
 }
 
 /// Why a transport change failed, as one of this supervisor's fixed codes.
@@ -430,10 +577,11 @@ fn change_transport(
     selected: &Transport,
     access: Access,
     state: Option<&str>,
+    env: &CellEnv,
 ) -> io::Result<()> {
     // This table precedes established connections. It stays installed across
     // process teardown, base-policy replacement and transport verification.
-    crate::network::rotation_block()?;
+    crate::network::rotation_block(env)?;
     if let Some(grant) = grant.as_mut() {
         grant.blocked = true;
         if grant.pending.take().is_some() {
@@ -451,14 +599,14 @@ fn change_transport(
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    crate::network::change_transport(selected, access == Access::Offline)?;
+    crate::network::change_transport(env, selected, access == Access::Offline)?;
     if matches!(selected, Transport::Tor {}) && tor.is_none() {
         let state = state.map(oblivion_tor_state::State::parse).transpose()
             .map_err(|_| io::Error::other("invalid_tor_state"))?;
-        *tor = Some(crate::tor::Tor::initialize(state)?);
+        *tor = Some(if env.cell.is_some() { crate::tor::Tor::initialize_pool(env, state)? } else { crate::tor::Tor::initialize(state)? });
     }
     if access != Access::Offline {
-        crate::network::transport_probe()?;
+        crate::network::transport_probe(env)?;
         match selected {
             Transport::Tor {} => {
                 let tor = tor.as_ref().ok_or_else(|| io::Error::other("tor_not_initialized"))?;
@@ -490,17 +638,17 @@ fn change_transport(
             Transport::Socks5 { .. } => {
                 Process::start(Role::Probe, Zeroizing::new(serde_json::to_vec(
                     &serde_json::json!({"probe": selected}),
-                )?))?;
+                )?), env)?;
             }
         }
     }
-    let barrier = crate::network::snapshot()?;
+    let barrier = crate::network::snapshot(env)?;
     if let Some(grant) = grant.as_mut() {
-        grant.plane = Some(Plane::start(&grant.token, selected, grant.policy.as_ref())?);
+        grant.plane = Some(Plane::start(&grant.token, selected, grant.policy.as_ref(), env)?);
     }
-    if !crate::network::isolated(&barrier)? { return Err(io::Error::other("isolation_lost")); }
-    let baseline = crate::network::transport_baseline()?;
-    crate::network::rotation_release()?;
+    if !crate::network::isolated(env, &barrier)? { return Err(io::Error::other("isolation_lost")); }
+    let baseline = crate::network::transport_baseline(env)?;
+    crate::network::rotation_release(env)?;
     // All verification precedes the atomic release. Only in-memory assignments
     // follow it, so a later diagnostic failure cannot turn a completed change
     // into a reported failed transition with an open data plane.
@@ -512,6 +660,7 @@ fn change_transport(
 }
 
 struct Grant {
+    env: CellEnv,
     token: Zeroizing<String>,
     plane: Option<Plane>,
     rotation: Process,
@@ -544,15 +693,17 @@ impl Grant {
         token: &str,
         transport: &Transport,
         tools: Option<Tools>,
+        env: &CellEnv,
     ) -> io::Result<Self> {
-        let plane = Plane::start(token, transport, tools.as_ref())?;
+        let plane = Plane::start(token, transport, tools.as_ref(), env)?;
         let rotation = Process::start(Role::Rotation, Zeroizing::new(serde_json::to_vec(
             &serde_json::json!({"session_token": token}),
-        )?))?;
+        )?), env)?;
         Ok(Self {
+            env: env.clone(),
             token: Zeroizing::new(token.to_owned()), plane: Some(plane), rotation,
             policy: tools, blocked: false, pending: None, rotation_allowed: false,
-            previous_exits: Default::default(), normal_firewall: crate::network::snapshot()?, rotation_firewall: Vec::new(), last_rotation: None,
+            previous_exits: Default::default(), normal_firewall: crate::network::snapshot(env)?, rotation_firewall: Vec::new(), last_rotation: None,
         })
     }
 
@@ -580,7 +731,7 @@ impl Grant {
             self.last_rotation = Some(Instant::now());
             // Set the latch before touching children or Tor. Any failure below
             // leaves it installed; supervisor death also kills the whole cgroup.
-            crate::network::rotation_block()?;
+            crate::network::rotation_block(&self.env)?;
             self.blocked = true;
             self.pending = Some(PendingRotation { deadline: Instant::now() + Duration::from_secs(90), circuit: None, draining: true });
             let prepare = (|| {
@@ -601,8 +752,8 @@ impl Grant {
                 if Instant::now() >= pending.deadline { return Err(io::Error::other("rotation_timed_out")); }
                 let tor = tor.ok_or_else(|| io::Error::other("tor_required"))?;
                 if !tor.drained()? { return Ok(false); }
-                crate::network::rotation_tor_only()?;
-                self.rotation_firewall = crate::network::snapshot()?;
+                crate::network::rotation_tor_only(&self.env)?;
+                self.rotation_firewall = crate::network::snapshot(&self.env)?;
                 tor.enable()?;
                 Ok(true)
             })();
@@ -629,16 +780,16 @@ impl Grant {
                     return Ok(false);
                 }
             }
-            if !crate::network::isolated(&self.rotation_firewall)? { return Err(io::Error::other("isolation_lost")); }
+            if !crate::network::isolated(&self.env, &self.rotation_firewall)? { return Err(io::Error::other("isolation_lost")); }
             self.plane = Some(Plane::start(
                 &self.token,
-                transport.ok_or_else(|| io::Error::other("not_configured"))?, self.policy.as_ref(),
+                transport.ok_or_else(|| io::Error::other("not_configured"))?, self.policy.as_ref(), &self.env,
             )?);
-            if !crate::network::isolated(&self.rotation_firewall)? { return Err(io::Error::other("isolation_lost")); }
+            if !crate::network::isolated(&self.env, &self.rotation_firewall)? { return Err(io::Error::other("isolation_lost")); }
             // The baseline is verified with the barrier still installed. Only
             // its known table is removed in the final atomic release.
-            crate::network::rotation_release()?;
-            if !crate::network::isolated(&self.normal_firewall)? { return Err(io::Error::other("isolation_lost")); }
+            crate::network::rotation_release(&self.env)?;
+            if !crate::network::isolated(&self.env, &self.normal_firewall)? { return Err(io::Error::other("isolation_lost")); }
             Ok(true)
         })();
         match result {
@@ -667,7 +818,7 @@ impl Grant {
     }
 
     fn fail_rotation(&mut self, tor: Option<&crate::tor::Tor>, phase: u8) -> io::Result<()> {
-        crate::network::rotation_block()?;
+        crate::network::rotation_block(&self.env)?;
         if let Some(mut plane) = self.plane.take() { plane.stop()?; }
         if let Some(tor) = tor { let _ = tor.disable(); }
         self.pending = None;
@@ -688,7 +839,7 @@ impl Grant {
 }
 
 impl Plane {
-    fn start(token: &str, transport: &Transport, tools: Option<&Tools>) -> io::Result<Self> {
+    fn start(token: &str, transport: &Transport, tools: Option<&Tools>, env: &CellEnv) -> io::Result<Self> {
         #[derive(Serialize)]
         struct EgressCredentials<'a> {
             transport: &'a Transport,
@@ -703,6 +854,7 @@ impl Plane {
                 session_token: token,
                 tools,
             })?),
+            env,
         )?;
         #[derive(Serialize)]
         struct ToolsCredentials<'a> {
@@ -717,6 +869,7 @@ impl Plane {
                         session_token: token,
                         socks: "127.0.0.1:9051",
                     })?),
+                    env,
                 )
             })
             .transpose()?;
@@ -726,6 +879,7 @@ impl Plane {
                 session_token: token,
                 socks: "127.0.0.1:9051",
             })?),
+            env,
         )?;
         Ok(Self {
             egress,
@@ -814,53 +968,21 @@ struct Process {
 }
 
 impl Process {
-    fn start(role: Role, bytes: Zeroizing<Vec<u8>>) -> io::Result<Self> {
-        let (program, uid, ip, port) = match role {
-            Role::Egress => ("/usr/bin/oblivion-egress", 1201, [127, 0, 0, 1], 9051u16),
-            Role::Tools => ("/usr/bin/oblivion-tools", 1301, [10, 88, 0, 1], 8112u16),
-            Role::Web => ("/usr/bin/oblivion-web", 1302, [10, 88, 0, 1], 8113u16),
-            Role::Probe => ("/usr/bin/oblivion-egress", 1201, [127, 0, 0, 1], 0u16),
-            Role::Rotation => ("/usr/bin/oblivion-rotation", 1303, [10, 88, 0, 1], 8114u16),
+    fn start(role: Role, bytes: Zeroizing<Vec<u8>>, env: &CellEnv) -> io::Result<Self> {
+        let (program, uid, ip, port): (&str, u32, [u8; 4], u16) = match role {
+            Role::Egress => ("/usr/bin/oblivion-egress", env.uids.egress, [127, 0, 0, 1], 9051u16),
+            Role::Tools => ("/usr/bin/oblivion-tools", env.uids.tools, [10, 88, 0, 1], 8112u16),
+            Role::Web => ("/usr/bin/oblivion-web", env.uids.web, [10, 88, 0, 1], 8113u16),
+            Role::Probe => ("/usr/bin/oblivion-egress", env.uids.egress, [127, 0, 0, 1], 0u16),
+            Role::Rotation => ("/usr/bin/oblivion-rotation", env.uids.rotation, [10, 88, 0, 1], 8114u16),
         };
         let (control, inherited) = UnixStream::pair()?;
         control.set_read_timeout(Some(Duration::from_secs(5)))?;
         control.set_write_timeout(Some(Duration::from_secs(5)))?;
-        // SO_REUSEADDR permits a new grant after TIME_WAIT without allowing two
-        // live listeners. No path, command, address or port comes from the host.
-        let raw = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let listener = unsafe { TcpListener::from_raw_fd(raw) };
-        let enabled: libc::c_int = 1;
-        let address = libc::sockaddr_in {
-            sin_family: libc::AF_INET as _,
-            sin_port: port.to_be(),
-            sin_addr: libc::in_addr {
-                s_addr: u32::from_ne_bytes(ip),
-            },
-            sin_zero: [0; 8],
-        };
-        if unsafe {
-            libc::setsockopt(
-                raw,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&enabled as *const libc::c_int).cast(),
-                size_of::<libc::c_int>() as _,
-            ) != 0
-                || libc::bind(
-                    raw,
-                    (&address as *const libc::sockaddr_in).cast(),
-                    size_of::<libc::sockaddr_in>() as _,
-                ) != 0
-                || libc::listen(raw, 64) != 0
-        } {
-            return Err(io::Error::last_os_error());
-        }
-        // Normalize donors above 4 so dup2 cannot overwrite either source.
+        // Normalize the control donor above 4 so dup2 cannot overwrite it.
         let channel = duplicate(inherited.as_raw_fd())?;
-        let incoming = duplicate(listener.as_raw_fd())?;
+        let netns = open_netns(env)?;
+        let cgroup = cgroup_path(env);
         let parent = std::process::id() as libc::pid_t;
         let mut command = Command::new(program);
         command
@@ -871,10 +993,40 @@ impl Process {
             .stderr(Stdio::null());
         unsafe {
             command.pre_exec(move || {
+                enter_namespace_and_cgroup(netns.as_ref(), cgroup.as_deref())?;
+                if libc::dup2(channel.as_raw_fd(), 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Bind inside the cell's network namespace after fork. The
+                // listener is inherited as fd 4 with close-on-exec cleared.
+                let raw = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
+                if raw < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let enabled: libc::c_int = 1;
+                let address = libc::sockaddr_in {
+                    sin_family: libc::AF_INET as _,
+                    sin_port: port.to_be(),
+                    sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(ip) },
+                    sin_zero: [0; 8],
+                };
+                if libc::setsockopt(
+                        raw, libc::SOL_SOCKET, libc::SO_REUSEADDR,
+                        (&enabled as *const libc::c_int).cast(),
+                        size_of::<libc::c_int>() as _,
+                    ) != 0
+                    || libc::bind(raw, (&address as *const libc::sockaddr_in).cast(),
+                        size_of::<libc::sockaddr_in>() as _) != 0
+                    || libc::listen(raw, 64) != 0
+                    || libc::dup2(raw, 4) < 0
+                    || libc::fcntl(4, libc::F_SETFD, 0) < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if raw != 4 { libc::close(raw); }
                 let mut empty = std::mem::zeroed();
                 libc::sigemptyset(&mut empty);
-                if libc::dup2(channel.as_raw_fd(), 3) < 0 || libc::dup2(incoming.as_raw_fd(), 4) < 0
-                    || libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) != 0
+                if libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut()) != 0
                     || libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(uid) != 0 || libc::setuid(uid) != 0
                     // Credential changes clear PDEATHSIG: arm it afterwards and
                     // verify the supervisor did not die in the intervening gap.
@@ -884,7 +1036,6 @@ impl Process {
             });
         }
         drop(inherited);
-        drop(listener);
         Self::activate(command, control, bytes)
     }
 
@@ -962,17 +1113,34 @@ fn duplicate(fd: libc::c_int) -> io::Result<OwnedFd> {
 struct Channel {
     file: File,
     signals: OwnedFd,
+    /// A request frame was read and no reply has been sent yet. Pooled cell
+    /// recovery uses this to keep broker request/reply frames aligned.
+    reply_pending: bool,
 }
 
 impl Channel {
     fn open() -> io::Result<Self> {
-        // udev owns this fixed private virtio port. It is not a session NIC,
-        // serial console, command socket, or filesystem chosen by the caller.
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
-            .open("/dev/virtio-ports/oblivion.gateway")?;
+        Self::open_port("/dev/virtio-ports/oblivion.gateway")
+    }
+
+    pub(crate) fn open_port(path: &str) -> io::Result<Self> {
+        // udev owns these fixed private virtio ports. They are not session
+        // NICs, serial consoles, command sockets, or files chosen by a caller.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let file = loop {
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+                .open(path)
+            {
+                Ok(file) => break file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let meta = file.metadata()?;
         if !meta.file_type().is_char_device() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
             return Err(io::Error::other("invalid_control_device"));
@@ -993,6 +1161,7 @@ impl Channel {
         Ok(Self {
             file,
             signals: unsafe { OwnedFd::from_raw_fd(fd) },
+            reply_pending: false,
         })
     }
 
@@ -1001,11 +1170,14 @@ impl Channel {
         events: i16,
         deadline: Option<Instant>,
         grant: &mut Option<Grant>,
+        check_grant: bool,
     ) -> io::Result<()> {
         loop {
-            if let Some(grant) = grant {
-                if grant.exited()? {
-                    return Err(io::Error::other("grant_process_exited"));
+            if check_grant {
+                if let Some(grant) = grant {
+                    if grant.exited()? {
+                        return Err(io::Error::other("grant_process_exited"));
+                    }
                 }
             }
             if deadline.is_some_and(|end| Instant::now() >= end) {
@@ -1043,9 +1215,10 @@ impl Channel {
         mut bytes: &mut [u8],
         deadline: Option<Instant>,
         grant: &mut Option<Grant>,
+        check_grant: bool,
     ) -> io::Result<()> {
         while !bytes.is_empty() {
-            self.wait(libc::POLLIN, deadline, grant)?;
+            self.wait(libc::POLLIN, deadline, grant, check_grant)?;
             match self.file.read(bytes) {
                 Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
                 Ok(size) => bytes = &mut bytes[size..],
@@ -1058,15 +1231,19 @@ impl Channel {
 
     fn read(&mut self, grant: &mut Option<Grant>) -> io::Result<Zeroizing<Vec<u8>>> {
         let mut header = [0; 4];
-        self.read_bytes(&mut header[..1], None, grant)?;
+        // A worker can die between requests; check the grant once at a frame
+        // boundary, never in the middle of a frame (which would desynchronize
+        // the multiplexed control stream).
+        self.read_bytes(&mut header[..1], None, grant, true)?;
         let deadline = Some(Instant::now() + Duration::from_secs(5));
-        self.read_bytes(&mut header[1..], deadline, grant)?;
+        self.read_bytes(&mut header[1..], deadline, grant, false)?;
         let length = u32::from_be_bytes(header) as usize;
         if !(1..=FRAME_LIMIT).contains(&length) {
             return Err(io::Error::other("invalid_frame_length"));
         }
         let mut bytes = Zeroizing::new(vec![0; length]);
-        self.read_bytes(&mut bytes, deadline, grant)?;
+        self.read_bytes(&mut bytes, deadline, grant, false)?;
+        self.reply_pending = true;
         Ok(bytes)
     }
 
@@ -1075,7 +1252,7 @@ impl Channel {
         let deadline = Some(Instant::now() + Duration::from_secs(5));
         for mut chunk in [header.as_slice(), bytes] {
             while !chunk.is_empty() {
-                self.wait(libc::POLLOUT, deadline, grant)?;
+                self.wait(libc::POLLOUT, deadline, grant, true)?;
                 match self.file.write(chunk) {
                     Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
                     Ok(size) => chunk = &chunk[size..],
@@ -1084,6 +1261,7 @@ impl Channel {
                 }
             }
         }
+        self.reply_pending = false;
         Ok(())
     }
 }

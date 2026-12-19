@@ -11,6 +11,7 @@ pub fn configure(enabled: bool, published: bool) -> io::Result<Vec<u8>> {
     if published {
         policy.push_str("add element inet oblivion file_ports { 8080 }\n");
     }
-    crate::network::apply(&policy)?;
-    crate::network::snapshot()
+    let env = crate::cell::CellEnv::dedicated();
+    crate::network::apply(&env, &policy)?;
+    crate::network::snapshot(&env)
 }

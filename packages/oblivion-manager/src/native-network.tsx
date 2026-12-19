@@ -342,6 +342,14 @@ export function NativeNetworkIndicator(props: { observation?: NetworkObservation
   </box>
 }
 
+function gatewayModeLabel(state?: NativeStatus) {
+  if (!state?.gateway_mode) return "Unavailable"
+  if (state.gateway_mode === "dedicated") return "Dedicated · one gateway VM per online Safe"
+  return state.gateway_pool
+    ? `Pooled · ${state.gateway_pool.active_vms}/${state.gateway_pool.max_vms} gateway VMs, ${state.gateway_pool.busy_cells} busy cells (${state.gateway_pool.cells} per VM)`
+    : "Pooled · pool state unavailable"
+}
+
 export function NativeSystem(props: { state?: NativeStatus; live?: NativeRuntime }) {
   const compact = useCompact()
   // W-225: in a short terminal the page scrolls with the arrow and page keys
@@ -366,6 +374,7 @@ export function NativeSystem(props: { state?: NativeStatus; live?: NativeRuntime
             ["CPU cores", String(props.state?.system?.cores ?? "Unavailable")],
             ["Memory", props.state?.system ? `${Math.floor(props.state.system.memory_available / 1024 ** 2)} MiB available / ${Math.floor(props.state.system.memory_total / 1024 ** 2)} MiB` : "Unavailable"],
             ["Encrypted storage", props.state?.available_bytes == null ? "Unavailable" : `${(props.state.available_bytes / 1024 ** 3).toFixed(1)} GiB available`],
+            ["Gateway mode", gatewayModeLabel(props.state)],
           ]}>{(row) => <box flexDirection="row" gap={2} flexShrink={0}><text width={19} fg={theme.text.muted}>{row[0]}</text><text fg={theme.text.base}>{row[1]}</text></box>}</For>
         </box>
         <Show when={props.live}>{(runtime) => <LiveMedia runtime={runtime()} />}</Show>

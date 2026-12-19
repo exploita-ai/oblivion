@@ -110,7 +110,7 @@ def build(source, architecture, version, output):
     for name in evidence_names:
         regular(evidence / name)
     config = json.loads((source / "etc/oblivion/controller.json").read_text())
-    if set(config) - {"general_image", "general_mib", "session_mib", "ephemeral_mib", "pbkdf_memory_kib", "manager_uid", "gateway_network", "vm", "gateway", "import", "export", "onion"}:
+    if set(config) - {"general_image", "general_mib", "session_mib", "ephemeral_mib", "pbkdf_memory_kib", "manager_uid", "gateway_network", "gateway_mode", "gateway_pool", "vm", "gateway", "import", "export", "onion"}:
         raise ValueError("Unexpected controller template fields")
     for role in (config["vm"], config["gateway"], config["import"], config["export"], config["onion"]["gateway"], config["onion"]["files"]):
         if set(role) - {"root", "kernel", "initrd", "filesystem", "memory_mib", "cpus", "accelerator"} or role.get("accelerator", "kvm") != "kvm":
@@ -119,6 +119,14 @@ def build(source, architecture, version, output):
             path = Path(role[key])
             if not path.is_absolute() or ".." in path.parts or not path.is_relative_to("/usr/lib/oblivion/vm") or not (source / str(path).lstrip("/")).exists():
                 raise ValueError("VM configuration points outside packaged assets")
+    if config.get("gateway_mode", "dedicated") not in ("dedicated", "pooled"):
+        raise ValueError("Unexpected gateway_mode")
+    pool = config.get("gateway_pool", {})
+    if not isinstance(pool, dict) or set(pool) - {"cells", "memory_mib", "cpus", "max_vms"}:
+        raise ValueError("Unexpected gateway_pool configuration")
+    for key, low, high in (("cells", 1, 4), ("memory_mib", 512, 4096), ("cpus", 1, 4), ("max_vms", 1, 8)):
+        if key in pool and (type(pool[key]) is not int or not low <= pool[key] <= high):
+            raise ValueError("Unexpected gateway_pool value")
     config.update(general_image="/var/lib/oblivion/general.luks", general_mib=8192,
                   session_mib=2048)
     config.pop("manager_uid", None)

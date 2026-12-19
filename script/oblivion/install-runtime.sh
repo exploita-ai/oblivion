@@ -108,7 +108,7 @@ cp -a "$source_root/usr/lib/oblivion/." "$target_root/usr/lib/oblivion/"
 # private gateway boundary.
 for unit in "$source_root"/etc/systemd/system/oblivion-*.service; do
     case "$(basename "$unit")" in
-        oblivion-controller.service|oblivion-manager.service|oblivion-recover.service|oblivion-runtime-prepare.service|oblivion-runtime-auth.service|oblivion-control-relay.service|oblivion-gateway-host*.service|oblivion-transfer-host*.service|oblivion-onion-host*.service)
+        oblivion-controller.service|oblivion-manager.service|oblivion-recover.service|oblivion-runtime-prepare.service|oblivion-runtime-auth.service|oblivion-control-relay.service|oblivion-gateway-pool.service|oblivion-gateway-host*.service|oblivion-transfer-host*.service|oblivion-onion-host*.service)
             install -m 0644 "$unit" "$target_root/usr/lib/systemd/system/$(basename "$unit")"
             ;;
     esac

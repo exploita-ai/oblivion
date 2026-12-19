@@ -50,7 +50,7 @@ while read -r package; do
 done < "$packages"
 # Arguments are Debian-owned package names obtained above, never shell code.
 xargs chroot "$host" dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' < "$packages" > "$output/qemu-packages.tsv"
-for directory in dev proc sys tmp run/oblivion-session run/oblivion-gateway-vm run/oblivion-import-vm run/oblivion-export-vm run/oblivion-onion-uplink run/oblivion-onion-gateway-vm run/oblivion-onion-file-vm; do
+for directory in dev proc sys tmp run/oblivion-session run/oblivion-gateway-vm run/oblivion-import-vm run/oblivion-export-vm run/oblivion-onion-uplink run/oblivion-onion-gateway-vm run/oblivion-onion-file-vm run/oblivion-gateway-pool-vm run/oblivion-gateway-pool-vm-1 run/oblivion-gateway-pool-vm-2 run/oblivion-gateway-pool-vm-3 run/oblivion-gateway-pool-vm-4 run/oblivion-gateway-pool-vm-5 run/oblivion-gateway-pool-vm-6 run/oblivion-gateway-pool-vm-7; do
     mkdir -p "$assets/qemu-root/$directory"
 done
 for slot in $(seq 1 31); do

@@ -55,5 +55,12 @@
       "memory_mib": 1152,
       "cpus": 1
     }
+  },
+  "gateway_mode": "dedicated",
+  "gateway_pool": {
+    "cells": 4,
+    "memory_mib": 1024,
+    "cpus": 2,
+    "max_vms": 4
   }
 }

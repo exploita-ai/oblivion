@@ -119,7 +119,7 @@ impl Runtime {
                     if !(1..=3600).contains(&ttl_seconds) || self.published.is_some() {
                         return Err(io::Error::other("invalid_publication"));
                     }
-                    if !crate::network::isolated(&self.expected)? {
+                    if !crate::network::isolated(&crate::cell::CellEnv::dedicated(), &self.expected)? {
                         return Err(io::Error::other("isolation_lost"));
                     }
                     let tor = self
@@ -142,7 +142,7 @@ impl Runtime {
                     continue;
                 }
                 Request::Observe {} => {
-                    let isolated = crate::network::isolated(&self.expected)?;
+                    let isolated = crate::network::isolated(&crate::cell::CellEnv::dedicated(), &self.expected)?;
                     if !isolated {
                         return Err(io::Error::other("isolation_lost"));
                     }
@@ -154,7 +154,7 @@ impl Runtime {
                 Request::Snapshot {} => {
                     let state = self
                         .tor
-                        .as_ref()
+                        .as_mut()
                         .ok_or_else(|| io::Error::other("not_initialized"))?
                         .snapshot(false)?;
                     channel.write(&json!({"ok":true,"state":state.as_str()}))?;
@@ -175,7 +175,7 @@ impl Runtime {
     fn stop(&mut self) -> io::Result<Option<State>> {
         let revoked = self.published.take().map(OnionService::revoke).transpose();
         drop(self.prepared.take());
-        let state = self.tor.take().map(|tor| tor.snapshot(true)).transpose();
+        let state = self.tor.take().map(|mut tor| tor.snapshot(true)).transpose();
         let reset = crate::onion_network::configure(false, false);
         self.enabled = false;
         self.expires = None;

@@ -1,7 +1,7 @@
 [Unit]
 Description=Oblivion gateway network policy
-BindsTo=sys-subsystem-net-devices-inside0.device sys-subsystem-net-devices-outside0.device
-After=sys-subsystem-net-devices-inside0.device sys-subsystem-net-devices-outside0.device
+# The dedicated VM waits for its two fixed interfaces in the script. A pooled
+# VM has no root-namespace data interface, so the unit exits successfully.
 Before=oblivion-tor.service
 
 [Service]

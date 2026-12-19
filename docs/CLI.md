@@ -119,6 +119,21 @@ finishes; the prior route and its last known progress cannot verify the new one.
 A proxy that accepts the connection but never answers leaves the Safe offline
 too, and Oblivion says that the proxy did not answer.
 
+### Gateway mode
+
+`oblivion status --json` reports `gateway_mode` (`dedicated` or `pooled`) and,
+in pooled mode, `gateway_pool` with `cells` per VM, `max_vms`, `active_vms` and
+`busy_cells`. The mode is selected by the controller configuration
+(`script/oblivion/live-controller.json` or `/etc/oblivion/controller.json`):
+`"gateway_mode": "dedicated"` is the default and keeps one gateway VM per
+online Safe; `"gateway_mode": "pooled"` with `"gateway_pool"` (`cells`,
+`memory_mib`, `cpus`, `max_vms`) uses isolated gateway cells. The manager's
+System page shows the active mode and pool usage. Changing the mode applies to
+new Safe network openings; close and reopen an online Safe to move it to the
+other mode. Pooled mode trades the shared gateway kernel/QEMU boundary inside
+one pool VM for lower memory per online Safe; cells have separate network
+namespaces, NICs, UIDs, cgroups, proxies and Tor processes.
+
 ### Allow and block rules
 
 Rules belong to one Safe and apply to every agent, shell and tool in it. Change
@@ -221,8 +236,8 @@ saved profile leaves active Safe connections unchanged.
 #### A proxy on your own computer
 
 The connection to the proxy does not start on your computer: it starts in the
-Safe's gateway, a small virtual machine inside Oblivion's controller virtual
-machine. Addresses that lead inside Oblivion are therefore refused:
+Safe's gateway, a small isolated virtual machine or gateway cell inside
+Oblivion's controller virtual machine. Addresses that lead inside Oblivion are therefore refused:
 
 - `127.0.0.0/8`, such as `127.0.0.1:1080`: the gateway itself, which also runs
   the Safe's Tor.

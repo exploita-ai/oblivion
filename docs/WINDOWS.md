@@ -120,7 +120,7 @@ fallback is part of this path. [Microsoft capability check](https://github.com/m
 Windows Terminal / PowerShell -> oblivion.exe
   -> Oblivion-owned headless HCS / Hyper-V controller
        -> the same versioned Debian controller for amd64
-            -> Safe Linux VMs + per-Safe gateways
+            -> Safe Linux VMs + per-Safe gateways (dedicated or isolated pool cells)
 ```
 
 The [HCS helper source](../packages/oblivion-native-windows/README.md) now creates

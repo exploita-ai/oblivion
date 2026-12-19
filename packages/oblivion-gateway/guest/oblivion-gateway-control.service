@@ -9,6 +9,7 @@ ExecStart=/usr/bin/oblivion-gateway-control
 # Stop infrastructure traffic and remove egress permissions even after
 # abrupt supervisor death. All grant processes belong to this cgroup.
 ExecStopPost=-/usr/bin/systemctl kill --kill-whom=all --signal=SIGKILL oblivion-tor.service
+ExecStopPost=-/usr/libexec/oblivion-gateway-pool-cleanup
 ExecStopPost=-/usr/sbin/nft -f /etc/oblivion/firewall.nft
 # Keep the default root identity. With User=root, systemd's seccomp setup drops
 # CAP_SETUID before exec under NoNewPrivileges, preventing the broker UID drop.
@@ -16,27 +17,33 @@ ExecStopPost=-/usr/sbin/nft -f /etc/oblivion/firewall.nft
 Group=root
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_DAC_OVERRIDE CAP_CHOWN CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL CAP_DAC_OVERRIDE CAP_CHOWN CAP_NET_ADMIN CAP_SYS_ADMIN
 DevicePolicy=closed
 DeviceAllow=/dev/virtio-ports/oblivion.gateway rw
+DeviceAllow=/dev/virtio-ports/oblivion.gateway.0 rw
+DeviceAllow=/dev/virtio-ports/oblivion.gateway.1 rw
+DeviceAllow=/dev/virtio-ports/oblivion.gateway.2 rw
+DeviceAllow=/dev/virtio-ports/oblivion.gateway.3 rw
 ProtectSystem=strict
-# /run/tor must stay visible through the parent mount: Tor recreates that
-# RuntimeDirectory on restart. A bind here would pin the removed directory.
-ReadWritePaths=/var/lib/tor
+# /run holds per-cell tmpfs roots in pooled mode. /run/tor stays visible
+# through the parent mount because Tor recreates that RuntimeDirectory.
+ReadWritePaths=/run /var/lib/tor
 ProtectHome=yes
 PrivateTmp=yes
-ProtectKernelTunables=yes
+# Pooled cells write per-netns sysctls and create delegated cgroups.
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
-ProtectControlGroups=yes
+ProtectControlGroups=no
+Delegate=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
-RestrictNamespaces=yes
+RestrictNamespaces=no
 RestrictSUIDSGID=yes
 LockPersonality=yes
 LimitCORE=0
 MemorySwapMax=0
-MemoryMax=512M
-TasksMax=64
+MemoryMax=1024M
+TasksMax=512
 StandardInput=null
 StandardOutput=null
 StandardError=null

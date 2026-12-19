@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 import { SafeManager } from "../src/safe-manager"
-import { NativeNetwork, NativeNetworkIndicator } from "../src/native-network"
+import { NativeNetwork, NativeNetworkIndicator, NativeSystem } from "../src/native-network"
 import { NativeFiles } from "../src/native-files"
 import { nativePreview } from "../src/native-control"
 import type { FileCopyRequest } from "../src/native-file-events"
@@ -49,7 +49,7 @@ test.each([false, true])("network footer expires positive route observations (st
 
 test("System uses controller-reported hardware", async () => {
   const fixture = nativePreview(() => {})
-  const initial = { ...await fixture.status(), system: { os: "Debian", architecture: "aarch64", cpu: "Guest CPU", cores: 4, memory_total: 6 * 1024 ** 3, memory_available: 4 * 1024 ** 3 } }
+  const initial = { ...await fixture.status(), gateway_mode: "dedicated" as const, gateway_pool: null, system: { os: "Debian", architecture: "aarch64", cpu: "Guest CPU", cores: 4, memory_total: 6 * 1024 ** 3, memory_available: 4 * 1024 ** 3 } }
   const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
   try {
     await app.renderOnce()
@@ -57,6 +57,19 @@ test("System uses controller-reported hardware", async () => {
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Guest CPU")
     expect(app.captureCharFrame()).toContain("4096 MiB available / 6144 MiB")
+    expect(app.captureCharFrame()).toContain("Gateway mode")
+    expect(app.captureCharFrame()).toContain("Dedicated · one gateway VM per online Safe")
+  } finally { await app.dispose() }
+})
+
+test("System reports pooled gateway usage", async () => {
+  const fixture = nativePreview(() => {})
+  const state = { ...await fixture.status(), gateway_mode: "pooled" as const, gateway_pool: { cells: 4, max_vms: 4, active_vms: 2, busy_cells: 7 } }
+  const app = await testRender(() => <NativeSystem state={state} />, { width: 80, height: 24 })
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Gateway mode")
+    expect(app.captureCharFrame()).toContain("Pooled · 2/4 gateway VMs, 7 busy cells (4 per VM)")
   } finally { await app.dispose() }
 })
 
