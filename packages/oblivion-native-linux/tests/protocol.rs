@@ -69,12 +69,14 @@ fn runtime_config_keeps_qemu_options_and_paths_separate() {
         block["file"]["filename"],
         settings.disks[0].path.to_str().unwrap()
     );
+    assert_eq!(block["discard"], "ignore");
     let block = args
         .windows(2)
         .filter(|args| args[0] == "-blockdev")
         .nth(1)
         .unwrap();
     let block: serde_json::Value = serde_json::from_str(block[1].to_str().unwrap()).unwrap();
+    assert_eq!(block["discard"], "unmap");
     assert_eq!(block["file"]["cache"]["direct"], true);
     assert_eq!(block["file"]["cache"]["no-flush"], false);
     assert_eq!(block["file"]["locking"], "on");
@@ -102,6 +104,8 @@ fn only_a_third_read_only_disk_carries_the_clients_serial() {
     let without = devices(&settings);
     assert_eq!(without.len(), 2);
     assert!(without.iter().all(|device| !device.contains("serial=")));
+    assert!(without[0].contains(",discard=off,"));
+    assert!(without[1].contains(",discard=on,"));
     let clients = root.0.join("clients,format=qcow2.img");
     settings.disks.push(
         serde_json::from_value(

@@ -3823,7 +3823,58 @@ fn clear_deleted(trash: &Path) -> Result<()> {
     if !private_directory(trash, false)? { return Ok(()) }
     erase_deleted_volumes(trash)?;
     fs::remove_dir_all(trash).map_err(|_| Error("safe_delete_failed"))?;
-    sync_directory(Path::new(MOUNT))
+    sync_directory(Path::new(MOUNT))?;
+    trim_released_space();
+    Ok(())
+}
+
+/// Return deleted Safe blocks from the inner General filesystem through the
+/// outer data filesystem to the host storage file. Both steps are best
+/// effort: deletion has already committed, and a host or filesystem without
+/// discard support simply keeps the old allocation. The controller opens
+/// General with discard pass-through; no plaintext ever crosses the boundary,
+/// only the fact that a ciphertext region is no longer used.
+fn trim_released_space() {
+    let _ = fit_trim(Path::new(MOUNT));
+    // Discards from General free blocks of general.luks through the outer
+    // ext4 journal. Commit that transaction before asking the outer
+    // filesystem for free space so the blocks just released are included.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::sync();
+    }
+    let _ = fit_trim(Path::new("/var/lib/oblivion"));
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct FstrimRange {
+    start: u64,
+    len: u64,
+    minlen: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn fit_trim(path: &Path) -> std::io::Result<()> {
+    // Linux FITRIM _IOWR('X', 121, struct fstrim_range) on 64-bit and 32-bit
+    // Linux: the struct is three u64 fields.
+    const FITRIM: libc::c_ulong = 0xC0185879;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(path)?;
+    let mut range = FstrimRange {
+        start: 0,
+        len: u64::MAX,
+        minlen: 0,
+    };
+    let result = unsafe { libc::ioctl(file.as_raw_fd(), FITRIM, &mut range) };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fit_trim(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Every volume in the trash loses its header and keyslots before any block of
@@ -4687,6 +4738,12 @@ fn crypt_open_keyslot(path: &Path, name: &str, secret: &[u8], readonly: bool, ke
     ];
     if readonly {
         args.push("--readonly");
+    } else if name == "oblivion-general" {
+        // Let FITRIM on General reach the backing file. Deleted Safes leave
+        // ciphertext blocks that become holes in general.luks; the outer
+        // filesystem can then return them to the host storage file. Only
+        // ciphertext block usage is exposed to the host, never Safe contents.
+        args.push("--allow-discards");
     }
     let keyslot = keyslot.map(|slot| slot.to_string());
     if let Some(keyslot) = &keyslot {

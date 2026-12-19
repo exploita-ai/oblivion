@@ -70,8 +70,10 @@ pub fn arguments(config: &RuntimeConfig) -> Result<Vec<OsString>> {
     for (index, disk) in config.disks.iter().enumerate() {
         // JSON keeps a filename containing commas or option-like text opaque.
         // directsync: direct I/O + honored flushes + device write cache off.
+        let discard_policy = if disk.read_only { "ignore" } else { "unmap" };
         let options = json!({
             "driver":"raw", "node-name":format!("disk{index}"), "read-only":disk.read_only,
+            "discard":discard_policy,
             "file":{
                 "driver": if std::fs::symlink_metadata(&disk.path).is_ok_and(|info| info.file_type().is_block_device()) { "host_device" } else { "file" }, "filename":disk.path, "locking":"on", "aio":"threads",
                 "cache":{"direct":!disk.read_only,"no-flush":false},
@@ -82,11 +84,15 @@ pub fn arguments(config: &RuntimeConfig) -> Result<Vec<OsString>> {
             .identifier
             .as_ref()
             .map_or(String::new(), |identifier| format!(",serial={identifier}"));
+        // The writable data disk accepts discard so the controller can release
+        // deleted Safe blocks as holes in the host storage file. Boot and
+        // client disks are read-only and keep discard off.
+        let discard = if disk.read_only { "off" } else { "on" };
         args.extend([
             OsString::from("-blockdev"),
             OsString::from(options.to_string()),
             OsString::from("-device"),
-            OsString::from(format!("virtio-blk-pci,drive=disk{index},write-cache=off,config-wce=off,discard=off,write-zeroes=off,werror=stop,rerror=stop{serial}")),
+            OsString::from(format!("virtio-blk-pci,drive=disk{index},write-cache=off,config-wce=off,discard={discard},write-zeroes=off,werror=stop,rerror=stop{serial}")),
         ]);
     }
     args.extend([
