@@ -29,6 +29,20 @@ After closing it, use `oblivion run --safe work codex resume --last` to reopen
 that Safe and continue its latest native Codex conversation. Oblivion forwards
 the client arguments unchanged and does not forward an OAuth callback port.
 
+In a new Safe, the OpenCode 2 profile already includes the `abliteration.ai` and
+`Refuseless` providers with the models listed in the official OpenCode 2.6.0
+snapshot: four `abliteration-ai` models (`abliterated-model-large-v2`,
+`abliterated-model-large`, `abliterated-model-large-flash`, `abliterated-model`)
+and five `refuseless` models (`minimax-m3.1-flash`,
+`glm-5.3-flash-abliterated`, `deepseek-v4.1-flash-fast`,
+`deepseek-v4.1-flash-abliterated`, `glm-5.3-abliterated`). The profile contains
+no API keys. Inside OpenCode use `/connect` and choose the provider to enter your
+own API key; the native client stores it in the Safe's encrypted state. A key
+can also be supplied through the provider's environment variable inside the
+Safe (`ABLIT_KEY` or `REFUSELESS_API_KEY`), never in `opencode.json` or the
+bundle. The profile is seeded only when a Safe has no OpenCode configuration;
+existing configuration is left unchanged and is not migrated.
+
 Agent-created children have a controller-managed startup path. It exports only
 the requested client's supported credential from the parent, seals it to the
 family, child and creation request while booting, installs it in the child's
@@ -41,11 +55,13 @@ agent profile, conversation store, cache or desktop login is copied.
 | --- | --- | --- |
 | Codex | OpenAI API key or a separately provisioned Codex Access Token | Ordinary ChatGPT OAuth caches are not cloned. Access Tokens represent a ChatGPT Business/Enterprise workspace; they are not Platform API keys. Custom routing is rejected by this adapter. |
 | Claude Code | Anthropic API key or a separately provisioned `claude setup-token` credential | Ordinary `/login` refresh caches are not cloned. Mixed identities, custom routing and authentication helpers need a separate supported adapter. |
-| OpenCode 2 | Selected active API key for a supported built-in integration, including `abliteration-ai`, with an explicit model | OAuth, custom provider routing, ambiguous selection and provider-specific forms are not delegated. Installation uses the pinned native key-connect API on private loopback without provider access. |
+| OpenCode 2 | Selected active API key for a supported built-in integration, including `abliteration-ai` and `refuseless`, with an explicit model | OAuth, arbitrary custom provider routing, ambiguous selection and provider-specific forms are not delegated. The fixed default `abliteration-ai` and `refuseless` provider blocks are allowed only when they match the shipped profile exactly. Installation uses the pinned 2.6.0 native key-connect API on private loopback without provider access. |
 
 These adapters cover known default native profiles. Per-launch routing/settings
-overrides, native project configuration and unqualified provider plugins are
-refused rather than treated as equivalent to a default provider. This limits
+overrides, legacy `provider`/`plugin` keys, native project configuration and
+provider plugins are refused rather than treated as equivalent to a default
+provider. Any `providers` entry must be one of the exact shipped default blocks;
+a changed endpoint, model list or extra provider is refused. This limits
 credential delegation; ordinary `oblivion run` still forwards native arguments.
 
 These are source adapters, not a qualification of real-provider login, expiry
@@ -154,7 +170,7 @@ Package integrity identifies bytes; it does not grant distribution rights.
 
 Codex retains its [Apache-2.0 license](https://github.com/openai/codex/blob/rust-v0.159.2/LICENSE)
 and [upstream notices](https://github.com/openai/codex/blob/rust-v0.159.2/NOTICE).
-OpenCode 2 retains its [MIT license](https://github.com/anomalyco/opencode/blob/v2.0.1/LICENSE),
+OpenCode 2 retains its [MIT license](https://github.com/anomalyco/opencode/blob/v2.6.0/LICENSE),
 including when its platform package has no separate license file.
 Claude Code has [separate terms](https://github.com/anthropics/claude-code/blob/v2.1.302/LICENSE.md)
 and [commercial integration conditions](https://code.claude.com/docs/en/legal-and-compliance#can-customers-offer-claude-code-in-their-products).

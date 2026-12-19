@@ -26,10 +26,10 @@ import urllib.request
 
 LIMIT = 16384
 KINDS = {"codex-api-key": "codex", "codex-access-token": "codex", "claude-api-key": "claude", "claude-setup-token": "claude", "opencode-key": "opencode2"}
-PROVIDERS = {"openai", "anthropic", "openrouter", "opencode", "xai", "cerebras", "abliteration-ai"}
-# Identity registrations from the official v2.0.1 models-dev snapshot. No
-# inference models are fabricated. This transient catalog exists only so a
-# fresh, offline native API can accept its own integration's credential.
+PROVIDERS = {"openai", "anthropic", "openrouter", "opencode", "xai", "cerebras", "abliteration-ai", "refuseless"}
+# Identity environment variables from the official v2.6.0 models-dev snapshot.
+# The pinned native binary already ships that snapshot offline; these entries
+# only identify variables that could override an inherited credential.
 IDENTITIES = {
     "openai": {"name": "OpenAI", "env": ["OPENAI_API_KEY"], "npm": "@ai-sdk/openai"},
     "anthropic": {"name": "Anthropic", "env": ["ANTHROPIC_API_KEY"], "npm": "@ai-sdk/anthropic"},
@@ -38,9 +38,10 @@ IDENTITIES = {
     "xai": {"name": "xAI", "env": ["XAI_API_KEY"], "npm": "@ai-sdk/xai"},
     "cerebras": {"name": "Cerebras", "env": ["CEREBRAS_API_KEY"], "npm": "@ai-sdk/cerebras"},
     "abliteration-ai": {"name": "abliteration.ai", "env": ["ABLIT_KEY"], "npm": "@ai-sdk/openai-compatible", "api": "https://api.abliteration.ai/v1"},
+    "refuseless": {"name": "Refuseless", "env": ["REFUSELESS_API_KEY"], "npm": "@ai-sdk/openai-compatible", "api": "https://api.refuseless.com/v1"},
 }
 OPENCODE_ROUTE_ENV = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_MODELS_PATH", "OPENCODE_MODELS_URL",
-                      "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENROUTER_BASE_URL", "OPENCODE_BASE_URL", "XAI_BASE_URL", "CEREBRAS_BASE_URL", "ABLIT_BASE_URL", "ABLITERATION_BASE_URL")
+                      "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENROUTER_BASE_URL", "OPENCODE_BASE_URL", "XAI_BASE_URL", "CEREBRAS_BASE_URL", "ABLIT_BASE_URL", "ABLITERATION_BASE_URL", "REFUSELESS_BASE_URL")
 AUTH_ENV = {"codex": ("CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"),
             "claude": ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_PROFILE"),
             "opencode2": tuple(name for identity in IDENTITIES.values() for name in identity["env"]) + OPENCODE_ROUTE_ENV}
@@ -208,6 +209,45 @@ def project_overrides(vault, agent, cwd):
     return True
 
 
+def default_opencode_profile():
+    try:
+        with (Path(__file__).with_name("agent-profiles") / "opencode2.json").open(encoding="utf-8") as source:
+            value = json.load(source)
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def opencode_config_present(vault):
+    try:
+        with directory(vault, "config/opencode") as target:
+            os.stat("opencode.json", dir_fd=target, follow_symlinks=False)
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def opencode_routing_allowed(settings):
+    """Only the fixed default custom-provider definitions are delegated.
+
+    The bundled official snapshot covers built-in integrations with no
+    providers entry. Legacy routing keys and plugins are never qualified.
+    """
+    if "provider" in settings or settings.get("plugins") or settings.get("plugin"):
+        return False
+    providers = settings.get("providers", {})
+    if not isinstance(providers, dict):
+        return False
+    if not providers:
+        return True
+    defaults = default_opencode_profile().get("providers")
+    if not isinstance(defaults, dict):
+        return False
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return all(key in defaults and canonical(value) == canonical(defaults[key]) for key, value in providers.items())
+
+
 def export(vault, agent, *, auth_environment=None):
     if agent not in AUTH_ENV:
         raise Rejected("invalid-credential")
@@ -263,7 +303,7 @@ def export(vault, agent, *, auth_environment=None):
     integration = model.split("/", 1)[0]
     # Custom endpoints, provider forms and plugins require their own adapters.
     # Never send an inherited key to a guessed built-in endpoint.
-    if settings.get("providers", {}).get(integration) or settings.get("plugins"):
+    if not opencode_routing_allowed(settings):
         raise Rejected("unsupported-routing")
     value = selected_opencode_credential(vault, integration)
     if value is None:
@@ -326,7 +366,10 @@ def install(vault, value):
         write_json(vault, "home/.claude/settings.json", {**settings, "env": {**env, name: secret}})
         return
     settings = read_json(vault, "config/opencode/opencode.json", private=False)
-    if settings.get("model") not in (None, value["model"]) or settings.get("providers", {}).get(value["integration_id"]):
+    if not opencode_config_present(vault):
+        # A fresh Safe receives the same fixed defaults as its first launch.
+        settings = default_opencode_profile()
+    if settings.get("model") not in (None, value["model"]) or not opencode_routing_allowed(settings):
         raise Rejected("auth-conflict")
     current = selected_opencode_credential(vault, value["integration_id"])
     if current is not None and current != {"type": "key", "key": value["key"]}:
@@ -337,18 +380,20 @@ def install(vault, value):
 
 
 def install_opencode(vault, value):
-    """The exact 2.0.1 public API. PrivateNetwork provides only loopback."""
+    """The exact 2.6.0 key-connect API. PrivateNetwork provides only loopback.
+
+    The pinned binary ships the official models.dev snapshot offline, so no
+    transient provider catalog is supplied and remote metadata is not fetched.
+    """
     process = None
     with tempfile.TemporaryDirectory(prefix="oblivion-auth-config-") as config:
         # An isolated config directory plus disabled project config excludes
         # external plugins. Do not disable native built-in provider plugins.
         Path(config, "opencode.json").write_text('{"update":"disable","mcp":{"servers":{}}}', encoding="utf-8")
-        Path(config, "identities.json").write_text(json.dumps({value["integration_id"]: {"id": value["integration_id"], **IDENTITIES[value["integration_id"]], "models": {}}}), encoding="utf-8")
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(vault / "home"),
                "XDG_CONFIG_HOME": str(vault / "config"), "XDG_DATA_HOME": str(vault / "state"),
                "XDG_STATE_HOME": str(vault / "state"), "XDG_CACHE_HOME": "/tmp/oblivion-cache", "TMPDIR": "/tmp",
                "OPENCODE_CONFIG_DIR": config, "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1",
-               "OPENCODE_MODELS_PATH": str(Path(config, "identities.json")),
                "OPENCODE_DISABLE_FILEWATCHER": "1", "OPENCODE_DISABLE_FFF": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
                "OTEL_SDK_DISABLED": "true", "DO_NOT_TRACK": "1", "OPENCODE_SERVER_PASSWORD": secrets.token_urlsafe(32)}
         try:
@@ -376,16 +421,22 @@ def install_opencode(vault, value):
             client = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
             authorization = "Basic " + base64.b64encode(("opencode:" + env["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
             endpoint = ready["url"].rstrip("/") + "/api/integration/" + urllib.parse.quote(value["integration_id"], safe="")
-            # v2 activates a cold Location's built-in plugins asynchronously.
+            # OpenCode activates a cold Location's built-in plugins asynchronously.
             # Listening is not sufficient readiness for a key-connect request.
             while True:
                 if time.monotonic() >= deadline:
                     raise Rejected("install-timeout")
-                with client.open(urllib.request.Request(endpoint, headers={"Authorization": authorization}), timeout=2) as response:
-                    body = response.read(32769)
-                    if len(body) > 32768:
-                        raise Rejected("install-failed")
-                    integration = json.loads(body).get("data")
+                try:
+                    with client.open(urllib.request.Request(endpoint, headers={"Authorization": authorization}), timeout=2) as response:
+                        body = response.read(32769)
+                        if len(body) > 32768:
+                            raise Rejected("install-failed")
+                        integration = json.loads(body).get("data")
+                except urllib.error.HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    error.close()
+                    integration = None
                 if integration is not None:
                     methods = integration.get("methods", [])
                     if integration.get("id") != value["integration_id"] or not any(method.get("type") == "key" and not method.get("form") for method in methods):

@@ -1,3 +1,54 @@
 {
-  "update": "disable"
+  "update": "disable",
+  "providers": {
+    "abliteration-ai": {
+      "env": [
+        "ABLIT_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.abliteration.ai/v1"
+      },
+      "models": {
+        "abliterated-model-large-v2": {
+          "modelID": "abliterated-model-large-v2"
+        },
+        "abliterated-model-large": {
+          "modelID": "abliterated-model-large"
+        },
+        "abliterated-model-large-flash": {
+          "modelID": "abliterated-model-large-flash"
+        },
+        "abliterated-model": {
+          "modelID": "abliterated-model"
+        }
+      }
+    },
+    "refuseless": {
+      "env": [
+        "REFUSELESS_API_KEY"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.refuseless.com/v1"
+      },
+      "models": {
+        "minimax-m3.1-flash": {
+          "modelID": "minimax-m3.1-flash"
+        },
+        "glm-5.3-flash-abliterated": {
+          "modelID": "glm-5.3-flash-abliterated"
+        },
+        "deepseek-v4.1-flash-fast": {
+          "modelID": "deepseek-v4.1-flash-fast"
+        },
+        "deepseek-v4.1-flash-abliterated": {
+          "modelID": "deepseek-v4.1-flash-abliterated"
+        },
+        "glm-5.3-abliterated": {
+          "modelID": "glm-5.3-abliterated"
+        }
+      }
+    }
+  }
 }

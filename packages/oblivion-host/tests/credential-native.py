@@ -41,6 +41,10 @@ with tempfile.TemporaryDirectory(prefix="oblivion-native-auth-fixture-") as temp
         rows = db.execute("SELECT integration_id,value FROM credential").fetchall()
         assert len(rows) == 1 and rows[0][0] == "abliteration-ai"
         assert json.loads(rows[0][1]) == {"type": "key", "key": value["key"]}
+    profile = json.loads((guest / "agent-profiles/opencode2.json").read_text())
+    configured = json.loads((vault / "config/opencode/opencode.json").read_text())
+    assert configured["update"] == "disable" and configured["providers"] == profile["providers"]
+    assert configured["model"] == value["model"] and "oblivion" in configured["mcp"]["servers"]
     assert adapter.export(vault, "opencode2", auth_environment={}) == value
     env = {"PATH": os.defpath, "LANG": "C.UTF-8", "HOME": str(vault / "home"),
            "XDG_CONFIG_HOME": str(vault / "config"), "XDG_DATA_HOME": str(vault / "state"), "XDG_STATE_HOME": str(vault / "state"),
@@ -58,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="oblivion-native-auth-fixture-") as temp
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     assert claude.returncode == 0 and json.loads(claude.stdout)["loggedIn"] is True
     version = subprocess.run([binary, "--version"], env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
-    assert re.search(rb"(?<![0-9.])2\.0\.1(?![0-9.])", version.stdout)
+    assert re.search(rb"(?<![0-9.])2\.6\.0(?![0-9.])", version.stdout)
     process = subprocess.Popen([binary, "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"],
                                cwd=vault / "workspace", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
@@ -76,6 +80,19 @@ with tempfile.TemporaryDirectory(prefix="oblivion-native-auth-fixture-") as temp
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=3)
-    print("Pinned OpenCode2: offline native key API, idempotence, separate native store, profile preservation and native config reader passed.")
+    refuseless = vault / "refuseless"
+    refuseless.mkdir(mode=0o700)
+    for name in ("home", "state", "config", "workspace"):
+        (refuseless / name).mkdir(mode=0o700)
+    second = {"kind": "opencode-key", "integration_id": "refuseless", "key": "rl-synthetic-oblivion-offline-fixture-only", "model": "refuseless/glm-5.3-abliterated"}
+    adapter.install(refuseless, second)
+    with sqlite3.connect(refuseless / "state/opencode/opencode.db") as db:
+        rows = db.execute("SELECT integration_id,value FROM credential").fetchall()
+        assert len(rows) == 1 and rows[0][0] == "refuseless"
+        assert json.loads(rows[0][1]) == {"type": "key", "key": second["key"]}
+    second_config = json.loads((refuseless / "config/opencode/opencode.json").read_text())
+    assert second_config["providers"] == profile["providers"] and second_config["model"] == second["model"]
+    assert adapter.export(refuseless, "opencode2", auth_environment={}) == second
+    print("Pinned OpenCode2: offline native key API for both custom providers, idempotence, separate native store, profile preservation and native config reader passed.")
     print("Pinned Codex and Claude native auth readers recognized their synthetic API-key/setup-token stores offline.")
     print("Peak child RSS:", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, "KiB; tested under 512 MiB / 128 process limits.")

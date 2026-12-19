@@ -1,6 +1,6 @@
 """Offline native evidence, separate from the real systemd/cgroup VM gate.
 
-Run as UID1000 in a fresh /vault tmpfs with the pinned 2.0.1 binary. Uses the
+Run as UID1000 in a fresh /vault tmpfs with the pinned 2.6.0 binary. Uses the
 production exec handoff, two actual TUIs and the native server/API/database.
 No provider request, fake server or replacement agent participates.
 """
@@ -102,7 +102,7 @@ def main():
     assert all(entry.name in ("home", "state", "config", "workspace") and entry.is_dir()
                and not entry.is_symlink() and not any(entry.iterdir())
                for entry in Path("/vault").iterdir()), "requires a fresh empty fixture"
-    assert subprocess.run([BINARY, "--version"], env=ENV, check=True, capture_output=True, timeout=15).stdout.strip() == b"opencode v2.0.1"
+    assert subprocess.run([BINARY, "--version"], env=ENV, check=True, capture_output=True, timeout=15).stdout.strip() == b"opencode v2.6.0"
     for name in ("home", "state", "config", "workspace"):
         (Path("/vault") / name).mkdir(mode=0o700, exist_ok=True)
     subprocess.run(["/bin/sh", "-eu", "-c", '. /usr/lib/oblivion/guest/safe-environment.sh; . /usr/lib/oblivion/guest/agent-profiles/common.sh; initialize_agent_config /usr/lib/oblivion/guest/agent-profiles/opencode2.json "$XDG_CONFIG_HOME/opencode/opencode.json"'], env=ENV, check=True, timeout=10)

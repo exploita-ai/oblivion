@@ -17,7 +17,7 @@ TASK_LIMIT = 16384
 OUTPUT_LIMIT = 4 * 1024 * 1024
 RECORD_LIMIT = 16
 CANCELLED = threading.Event()
-VERSIONS = {"codex": "0.159.2", "claude": "2.1.302", "opencode2": "2.0.1"}
+VERSIONS = {"codex": "0.159.2", "claude": "2.1.302", "opencode2": "2.6.0"}
 HEADLESS = {
     "codex": ["/usr/lib/oblivion/guest/agent.sh", "codex", "exec", "--json", "--skip-git-repo-check", "--color", "never", "-"],
     "claude": ["/usr/lib/oblivion/guest/agent.sh", "claude", "--print", "--output-format", "stream-json", "--verbose", "--permission-prompts", "none"],

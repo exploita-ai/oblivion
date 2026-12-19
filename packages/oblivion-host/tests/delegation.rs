@@ -94,6 +94,14 @@ fn only_explicit_supported_identity_types_cross_the_private_boundary() {
             "opencode2",
             r#"{"kind":"opencode-key","integration_id":"openai","key":"synthetic-fixture","model":"openai/gpt-model"}"#,
         ),
+        (
+            "opencode2",
+            r#"{"kind":"opencode-key","integration_id":"abliteration-ai","key":"synthetic-fixture","model":"abliteration-ai/abliterated-model"}"#,
+        ),
+        (
+            "opencode2",
+            r#"{"kind":"opencode-key","integration_id":"refuseless","key":"synthetic-fixture","model":"refuseless/glm-5.3-abliterated"}"#,
+        ),
     ] {
         assert!(Credential::decode(fixture.as_bytes(), agent).is_ok());
     }
@@ -108,6 +116,7 @@ fn only_explicit_supported_identity_types_cross_the_private_boundary() {
     }
     for fixture in [
         r#"{"kind":"opencode-key","integration_id":"arbitrary","key":"fixture","model":"arbitrary/model"}"#,
+        r#"{"kind":"opencode-key","integration_id":"refuseless","key":"fixture","model":"abliteration-ai/abliterated-model"}"#,
         r#"{"kind":"opencode-key","integration_id":"openai","key":"fixture","model":"anthropic/model"}"#,
         r#"{"kind":"opencode-key","integration_id":"openai","key":"fixture","model":"openai/model","base_url":"https://other.invalid"}"#,
     ] {

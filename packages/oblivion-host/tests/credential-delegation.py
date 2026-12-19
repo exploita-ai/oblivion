@@ -104,6 +104,19 @@ class Delegation(unittest.TestCase):
                 db.commit()
                 with self.assertRaisesRegex(delegation.Rejected, "unsupported-oauth"):
                     self.export("opencode2")
+                db.execute("UPDATE credential SET value=? WHERE integration_id='openai'", (json.dumps({"type": "key", "key": "fixture-selected"}),))
+                db.execute("INSERT INTO credential VALUES (?,?,?,?,?)", ("three", "refuseless", 1, 3, json.dumps({"type": "key", "key": "fixture-refuseless"})))
+                db.commit()
+                profile = json.loads((delegation.Path(__file__).parents[1] / "guest/agent-profiles/opencode2.json").read_text())
+                self.write("config/opencode/opencode.json", {"update": "disable", "model": "openai/gpt-fixture", "providers": profile["providers"], "mcp": {"servers": {"other": {}}}})
+                self.assertEqual(self.export("opencode2"), {"kind": "opencode-key", "integration_id": "openai", "key": "fixture-selected", "model": "openai/gpt-fixture"})
+                refuseless = {"model": "refuseless/glm-5.3-abliterated", "providers": profile["providers"]}
+                self.write("config/opencode/opencode.json", refuseless)
+                self.assertEqual(self.export("opencode2"), {"kind": "opencode-key", "integration_id": "refuseless", "key": "fixture-refuseless", "model": "refuseless/glm-5.3-abliterated"})
+                installed = {"kind": "opencode-key", "integration_id": "refuseless", "key": "fixture-refuseless", "model": "refuseless/glm-5.3-abliterated"}
+                expected = {"model": refuseless["model"], "providers": profile["providers"]}
+                delegation.install(self.vault, installed)
+                self.assertEqual(json.loads((self.vault / "config/opencode/opencode.json").read_text()), expected)
             self.write("config/opencode/opencode.json", {"model": "openai/gpt-fixture", "providers": {"openai": {"settings": {"baseURL": "https://custom.invalid"}}}})
             with self.assertRaisesRegex(delegation.Rejected, "unsupported-routing"):
                 self.export("opencode2")
@@ -111,7 +124,7 @@ class Delegation(unittest.TestCase):
             db.close()
 
     def test_opencode_config_and_catalog_environment_never_fall_back_to_old_database(self):
-        expected_keys = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "XAI_API_KEY", "CEREBRAS_API_KEY", "ABLIT_KEY"}
+        expected_keys = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENCODE_API_KEY", "XAI_API_KEY", "CEREBRAS_API_KEY", "ABLIT_KEY", "REFUSELESS_API_KEY"}
         self.assertTrue(expected_keys.issubset(delegation.AUTH_ENV["opencode2"]))
         for name in delegation.OPENCODE_ROUTE_ENV:
             for value in ("unqualified-fixture-override", ""):
@@ -120,6 +133,59 @@ class Delegation(unittest.TestCase):
         self.write("config/opencode/opencode.json", {"model": "abliteration-ai/abliterated-model"})
         with self.assertRaisesRegex(delegation.Rejected, "needs-auth"):
             self.export("opencode2", {"ABLIT_KEY": "fixture-env-only-without-native-record"})
+
+    def test_only_exact_default_custom_provider_definitions_are_qualified(self):
+        profile = delegation.default_opencode_profile()
+        self.assertEqual(profile["update"], "disable")
+        self.assertEqual(set(profile["providers"]), {"abliteration-ai", "refuseless"})
+        self.assertEqual(set(profile["providers"]["abliteration-ai"]["models"]), {
+            "abliterated-model-large-v2", "abliterated-model-large", "abliterated-model-large-flash", "abliterated-model"})
+        self.assertEqual(set(profile["providers"]["refuseless"]["models"]), {
+            "minimax-m3.1-flash", "glm-5.3-flash-abliterated", "deepseek-v4.1-flash-fast",
+            "deepseek-v4.1-flash-abliterated", "glm-5.3-abliterated"})
+        for provider in profile["providers"].values():
+            self.assertEqual(set(provider), {"env", "package", "settings", "models"})
+            self.assertEqual(set(provider["settings"]), {"baseURL"})
+            self.assertTrue(all(set(model) == {"modelID"} for model in provider["models"].values()))
+        accepted = {"model": "refuseless/glm-5.3-abliterated", "providers": profile["providers"], "mcp": {"servers": {"oblivion": {}}}}
+        self.assertTrue(delegation.opencode_routing_allowed(accepted))
+        self.assertTrue(delegation.opencode_routing_allowed({"model": "openai/gpt-fixture"}))
+        tampered = json.loads(json.dumps(accepted))
+        tampered["providers"]["abliteration-ai"]["settings"]["baseURL"] = "https://custom.invalid/v1"
+        self.assertFalse(delegation.opencode_routing_allowed(tampered))
+        tampered = json.loads(json.dumps(accepted))
+        tampered["providers"]["refuseless"]["models"]["extra"] = {"modelID": "extra"}
+        self.assertFalse(delegation.opencode_routing_allowed(tampered))
+        tampered = json.loads(json.dumps(accepted))
+        tampered["providers"]["custom"] = {"settings": {"baseURL": "https://custom.invalid/v1"}}
+        self.assertFalse(delegation.opencode_routing_allowed(tampered))
+        self.assertFalse(delegation.opencode_routing_allowed({**accepted, "provider": {"custom": {}}}))
+        self.assertFalse(delegation.opencode_routing_allowed({**accepted, "plugins": ["must-not-run"]}))
+        self.assertFalse(delegation.opencode_routing_allowed({**accepted, "plugin": ["must-not-run"]}))
+        self.assertFalse(delegation.opencode_routing_allowed({"model": "openai/gpt-fixture", "providers": []}))
+
+    def test_new_opencode_profiles_receive_defaults_only_when_absent(self):
+        guest = Path(__file__).parents[1] / "guest"
+        common = guest / "agent-profiles/common.sh"
+        profile = guest / "agent-profiles/opencode2.json"
+        destination = self.vault / "config/opencode/opencode.json"
+        subprocess.run(["/bin/sh", "-eu", "-c", '. "$1"; initialize_agent_config "$2" "$3"', "profile-fixture", str(common), str(profile), str(destination)],
+            env={"PATH": os.defpath, "HOME": str(self.vault / "home")}, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        seeded = json.loads(destination.read_text())
+        self.assertEqual(seeded, delegation.default_opencode_profile())
+        spec = importlib.util.spec_from_file_location("native_tools", guest / "native-tools/configure.py")
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        native.configure("opencode2", self.vault / "home", self.vault / "config")
+        configured = json.loads(destination.read_text())
+        self.assertEqual(configured["providers"], seeded["providers"])
+        self.assertEqual(configured["update"], "disable")
+        self.assertIn("oblivion", configured["mcp"]["servers"])
+        existing = {"model": "custom/existing", "providers": {"abliteration-ai": {"settings": {"baseURL": "https://existing.invalid/v1"}}}}
+        self.write("config/opencode/opencode.json", existing)
+        subprocess.run(["/bin/sh", "-eu", "-c", '. "$1"; initialize_agent_config "$2" "$3"', "profile-fixture", str(common), str(profile), str(destination)],
+            env={"PATH": os.defpath, "HOME": str(self.vault / "home")}, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.assertEqual(json.loads(destination.read_text()), existing)
 
     def test_first_native_profile_initialization_preserves_offline_installed_identity(self):
         guest = Path(__file__).parents[1] / "guest"

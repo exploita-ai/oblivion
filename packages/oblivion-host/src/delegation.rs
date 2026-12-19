@@ -67,6 +67,7 @@ impl Credential {
                             | "xai"
                             | "cerebras"
                             | "abliteration-ai"
+                            | "refuseless"
                     )
                     && model.len() <= 256
                     && model.chars().all(|character| !character.is_control())

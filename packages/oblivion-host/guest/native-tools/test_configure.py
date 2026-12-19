@@ -16,17 +16,19 @@ class ProfileConfig(unittest.TestCase):
                 destination = home / filename
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 server = {"other": {"disabled": True, "command": "custom"}}
-                original = {"provider": {"private": {"model": "custom"}},
+                original = {"update": "disable",
+                            "providers": {"abliteration-ai": {"models": {"fixture": {"modelID": "fixture"}}}},
                             section: {"servers": server, "custom": True} if agent == "opencode2" else server}
                 destination.write_text(json.dumps(original))
                 configure(agent, home, home / ".config")
                 updated = json.loads(destination.read_text())
-                self.assertEqual(updated["provider"], original["provider"])
+                self.assertEqual(updated["providers"], original["providers"])
                 servers = updated[section]["servers"] if agent == "opencode2" else updated[section]
                 self.assertEqual(servers["other"], server["other"])
                 self.assertIn("oblivion", servers)
                 if agent == "opencode2":
                     self.assertTrue(updated[section]["custom"])
+                    self.assertEqual(updated["update"], "disable")
                 self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
                 before = destination.read_bytes()
                 configure(agent, home, home / ".config")

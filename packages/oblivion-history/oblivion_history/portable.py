@@ -16,7 +16,7 @@ import uuid
 
 FORMAT = "oblivion-native-histories"
 VERSION = 1
-VERSIONS = {"codex": "0.159.2", "claude": "2.1.302", "opencode2": "2.0.1"}
+VERSIONS = {"codex": "0.159.2", "claude": "2.1.302", "opencode2": "2.6.0"}
 MAX_CHATS = 2048
 MAX_LINE = 16 * 1024 * 1024
 MAX_BYTES = 256 * 1024 * 1024
@@ -26,7 +26,7 @@ CODEX_TYPES = {"session_meta", "response_item", "turn_context", "event_msg", "co
                # Written by the same version for every turn (also `codex exec`):
                # its context snapshot, and the usage of each completed response.
                "world_state", "token_usage_record"}
-OPENCODE_TYPES = {"agent-switched", "model-switched", "location-switched", "user", "synthetic", "system", "skill", "shell", "assistant", "compaction"}
+OPENCODE_TYPES = {"agent-switched", "model-switched", "location-switched", "user", "synthetic", "system", "skill", "shell", "assistant", "compaction", "idle"}
 CLAUDE_TYPES = {"user", "assistant", "system", "progress", "summary", "custom-title", "agent-name", "agent-color", "file-history-snapshot", "queue-operation", "last-prompt", "pr-link", "saved_hook_context", "attribution-snapshot",
                 # Written by the same version for every request, also with --print.
                 "attachment", "atis-latch", "api-request", "api-request-blob", "api-request-shape", "cost-state"}

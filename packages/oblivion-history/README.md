@@ -6,7 +6,7 @@ reviewed Share exports and restores them for the same client. It has no common
 catalog, background watcher, prompt hook, projection, conversation converter or
 cross-agent deletion endpoint.
 
-The current versions are Codex 0.159.2, Claude Code 2.1.302 and OpenCode 2.0.1.
+The current versions are Codex 0.159.2, Claude Code 2.1.302 and OpenCode 2.6.0.
 A conversation in an unknown version, an incomplete transcript, or one whose
 selected native file or index row cannot be read is left out of the export and
 returned apart with its reason, which Share review shows; choosing it explicitly
@@ -84,6 +84,6 @@ interruption/cancel cleanup and retained failed imports. They do not qualify the
 installed clients' interactive pickers or two-device Share; those remain product
 acceptance gates.
 
-Pinned primary interfaces: [OpenCode native transfer](https://github.com/anomalyco/opencode/blob/v2.0.1/packages/core/src/session/transfer.ts),
-[native import command](https://github.com/anomalyco/opencode/blob/v2.0.1/packages/cli/src/commands/handlers/session/import.ts),
-[message schema](https://github.com/anomalyco/opencode/blob/v2.0.1/packages/schema/src/session-message.ts).
+Pinned primary interfaces: [OpenCode native transfer](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/core/src/session/transfer.ts),
+[native import command](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/cli/src/commands/handlers/session/import.ts),
+[message schema](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/schema/src/session-message.ts).

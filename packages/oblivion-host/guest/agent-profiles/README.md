@@ -49,11 +49,18 @@ the requested hostname to Anthropic separately from fetching the page.
 [Claude data usage](https://code.claude.com/docs/en/data-usage) ·
 [Claude monitoring](https://code.claude.com/docs/en/monitoring-usage).
 
-OpenCode 2 defaults disable update checks. The profile removes inherited OTLP
-endpoints so its optional exporter is inactive. There is no invented
-`OPENCODE_DISABLE_TELEMETRY` setting.
+OpenCode 2 defaults disable update checks and define the `abliteration.ai` and
+`Refuseless` custom providers with the nine models from the official OpenCode
+2.6.0 models.dev snapshot (four and five models). Exact provider blocks contain
+endpoints and model IDs only, never API keys. Keys are entered with OpenCode's
+native `/connect` flow or supplied through `ABLIT_KEY` / `REFUSELESS_API_KEY`
+inside the Safe. Because `initialize_agent_config` seeds a profile only when
+`opencode.json` is absent, existing Safes keep their configuration with no
+migration. The profile removes inherited OTLP endpoints so its optional
+exporter is inactive. There is no invented `OPENCODE_DISABLE_TELEMETRY`
+setting.
 [OpenCode configuration](https://opencode.ai/v2/docs/config) ·
-[OpenCode 2.0.1 observability implementation](https://github.com/anomalyco/opencode/blob/v2.0.1/packages/util/src/observability/otlp.ts).
+[OpenCode 2.6.0 observability implementation](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/util/src/observability/otlp.ts).
 
 The common profile disables OpenTelemetry exporters and removes inherited
 collector addresses and credentials. It keeps provider authentication intact.
@@ -87,12 +94,20 @@ so the delegated key cannot select a different provider accidentally.
 
 Installation runs before the child has a network device. Codex and Claude use
 their current native identity storage formats. OpenCode2 briefly serves its
-public 2.0.1 key-connect API on private loopback; a transient identity-only
-catalog registers the known built-in integration without inventing inference
-models or fetching remote metadata. The source of that metadata is the
-[pinned upstream snapshot](https://github.com/anomalyco/opencode/blob/v2.0.1/packages/core/src/models-dev/snapshot.txt).
-The subprocess is stopped and reaped before the helper returns. Its configured
-model still needs to exist in the normal native catalog when execution starts.
+pinned 2.6.0 native key-connect API on private loopback. The official binary
+already ships the [pinned upstream models.dev snapshot](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/core/src/models-dev/snapshot.txt)
+offline, so no transient provider catalog is supplied and no remote metadata is
+fetched. A fresh child configuration is seeded from the same fixed default
+profile plus the explicit inherited model. The subprocess is stopped and
+reaped before the helper returns. Its configured model still needs to exist in
+the native catalog when execution starts.
+
+Child credential delegation permits only exact copies of the shipped
+`abliteration-ai` and `refuseless` provider blocks in `providers` (or no
+`providers` entry for built-in integrations). Arbitrary endpoints, edited
+definitions, legacy `provider` routing, plugins and launch overrides are
+refused. Environments that still set a provider route override, including
+`REFUSELESS_BASE_URL`, are rejected.
 
 `tests/credential-delegation.py` exercises synthetic stores and first-launch
 profile preservation. `tests/credential-native.py` qualifies the pinned native
