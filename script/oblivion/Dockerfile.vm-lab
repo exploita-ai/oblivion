@@ -363,6 +363,7 @@ RUN cargo fetch --locked
 COPY packages/oblivion-gateway/src/ src/
 COPY packages/oblivion-gateway/examples/ examples/
 COPY packages/oblivion-gateway/guest/firewall.nft guest/firewall.nft
+COPY packages/oblivion-gateway/guest/torrc guest/torrc
 COPY packages/oblivion-gateway/guest/onion/ guest/onion/
 COPY packages/oblivion-gateway/tests/ tests/
 COPY script/oblivion/test-host-firewall.py script/oblivion/host-firewall.nft /gateway/
@@ -384,7 +385,7 @@ RUN --network=none cargo test --locked --offline --lib --features lab-emulation 
     && cp /tmp/target/debug/oblivion-rotation /gateway-bundle/oblivion-rotation \
     && cp /tmp/target/debug/oblivion-onion-gateway /gateway-bundle/oblivion-onion-gateway \
     && strip /gateway-bundle/oblivion-* /gateway-bundle/*-tests \
-    && find Cargo.toml Cargo.lock .cargo src tests examples guest/firewall.nft guest/onion test-host-firewall.py host-firewall.nft ../oblivion-tor-state/Cargo.toml ../oblivion-tor-state/src ../oblivion-transport/Cargo.toml ../oblivion-transport/src -type f -print0 | sort -z | xargs -0 sha256sum > /gateway-bundle/sources.sha256 \
+    && find Cargo.toml Cargo.lock .cargo src tests examples guest/firewall.nft guest/torrc guest/onion test-host-firewall.py host-firewall.nft ../oblivion-tor-state/Cargo.toml ../oblivion-tor-state/src ../oblivion-transport/Cargo.toml ../oblivion-transport/src -type f -print0 | sort -z | xargs -0 sha256sum > /gateway-bundle/sources.sha256 \
     && rustc --version > /gateway-bundle/compiler.txt \
     && cd /gateway-bundle && sha256sum * > SHA256SUMS
 

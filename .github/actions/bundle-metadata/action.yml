@@ -36,7 +36,7 @@ runs:
         git merge-base --is-ancestor "$REVISION" "origin/$branch"
         run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/oblivion-check.yml/runs" \
           -f head_sha="$REVISION" -f per_page=100 \
-          --jq '.workflow_runs | map(select(.event == "push" or .event == "workflow_dispatch")) | first | select(.status == "completed" and .conclusion == "success") | .id')
+          --jq '.workflow_runs | map(select((.event == "push" or .event == "workflow_dispatch") and .status == "completed" and .conclusion == "success")) | first | .id')
         test -n "$run" || { echo 'The exact source commit needs a successful integration check run.' >&2; exit 1; }
         checked=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
           --jq '.total_count > 0 and .total_count == (.jobs | length) and all(.jobs[]; .status == "completed" and .conclusion == "success")')
