@@ -292,3 +292,47 @@ Ambiente: Windows 11 build 26300, i7-13700K, 24 CPU logiche, 32 GiB RAM host, HC
 - Con 6 sessioni in attesa simultanea di Tor, la 7ª apertura può fallire con `controller_busy` e `oblivion status` può andare in timeout: ogni shell bloccata in `gateway_not_ready` ripete `StartAgent` ogni 500 ms e il broker Windows serializza le operazioni; il limite nasce dal polling infinito dovuto al Tor non pronto, non dalla capacità del pool (una rilevazione con 6 sessioni aperte ha riportato `active_vms: 2, busy_cells: 6, cells: 4, max_vms: 4`). Su Debian, con Tor che diventa pronto in 17–28 s, 10 sessioni concorrenti non mostrano questo comportamento.
 - Non sono stati eseguiti su Windows i test funzionali di traffico/exit IP/failure injection del pool perché dipendono dal gateway online; la logica pool/ammissione è la stessa coperta su Debian e dai test di build.
 - Cleanup Windows: alias temporaneo `10.0.2.2/32` e regola firewall QA rimossi, bridge QA terminato, cartella profilo errata rimossa, archivio bloccato con `oblivion lock`, runtime fermato con `oblivion runtime stop`, 0 processi `vmwp`/QA residui; restano solo l'account QA e la sua installazione per eventuale seguito. Su Debian: fermati bridge/HTTP QA e il runtime dedicato residuo, nessun processo QEMU/QA attivo.
+
+
+---
+
+## 10. Fix rete Windows e ISO pulita (20 dicembre 2026)
+
+### Causa e correzione della rete Windows
+
+L'ipotesi di profilo di rete non applicato riportata nella sezione precedente non era la causa. La diagnosi successiva ha mostrato che l'indirizzo gateway dell'adapter HNS sul host Windows (`172.18.237.161`) entrava nello stato Windows `Duplicate` perché la VM HCS veniva creata e collegava la NIC mentre il host stava ancora completando la Duplicate Address Detection (DAD) del gateway. Il traffico ARP del guest durante quella finestra faceva marcare l'indirizzo come duplicato a Windows (evento 4199, conflitto con il MAC del guest `02-36-02-19-2E-DA`); il gateway restava in `Tor 5%` / `gateway_not_ready` anche se HNS e HCS erano attivi.
+
+Correzione in `packages/oblivion-native-windows/src/network.rs` e `runtime.rs`:
+- dopo la creazione del network HCN e prima di `config.hcs(...)` (creazione della VM guest), `Lease::wait_until_ready` interroga `GetUnicastIpAddressTable(AF_INET, ...)` e attende che tutti gli indirizzi noti per il gateway siano `IpDadStatePreferred`;
+- se compare `IpDadStateDuplicate` fallisce chiuso con `hcn_gateway_address_conflict`; se la DAD non finisce entro 10 secondi fallisce con `hcn_gateway_address_not_ready`; il lifetime check viene ripetuto a ogni giro;
+- aggiunto il test unitario `revoked_lifetime_never_enters_an_hcn_or_route_call`; `cargo test --locked --offline --manifest-path packages\oblivion-native-windows\Cargo.toml` su Windows: PASS (165 lib + 11 native + test binari, 0 failures).
+
+### ISO pulita ricostruita
+
+Sorgente: HEAD `e259753ce4` più la correzione Windows sopra e `packages/oblivion-tools/dist/server.mjs` generato. Inventario `host-sources.sha256` = **`c844c0d89fca8a8f324aec53d3ec60dd3ebcfbd877d7a7dfeda6d70154cd12eb`** (contiene `network.rs` `78cc45bb...` e `runtime.rs` `643d76fc...`). Artefatti ricostruiti da sorgente pulita su Debian: `oblivion-control`, `oblivion-storage`, `oblivion-copy`, `oblivion-onion-file`, `oblivion-gateway-control`, `oblivion-egress`, `oblivion-rotation`, `oblivion-tools`, `oblivion-web`, `oblivion-onion-gateway`; aggiornati anche manager e asset (UI pool presente), file host/systemd/config (`controller.json` con `gateway_mode: dedicated` predefinito e blocco `gateway_pool {cells:4,memory_mib:1024,cpus:2,max_vms:4}`, `host-firewall.nft` senza regola 4444), payload guest e history, OpenCode 2.6.0 (lock `e8364701...`, `build-evidence.json` aggiornato), script grow/unità `oblivion-grow@.service` e regola udev 78, rootfs annidati. Verifica: nessun file `pool-qa-agent`/`qa-diag`, nessuna regola 4444, `unsquashfs -cat` della configurazione pulita.
+
+- ISO pulita: **`oblivion-clean-20261220-amd64.iso`**, 1.678.770.176 byte, SHA-256 **`ddbdd09949902fcef26e69ca110970dd4dee11e7ef2f33d3555d46fd27fa1f6f`**.
+- Evidence: `host-sources.sha256` file SHA-256 `c844c0d8...`, `gateway-sources.sha256` file `68887aec...`, `iso-sources.sha256` file `6dcd745d...`, `runtime.sha256` file `ef7b7d7f...`, `client-evidence.json` file `aaa431fe...`; SHA-256 rootfs/binari principali in `runtime.sha256` (control `34ee8cbd...`, storage `e804bfed...`, copy `5cc7b377...`, manager `460db507...`, session `fa29b895...`, gateway `e3a31740...`, onion-gateway `74cdb1ee...`, onion-file `7ccd43dc...`, import `bb6969e6...`, export `6095e251...`).
+- La ISO pulita è inclusa nel bundle Windows pulito: versione **`1.0.0~dev98.c844c0d89fca`**, bundle id **`45ef9dfd7846468bfae6b0ef3616166066422f5e1049ec02c6d8b970badf6432`**, 39 file, manifest SHA-256 `29323fb58428d201e6e9e980298f125c0fa8c0a5c083f7694d4637abf065480c`. Build nativa Windows eseguita come utente standard: PASS (39 file verificati, hash ISO e versione corrispondenti).
+
+### Test Windows con ISO pulita
+
+Installazione QA aggiornata in loco dal bundle di diagnostica precedente al bundle pulito tramite `runtime update` elevato una tantum (`phase=updating` → `phase=ready`, bundle `45ef9dfd...`, ISO `ddbdd099...`, runtime `c86d96d7829590b4797b573602192eda`); account QA poi rimosso da Administrators e task temporaneo eliminato. Il runtime pulito è stato avviato da fermo in più cicli freddi con Safe `s1` e `curl https://check.torproject.org/api/ip`:
+
+| Avvio pulito | Ready (s) | IsTor | Exit IP |
+|---:|---:|---|---|
+| 1 (shellcmd) | 21,11 | true | 192.42.116.99 |
+| 2 | 21,56 | true | 89.58.26.216 |
+| 3 | 25,67 | true | 109.70.100.14 |
+| 4 | 25,88 | true | 192.42.116.114 |
+| 5 | 21,38 | true | 192.42.116.106 |
+| 6 | 21,38 | true | 192.42.116.53 |
+| 7 | 21,24 | true | 89.58.26.216 |
+
+- Durante una sessione attiva `status --json` riporta `gateway_mode: dedicated`, `gateway_state: active`, `gateway_vm_state: active`, `network_status.label: TOR READY`, `tor_progress: 100`, sessione `s1` in modalità `agent`; l'adapter host HNS è `vEthernet (Oblivion.c86d96d7829590b4797b573602192eda.a6aa82d76bd74a03255eb62e6ac631d9.network)` con IP `172.18.237.161`.
+- Un test intermedio con driver ConPTY ha inviato il comando prima che il prompt della shell fosse pronto (timeout del comando, non della rete); corretto il driver attendendo il prompt `oblivion@oblivion-safe`, i successivi 6 cicli sono passati 6/6. Il problema `Duplicate` non si è più ripresentato in nessuno degli avvii.
+- Stato finale QA Windows: account standard (non admin), staging `qa-clean-files` e task di update rimossi, runtime fermo; processo broker `oblivion-vm.exe` del bundle pulito presente come servizio. Server HTTP temporanei Debian (8081/8082) fermati. Evidenze locali in `evidence/clean-20261220/` e `evidence/clean-windows-*`.
+
+### Limite di verifica rimasto
+
+La ISO pulita è stata verificata strutturalmente (hash, contenuto, assenza aggiunte QA) e funzionalmente su Windows (controller guest e gateway Linux della ISO pulita, rete/Tor/shell reali). I benchmark Debian della sezione 9 restano misurati sulla ISO QA precedente instrumentata, non sulla ISO pulita: la ISO pulita non contiene l'agente QA di test e non è stata riavviata nel banco QEMU Debian. Non è stato eseguito un nuovo benchmark completo dedicato/pool sulla ISO pulita né su macOS in questa modifica.
