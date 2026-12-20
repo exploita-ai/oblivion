@@ -151,6 +151,11 @@ impl Tor {
         }
     }
 
+    /// Bootstrap progress of the dedicated transfer Tor daemon without owning it.
+    pub fn dedicated_progress() -> io::Result<u8> {
+        Self::dedicated().progress()
+    }
+
     pub fn initialize(state: Option<State>) -> io::Result<Self> {
         Self::initialize_mode(Self::dedicated(), state)
     }

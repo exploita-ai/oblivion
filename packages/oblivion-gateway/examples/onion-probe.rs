@@ -1,5 +1,8 @@
 //! Disposable real-Tor laboratory, never installed in a production image.
 #[cfg(target_os = "linux")]
+#[path = "../src/cell.rs"]
+mod cell;
+#[cfg(target_os = "linux")]
 #[path = "../src/tor.rs"]
 mod tor;
 
@@ -18,7 +21,7 @@ fn run() -> std::io::Result<()> {
     }
 
     let controller = OnionController::new()?;
-    println!("{{\"owned\":true,\"bootstrap\":{}}}", Tor.progress()?);
+    println!("{{\"owned\":true,\"bootstrap\":{}}}", Tor::dedicated_progress()?);
     io::stdout().flush()?;
     let mut input = io::stdin().lock();
     let mut line = String::new();
