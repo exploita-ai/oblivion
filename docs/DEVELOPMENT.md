@@ -138,65 +138,49 @@ qualify current-source images.
 
 ## Branch integration and release plan
 
-The privacy stack is integrated into the default `dev` branch through
+The privacy stack was integrated into the default `dev` branch through
 [PR #1](https://github.com/exploita-ai/oblivion/pull/1), preserving its history;
-[PR #2](https://github.com/exploita-ai/oblivion/pull/2) adds the release-channel
-contract, and [PR #3](https://github.com/exploita-ai/oblivion/pull/3) fixes delivery
-of large assets. Candidate tag `v1.0.0-rc.2` names
-`eb6f97a1b2e56ba6494d0f03c35c530666605af3`, whose nine source-check jobs passed in
-[run 43124658498](https://github.com/exploita-ai/oblivion/actions/runs/43124658498).
-All RC2 desktop, Debian and Live build/upload jobs succeeded; the draft
-prerelease contains 18 assets. RC1 remains an earlier immutable candidate with
-incomplete Live delivery. The delivery contract below addresses its upload
-failure and filename normalization without changing the staged payload bytes.
+[PR #2](https://github.com/exploita-ai/oblivion/pull/2) added the release-channel
+contract, and [PR #3](https://github.com/exploita-ai/oblivion/pull/3) fixed delivery
+of large assets. Oblivion 1.0.0 was published on 20 December 2026 from annotated
+tag `v1.0.0`, commit `65b087ae0123078cb0b14627926312e295d2187f`; `dev` and
+`main` both name that commit. Source checks passed on that exact SHA, and the
+desktop, Debian and Live jobs produced the published assets. Earlier candidate
+tags `v1.0.0-rc.1` and `v1.0.0-rc.2` remain historical records; their draft
+releases are not published.
 
-The [RC2 Mac qualification record](qualification/RC2-MACOS.md) identifies the
-downloaded archive and bundle, exact-source CI and observed runtime tests.
-Apple VZ, archive and nested Safe checks, three cold restarts and a backup
-restore use the actual RC2 components with two fresh disposable archives in
-the existing macOS account. The stop/idle-shutdown failure found during testing
-has a source correction, `1d5cbb7`, with a passing local regression; its CI and
-new-bundle acceptance remain pending. RC2 is unchanged. These results do not
-complete clean-account installation, provider, privacy or distribution
-acceptance.
-
-`main` remains at `d0c0958da6e8fdfb78c80a3dc9d6025ec8950cd3`, the published
-`v0.1.0-beta.3` baseline. RC2 exists; no stable 1.0 tag has been created and no
-1.0 artifact has been qualified. Repository settings have not been changed:
-branch protections and release-tag rules remain planned. GitHub had no
-protections or rulesets for `dev` and `main` at the initial review.
+The [tested status and limits](PREVIEW.md) summarize what was tested on the
+release code and what remains open. The [acceptance matrix](ACCEPTANCE.md) and
+[qualification notes](qualification/) keep the dated engineering evidence.
 
 | Branch | Intended role |
 | --- | --- |
-| `dev` | Default branch and current 1.0 baseline after PR #1; source checks must pass before further integration. |
-| `main` | Qualified release source, advanced by a controlled promotion. It remains at the published baseline until the first 1.0 candidate is qualified. |
-| `privacy-stack` | Product transition integrated into `dev` by PR #1. The temporary branch can be retired; do not maintain a third permanent development line. |
+| `dev` | Default branch and current development line; source checks must pass before further integration. |
+| `main` | Release source, at the published `v1.0.0` commit; advances with release promotions. |
+| `privacy-stack` | Historical transition integrated into `dev` by PR #1; retired. |
 
 Preserve the existing beta tags and releases as historical records. They do not
 imply compatibility readers or continued beta development in the 1.0 tree.
 Preserve the integration history without resetting the main branches or
-force-pushing the transition.
+force-pushing the transition. Do not move an existing tag.
 
-Remaining work:
+Repository settings and future releases:
 
 1. Require successful CI on each selected source SHA. Configure required source checks and
    prevent force-push/deletion of `dev`, `main` and release tags. Require PR
    review for development integration and a controlled release promotion for
    `main`. The promotion mechanism must permit preserving the qualified SHA.
-2. Complete the candidate/release path below. Select an immutable SHA **C** from
-   `dev`, record the intended platforms, and build the paired components from
-   C. An RC tag such as `v1.0.0-rc.1` identifies C; every source correction gets
-   a new SHA and RC tag. Do not move an existing tag.
+2. For each future release, select an immutable SHA **C** from `dev`, record
+   the intended platforms, and build the paired components from C. A new source
+   correction or release change gets a new SHA and a new tag.
 3. Qualify the installable artifacts and record their digests with the source
-   SHA and applicable acceptance scenarios. The first release includes only
-   qualified platforms; the Mac Apple Silicon track currently has the most
-   installed evidence. Other targets stay experimental until separately
-   qualified. Shared-code checks remain required.
-4. Promote `main` by fast-forward to C, then create the stable tag and publish
-   only the qualified artifacts. If a merge creates another commit **M**, build
-   and verify M instead of describing it as C. Changes to embedded version,
-   signing or packaging also require verification of the resulting artifacts;
-   passing an RC does not authorize replacing its bytes after qualification.
+   SHA and applicable acceptance scenarios. Shared-code checks remain required.
+4. Fast-forward `main` to C, create the stable tag, complete the draft builds,
+   verify the assets and checksums, and publish the release. If a merge creates
+   another commit **M**, build and verify M instead of describing it as C.
+   Changes to embedded version, signing or packaging also require verification
+   of the resulting artifacts; passing a candidate does not authorize replacing
+   its bytes after qualification.
 
 ### Candidate builds and remaining release gates
 
@@ -214,7 +198,7 @@ Remaining work:
 - **Acceptance and publication:** source checks do not qualify an artifact.
   Record acceptance and distribution evidence for each target and resulting
   digest before publication. Tagged builds remain drafts; RC drafts are
-  prereleases, stable drafts are not. Automatic publication remains disabled.
+  prereleases, stable drafts are not. Publication is a manual maintainer step.
 - **Artifact coordination:** reuse `oblivion-desktop.yml` for Mac/Windows,
   `oblivion-desktop-deb.yml` for Linux desktop, and the image workflow for Live.
   Run the Live workflow's draft-preparation job for the candidate tag before
@@ -235,27 +219,25 @@ Remaining work:
   the completed build. Uploads never replace assets or publish a draft; changed
   candidates need a new identity. Long-term retention of qualified evidence
   remains to be completed.
-- **Distribution profile:** close the platform's installation, permission and
-  provenance requirements. The 12 November 2026 decision selects a Mac CLI
-  bootstrap (`curl | bash`) for the first release. Developer ID and notarization
-  are optional for a later signed distribution, rather than mandatory gates
-  for that CLI profile. Download, installation and launch must still be tested
-  on a clean account with default macOS protections; the installer must neither
-  disable Gatekeeper nor remove quarantine. Acceptance can depend on host
-  policy. See [Mac distribution](MACOS-DISTRIBUTION.md) and keep diagnostic
-  builds distinguishable from final artifacts.
+- **Distribution profile:** the 1.0.0 release ships a macOS CLI bootstrap
+  (`curl | bash`), a Debian desktop `.deb` through `install.sh --linux`, and a
+  Windows ZIP bundle with `install.cmd`. Developer ID, Windows signing and
+  notarization remain optional improvements for later signed distributions,
+  rather than mandatory gates for these profiles. The installer must neither
+  disable Gatekeeper nor remove quarantine. Clean-account and platform limits
+  are listed in [the tested status and limits](PREVIEW.md). See
+  [Mac distribution](MACOS-DISTRIBUTION.md) and keep diagnostic builds
+  distinguishable from final artifacts.
 
 The ordered functional work and completion criteria are maintained in
 [roadmap section 9](oblivion1.0-roadmap.md#9-lavoro-rimanente).
 
 ## Release gate
 
-The release workflow produces draft prereleases and checksummed images. Automatic
-publication is disabled until actual native VM acceptance is recorded for the
-commit and the target platforms being published. Unqualified platforms remain
-experimental and do not automatically block a qualified target. Follow the
-[roadmap](oblivion1.0-roadmap.md) for persistence, login,
-native resume in each original agent, interrupted cleanup, concurrent network isolation, Share,
-resource use and platform acceptance. Use synthetic conversations and credentials
-for fixtures, and clearly separate local protocol checks from real provider or
-public Tor tests.
+The release workflow produces checksummed images and draft releases; publication
+is manual after acceptance evidence is recorded for the commit and the target
+platforms being published. The 1.0.0 release was published on 20 December 2026
+with its tested status and remaining limits recorded in [PREVIEW](PREVIEW.md).
+Future releases follow the same gate. Use synthetic conversations and
+credentials for fixtures, and clearly separate local protocol checks from real
+provider or public Tor tests.

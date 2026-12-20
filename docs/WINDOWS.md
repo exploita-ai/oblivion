@@ -18,7 +18,10 @@ owned-resource recovery uses private receipts. Native UAC setup and reviewed
 Hyper-V preparation are implemented. Stopped-only update, software collection
 and uninstall are implemented, and the manager has a Windows x64 build target.
 The details below record the privilege boundary and the remaining qualification
-checks in the installed profile.
+checks in the installed profile. Some later design notes keep the tense of the
+implementation checkpoint; where they say a boot or check "still requires
+qualification" or "has not been built", the clean-ISO results at the top and
+[the tested status and limits](PREVIEW.md) supersede them.
 
 The source supervisor now elects one private runtime generation and gives each
 terminal a lease. It owns the helper process and lifetime pipe; control probes
@@ -90,8 +93,9 @@ releases only that terminal. Ordinary service rights allow start/query, not
 configuration changes or service stop. [Service access rights](https://learn.microsoft.com/en-us/windows/win32/services/service-security-and-access-rights),
 [pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights),
 [client impersonation](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient).
-These paths are connected in source. Real SCM installation, ordinary-user use,
-pipe/ACL execution and nested Hyper-V boot still require Windows qualification.
+These paths are connected in source, and the clean-ISO checks summarized at the
+top cover installed SCM setup, ordinary-user use, pipe/ACL execution and nested
+Hyper-V boot; see [the tested status and limits](PREVIEW.md) for what remains open.
 
 ## First target: Windows 11 x64 with an HCS-owned Hyper-V VM
 
@@ -115,8 +119,8 @@ the initial backend therefore does not depend on VMMS Generation 2 ISO/EFI boot.
 Microsoft's WSL implementation checks Windows 11 and the HCS processor capability
 `NestedVirt` before enabling that flag. Its native helper obtains the capability
 through `HcsGetServiceProperties`, with a `ProcessorCapabilities` query. Reuse
-that detection pattern without creating a WSL distribution. A reported capability
-still needs an actual Debian/KVM inner Safe boot. Windows ARM64, Home and other
+that detection pattern without creating a WSL distribution. The installed clean-ISO checks include an actual Debian/KVM inner Safe boot
+(see [the tested status and limits](PREVIEW.md)). Windows ARM64, Home and other
 editions remain outside the first proposed matrix; no GUI hypervisor or emulation
 fallback is part of this path. [Microsoft capability check](https://github.com/microsoft/WSL/blob/master/src/windows/service/exe/WslCoreVm.cpp#L1472),
 [HCS query](https://github.com/microsoft/WSL/blob/master/src/windows/common/hcs.cpp#L101).
@@ -528,13 +532,13 @@ are synchronous and expose no cancellation handle. Creation occurs before HCS VM
 creation, and deletion only after Stopped is observed. A blocked service call is
 not turned into a fabricated deadline or a detached mutating worker. Cleanup
 checks both resource identity and observed absence; failed cleanup requires
-reconciliation through the protected generation receipt; actual HCN behavior
-still requires Windows qualification.
+reconciliation through the protected generation receipt; the clean-ISO checks at the top exercise HCN on Windows; remaining limits are
+listed in [the tested status and limits](PREVIEW.md).
 
 The source installer connects feature detection, explicit elevation, image
 verification, VM preparation and a restart-required outcome. The ordinary-user
-broker controls only its registered VM/disk identities. Actual Windows execution
-must qualify that boundary; source and cross-compilation are insufficient.
+broker controls only its registered VM/disk identities. Actual Windows execution is covered by the clean-ISO checks at the top; source
+and cross-compilation alone are insufficient.
 
 ## Why WSL2 is not an interchangeable fallback
 
@@ -595,8 +599,8 @@ The authentication port has `ConsoleSupport: false` explicitly and no kernel
 console; console output must not share the READY/token stream. Microsoft's WSL
 configuration enables `ConsoleSupport` for its separate `hvc0` port.
 Windows documents these controls; default pipe security is unsuitable because it
-also permits Everyone/anonymous reads. The exact HCS connecting identity and
-its access under the proposed DACL still require qualification on Windows.
+also permits Everyone/anonymous reads. The clean-ISO checks at the top exercise the HCS connecting identity and its
+access on Windows; remaining limits are in [the tested status and limits](PREVIEW.md).
 Do not silently broaden permissions if it fails. `HcsGrantVmAccess` is documented
 for files, so it is not evidence of a named-pipe permission solution.
 [Pipe API](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew),
@@ -632,15 +636,16 @@ transport argument is introduced.
 [Reference Microsoft kernel](https://github.com/microsoft/WSL2-Linux-Kernel/blob/linux-msft-wsl-6.6.y/arch/x86/configs/config-wsl).
 
 Focused source fixtures cover built-in/module configurations, missing or changed
-drivers and a small Debian initramfs archive. No controller image or Hyper-V VM
-has been built or booted to qualify this increment. Driver coverage introduces
-no Hyper-V runtime backend, authentication alternative or firmware policy.
+drivers and a small Debian initramfs archive. The clean-ISO Windows checks
+summarized at the top cover the HCS controller boot and inner Safe VMs; driver
+coverage introduces no alternative Hyper-V runtime backend, authentication
+mechanism or firmware policy.
 
-Concrete integration and qualification still required:
+Additional integration work and qualification:
 
-- Package and qualify the HCS direct-kernel/initrd boot, supported schema and
-  nested processor capability. Neither the Linux helper nor driver fixtures
-  establish a Windows boot or an accelerated inner Safe.
+- The HCS direct-kernel/initrd boot, supported schema and nested processor
+  capability are exercised by the clean-ISO checks at the top; Linux helper and
+  driver fixtures alone do not establish a Windows boot or an accelerated inner Safe.
 - Qualify the implemented guest disk selector: it binds the configured VMBus
   controller GUID, storage class/driver and data LUN before marker/UUID checks,
   rather than trusting an `sdX` name. Current fixtures use actual temporary sysfs

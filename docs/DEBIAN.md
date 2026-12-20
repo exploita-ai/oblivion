@@ -15,8 +15,9 @@ local daemon. Controller startup also requires the private runtime boot flag.
 This package is the controller component used by the desktop and Live images;
 ordinary users install the desktop `.deb` built from it with `install.sh --linux`
 or `build-desktop-deb.sh`. The controller package itself is not a user-facing
-installer. Real KVM/hardware testing and review of every embedded client's
-redistribution terms remain release gates for each platform.
+installer. Real KVM/hardware testing and the status of each platform's
+distribution requirements are summarized in
+[the tested status and limits](PREVIEW.md).
 
 ## Build
 
@@ -31,7 +32,8 @@ OBLIVION_ARCH=amd64 OBLIVION_DEB_VERSION=1.0.0~dev20261104 \
 
 `OBLIVION_ARCH=arm64` selects Debian ARM64 artifacts. This describes the package
 architecture, not a claim that nested virtualization or a particular ARM
-machine is supported. Hardware qualification is still required.
+machine is supported. Hardware qualification is summarized in
+[the tested status and limits](PREVIEW.md).
 
 The build compiles the current controller, tools and OpenTUI manager, prepares
 the same six immutable VM roles as the Live build, and stops before ISO creation.
@@ -169,6 +171,7 @@ system ELF files instead of actual QEMU/agents/OpenTUI. Read-only synthetic
 `/proc/swaps` snapshots exercise both the active-swap refusal and the no-swap
 installation path without changing Docker Desktop or host swap. Test containers
 have no network and use private tmpfs `/run` and `/tmp`. This qualifies package
-mechanics only. A full real-role package build, service lifecycle under a real
+mechanics only. Real-role package builds, service lifecycle under a real
 systemd host, working KVM, Safe persistence/network isolation, supported hardware
-and redistribution terms remain to be qualified before release.
+and distribution terms are covered by the platform summary in
+[the tested status and limits](PREVIEW.md).

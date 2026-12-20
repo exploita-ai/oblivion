@@ -1,6 +1,6 @@
 # Security policy
 
-Oblivion 1.0 is in public preview. Published 0.x images belong to the previous
+Oblivion 1.0 has been released as a stable 1.x product. Published 0.x images belong to the previous
 Live-only product and receive no fixes; this policy describes the current source.
 Oblivion has not received an independent audit and should not yet be trusted with
 high-risk or irreplaceable secrets. See
@@ -96,10 +96,11 @@ use Oblivion, or roughly when and how much:
   settings (256 MiB, 4 passes, 1 lane), a salt, a nonce and the encrypted family
   key. Anyone with the file can link it to that Safe and try passwords offline,
   so use a long password and keep backups private.
-- **Claude Code download on a Mac.** By the maintainers' choice, the installer
-  downloads Claude Code from `registry.npmjs.org` directly, so npm sees your
-  real IP address and your DNS server sees the name. A Safe that finds no copy
-  downloads it through Tor instead. See [Providers](docs/PROVIDERS.md).
+- **Claude Code download during installation.** By the maintainers' choice,
+  the macOS, Linux and Windows installers download Claude Code from
+  `registry.npmjs.org` directly, so npm sees your real IP address and your DNS
+  server sees the name. A Safe that finds no copy downloads it through Tor
+  instead. See [Providers](docs/PROVIDERS.md).
 - **macOS logs.** The macOS unified log records when Oblivion's VM helper runs,
   without what you do in it.
 - **The private link to the controller.** On a Mac, the computer announces its
@@ -143,4 +144,4 @@ production builds must not trust or install laboratory roots. Real API keys,
 Wi-Fi credentials, session volumes, packet captures, generated images, and user
 documents must never be committed.
 
-Every release candidate should be reproducible from a public commit, publish checksums, identify its Debian snapshot and toolchain, pass the repository and VM suites, and document all remaining exceptions. Those release gates are still being completed.
+Every release should be reproducible from a public commit, publish checksums, identify its Debian snapshot and toolchain, pass the repository and VM suites, and document all remaining exceptions in [the tested status and limits](docs/PREVIEW.md).

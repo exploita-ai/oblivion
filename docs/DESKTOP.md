@@ -5,7 +5,7 @@ Silicon macOS (`darwin-arm64`, Apple Virtualization.framework), x86_64 Linux
 (`linux-x86_64`) and ARM64 Linux (`linux-arm64`, QEMU/KVM).
 They package the native launcher, VM helper, terminal manager, and a separately
 built matching Oblivion controller ISO. A channel describes the build version;
-platform qualification, signing and publication remain separate release gates.
+platform qualification, signing and publication are separate from source checks.
 
 The same manifest and assembly tool now also understand `windows-x86_64` with
 three native `.exe` files and the pinned OpenTUI DLL. Validation is shared through
@@ -15,7 +15,8 @@ verification, Files, backup, Share and stopped-only software maintenance are
 connected in source, including an ordinary-user SCM broker backed by protected
 per-user installations, receipt-bound owned-resource recovery and exact-identity
 Pending setup resume. Initial installation now uses a native UAC helper and
-reviewed Hyper-V preparation. Installed/hardware qualification remains unfinished; see
+reviewed Hyper-V preparation. Installed and hardware qualification for the 1.0.0
+release is summarized in [the tested status and limits](PREVIEW.md); see
 [Windows status](WINDOWS.md). Do not substitute the Unix launcher in a Windows bundle.
 
 Linux ARM64 additionally requires QEMU 10.1 or newer for its outer nested
@@ -355,7 +356,8 @@ delivery name and, when needed, its parts before retention and release upload.
 The manual [Debian desktop workflow](../.github/workflows/oblivion-desktop-deb.yml)
 builds both architectures with the channel/version selected by the source ref. The package embeds the
 verified controller image and build inventory. Installed APT, Polkit and
-nested-VM acceptance on target hosts remains open.
+nested-VM acceptance on target hosts is summarized in
+[the tested status and limits](PREVIEW.md).
 
 ## Windows development setup and maintenance
 

@@ -152,7 +152,7 @@ Your terminal / Debian Live terminal
 
 | Capability | Boundary |
 | --- | --- |
-| **Official clients** | Unmodified, pinned Codex, Claude Code and OpenCode 2 executables. Codex and OpenCode 2 are included. Claude Code is not: on a Mac, Linux and Windows the installer downloads it from npm, and each Safe installs that copy the first time it uses Claude, also offline. Agent arguments stay separate; no shell command reconstruction. |
+| **Official clients** | Unmodified, pinned Codex, Claude Code and OpenCode 2 executables. Codex and OpenCode 2 are included. Claude Code is not: on macOS, Linux and Windows the installer downloads it from npm, and each Safe installs that copy the first time it uses Claude, also offline. Agent arguments stay separate; no shell command reconstruction. |
 | **Encrypted storage** | A general LUKS2 archive for Oblivion's catalog and settings, with an independent LUKS2 volume for each persistent Safe. |
 | **Ephemeral mode** | Application state and new Safes in RAM, without unlocking or borrowing credentials from the persistent archive. |
 | **Per-Safe networking** | Tor or an explicitly configured SOCKS5 proxy; Open Internet, Strict and Offline policies. No direct fallback. |
@@ -236,7 +236,7 @@ welcome screen; it does not assert that a provider is reachable.
 ## Files and authentication
 
 Sign in through each official client inside the Safe. Oblivion does not replace
-provider login or read the profiles on your Mac. Provider accounts, permissions
+provider login or read the profiles on your computer. Provider accounts, permissions
 and billing remain yours, and each client's license and service terms apply.
 
 Nothing on your computer is mounted in a Safe. Files enter and leave only when

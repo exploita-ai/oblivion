@@ -22,7 +22,7 @@ qualification.
 | `oblivion-manager` | Bun/Solid/OpenTUI manager and local preview fixtures | Desktop and Live |
 | `oblivion-native` | Swift Apple Virtualization helper | macOS desktop |
 | `oblivion-native-linux` | QEMU/KVM helper and Live media sidecar | Linux desktop and Live |
-| `oblivion-native-windows` | HCS/Hyper-V helper, broker, installation and private Windows I/O | Windows desktop, experimental |
+| `oblivion-native-windows` | HCS/Hyper-V helper, broker, installation and private Windows I/O | Windows desktop |
 | `oblivion-wire` | Shared private protocol types and framing | Desktop, controller and guests |
 | `oblivion-bundle` | Desktop manifest and inventory validation | Desktop and the launcher bundled in Live |
 | `oblivion-gateway` | Tor/SOCKS5 routing, network policy, rotation and service gateways | Shared controller/guest stack |
@@ -88,7 +88,7 @@ Keep these records distinct from runtime instructions:
 
 | Record | Status |
 | --- | --- |
-| [CHANGELOG.md](../CHANGELOG.md) | Published 0.x release history |
+| [CHANGELOG.md](../CHANGELOG.md) | Published release history (0.x and 1.x) |
 | [STATUS.md](STATUS.md) | Dated technical evidence, including superseded experiments |
 | [ACCEPTANCE.md](ACCEPTANCE.md) | Scenarios and revision-specific test outcomes; a previous failure or success must be read with its later follow-ups |
 
@@ -131,11 +131,12 @@ runtime backing disks or boot media.
 
 ## Remaining product work
 
-The ongoing release gates are recorded in the [acceptance matrix](ACCEPTANCE.md)
-and the latest [qualification notes](qualification/), and the public summary is
-in [PREVIEW](PREVIEW.md). OnionShare still needs a current CLI/manager flow and
-its corresponding acceptance checks; it is documented as not available from the
-1.0 user interface. Maintain detailed status in the roadmap and qualification
-notes instead of a second completion checklist here. Branch promotion and
-release publication are separate from source cleanup and passing component
-tests.
+Qualification for the published 1.0.0 release is summarized in
+[PREVIEW](PREVIEW.md); the [acceptance matrix](ACCEPTANCE.md) and
+[qualification notes](qualification/) keep the dated engineering evidence. The
+[roadmap](oblivion1.0-roadmap.md) and [STATUS](STATUS.md) are historical working
+records. OnionShare still needs a current CLI/manager flow and its corresponding
+acceptance checks; it is documented as not available from the 1.0 user
+interface. Maintain detailed status in the roadmap and qualification notes
+instead of a second completion checklist here. Branch promotion and release
+publication are separate from source cleanup and passing component tests.
