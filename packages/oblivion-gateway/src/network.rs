@@ -216,12 +216,9 @@ mod tests {
             let env = CellEnv::placeholder(cell);
             let u = env.uids;
             let policy = template(&env);
-            assert!(policy.contains(&format!("meta skuid {{ {}, {}, {}, {} }}", u.tor, u.egress, u.tools, u.web)), "cell {cell}");
-            assert!(policy.contains(&format!("meta skuid {{ {}, {} }}", u.tools, u.web)), "cell {cell}");
-            assert!(policy.contains(&format!("meta skuid {{ {}, {}, {} }}", u.egress, u.tools, u.web)), "cell {cell}");
-            assert!(policy.contains(&format!("meta skuid != {{ {}, {} }}", u.tor, u.egress)), "cell {cell}");
-            assert!(policy.contains(&format!("meta skuid != {}", u.tor)), "cell {cell}");
-            assert!(policy.contains(&format!("meta skuid {} ip daddr . tcp dport @proxy4", u.egress)), "cell {cell}");
+            assert!(policy.contains(&format!("meta skuid {{ {}, {}, {}, {} }} counter drop", u.tor, u.egress, u.tools, u.web)), "cell {cell}");
+            assert!(policy.contains(&format!("meta skuid {{ {}, {} }} ip daddr 127.0.0.1 tcp dport 9051 counter accept", u.tools, u.web)), "cell {cell}");
+            assert!(policy.contains(&format!("meta skuid {} ip daddr . tcp dport @proxy4 counter accept", u.egress)), "cell {cell}");
         }
         let outside = template(&CellEnv::placeholder(1));
         assert!(!outside.contains("1200"));

@@ -1026,7 +1026,7 @@ fn complete_windows_import_command_sends_only_selected_manifest_and_verified_pay
         let dispatch: Value = read_message(&mut data, 8192).unwrap();
         assert_eq!(
             dispatch,
-            json!({"operation":"import","id":COPY_OPERATION,"safe_id":SAFE,"opening":COPY_OPENING,"name":"imported"})
+            json!({"operation":"import","id":COPY_OPERATION,"safe_id":SAFE,"opening":COPY_OPENING,"name":"imported","replace":false})
         );
         assert!(!dispatch.to_string().contains("PRIVATE_HOST_COPY_"));
         let receive: ReceiveRequest = read_message(&mut data, 4096).unwrap();
