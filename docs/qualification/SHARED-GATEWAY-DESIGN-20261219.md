@@ -333,6 +333,32 @@ Installazione QA aggiornata in loco dal bundle di diagnostica precedente al bund
 - Un test intermedio con driver ConPTY ha inviato il comando prima che il prompt della shell fosse pronto (timeout del comando, non della rete); corretto il driver attendendo il prompt `oblivion@oblivion-safe`, i successivi 6 cicli sono passati 6/6. Il problema `Duplicate` non si è più ripresentato in nessuno degli avvii.
 - Stato finale QA Windows: account standard (non admin), staging `qa-clean-files` e task di update rimossi, runtime fermo; processo broker `oblivion-vm.exe` del bundle pulito presente come servizio. Server HTTP temporanei Debian (8081/8082) fermati. Evidenze locali in `evidence/clean-20261220/` e `evidence/clean-windows-*`.
 
+### Benchmark Windows con ISO pulita (modalità dedicata predefinita)
+
+Ambiente: stesso Windows 11 del QA (i7-13700K, 4 core visibili al controller, 32 GiB RAM host), bundle pulito `45ef9dfd...` con ISO pulita `ddbdd099...`, runtime `c86d96d7...`, `gateway_mode: dedicated` predefinito (nessuna modifica QA all'ISO). Prova in background con il driver ConPTY: runtime attivo e bloccato a 0 Safe, poi aperture sequenziali di `s1..s10` (Safe sintetiche 512 MiB) con `oblivion shell --safe sN --policy open-internet`, in attesa del prompt shell e dell'evento `QA_DONE` dopo `curl -s --max-time 30 https://check.torproject.org/api/ip`. Per ogni passo: `oblivion status --json` (memoria disponibile dentro il controller, stato gateway/Tor, sessioni) e `Win32_OperatingSystem.FreePhysicalMemory` più working set dei processi `vmwp`/`oblivion-vm` sul host. Evidenze grezze in `evidence/clean-20261220/windows-bench/` (`bench-clean-summary.json`, `bench-clean-{0..10,after-close,after-stop}.json`, log driver per Safe).
+
+| Safe online | Tempo shell pronta (s) | Tempo comando (s) | Controller MemAvailable (MiB) | Host libero (MiB) | Gateway | Tor | Exit IP | IsTor |
+|---:|---:|---:|---:|---:|---|---|---|---|
+| 0 | — | — | 11587,7 | 13552,0 | inactive | NOT STARTED | — | — |
+| 1 | 16,63 | 17,26 | 10934,4 | 13531,3 | active/active | TOR READY 100 | 192.42.116.96 | true |
+| 2 | 32,37 | 33,48 | 10301,2 | 13503,7 | active/active | TOR READY 100 | 147.90.234.214 | true |
+| 3 | 44,21 | 44,84 | 9654,3 | 13512,9 | active/active | TOR READY 100 | 192.42.116.106 | true |
+| 4 | 23,88 | 24,51 | 9037,4 | 13479,5 | active/active | TOR READY 100 | 192.42.116.13 | true |
+| 5 | 19,63 | 20,26 | 8384,2 | 13465,1 | active/active | TOR READY 100 | 185.220.101.99 | true |
+| 6 | 24,23 | 24,86 | 7744,9 | 13437,9 | active/active | TOR READY 100 | 45.66.35.31 | true |
+| 7 | 31,67 | 32,14 | 7146,2 | 13397,1 | active/active | TOR READY 100 | 45.9.168.93 | true |
+| 8 | 24,34 | 25,14 | 6523,8 | 13381,4 | active/active | TOR READY 100 | 185.220.101.163 | true |
+| 9 | 24,32 | 24,96 | 5857,1 | 13349,4 | active/active | TOR READY 100 | 171.25.193.132 | true |
+| 10 | 31,74 | 32,52 | 5256,1 | 13333,7 | active/active | TOR READY 100 | 192.42.116.104 | true |
+| dopo chiusura | — | — | 11582,8 | 13547,5 | inactive | NOT STARTED | — | — |
+| dopo `runtime stop` | — | — | — | 25967,7 | — | — | — | — |
+
+- **10/10 Safe ammesse e funzionanti** sulla ISO pulita in modalità dedicata; nessun rifiuto di ammissione, nessun errore di rete. Tempo shell pronta: min 16,63 s, media 27,30 s, max 44,21 s; comando completato dopo ulteriori 0,5–1,2 s (media 28,00 s totali dal lancio del driver). La 3ª apertura (44,21 s) è stata la più lenta per bootstrap Tor; la prima apertura include lo sblocco archivio (2,69 s dall'avvio driver), le successive riusano l'archivio sbloccato.
+- **Tor e isolamento egress:** tutte le 10 sessioni riportano `TOR READY`, `tor_progress: 100`, `IsTor: true` e **10 exit IP distinti** (nessuna collisione); `direct_blocked: true` e `host_link: CONNECTED` nello stato di rete a 10 Safe online.
+- **Memoria:** il `MemAvailable` del controller scende di circa 600–667 MiB per Safe (media ~633 MiB), da 11.587,7 a 5.256,1 MiB a 10 Safe online, con 5.256 MiB ancora disponibili; il conteggio dell'host resta stabile (~13,3–13,5 GiB liberi) mentre il runtime è attivo, poi risale a ~25,97 GiB dopo `runtime stop` (chiusura del controller VM).
+- **Chiusura e pulizia:** chiusura di tutte le Safe → 0 sessioni aperte, `gateway_state/gateway_vm_state: inactive`, `MemAvailable` 11.582,8 MiB (baseline 11.587,7 MiB, differenza nel rumore di misura), nessuna VM gateway residua; `runtime stop` in 0,46 s e runtime `stopped`. File `stop-*` rimossi, account QA ancora standard (non in Administrators), nessun task di update pulito residuo. Restano i broker `oblivion-vm.exe` di sistema dei profili già installati (comportamento preesistente).
+- **Limiti di questa prova:** è stata misurata la modalità **dedicata** predefinita della ISO pulita (non la modalità pooled, non presente di default nella ISO pulita); non sono stati eseguiti test di failure injection né su macOS in questa prova. Il benchmark non modifica l'ISO pulita né contiene aggiunte QA all'immagine.
+
 ### Limite di verifica rimasto
 
-La ISO pulita è stata verificata strutturalmente (hash, contenuto, assenza aggiunte QA) e funzionalmente su Windows (controller guest e gateway Linux della ISO pulita, rete/Tor/shell reali). I benchmark Debian della sezione 9 restano misurati sulla ISO QA precedente instrumentata, non sulla ISO pulita: la ISO pulita non contiene l'agente QA di test e non è stata riavviata nel banco QEMU Debian. Non è stato eseguito un nuovo benchmark completo dedicato/pool sulla ISO pulita né su macOS in questa modifica.
+La ISO pulita è stata verificata strutturalmente (hash, contenuto, assenza aggiunte QA) e funzionalmente su Windows (controller guest e gateway Linux della ISO pulita, rete/Tor/shell reali, benchmark dedicato 10 Safe sopra). I benchmark Debian della sezione 9 restano misurati sulla ISO QA precedente instrumentata, non sulla ISO pulita: la ISO pulita non contiene l'agente QA di test e non è stata riavviata nel banco QEMU Debian. Non è stato eseguito un nuovo benchmark pooled sulla ISO pulita né su macOS in questa modifica.
