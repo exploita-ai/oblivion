@@ -14,13 +14,17 @@ use crate::{Error, Result};
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::ptr::{NonNull, null, null_mut};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_NOT_FOUND, HCN_E_ENDPOINT_NOT_FOUND, HCN_E_NETWORK_NOT_FOUND,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetIpForwardTable2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
+    FreeMibTable, GetIpForwardTable2, GetUnicastIpAddressTable, MIB_IPFORWARD_ROW2,
+    MIB_IPFORWARD_TABLE2, MIB_UNICASTIPADDRESS_ROW, MIB_UNICASTIPADDRESS_TABLE,
 };
-use windows_sys::Win32::Networking::WinSock::AF_INET;
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, IpDadStateDuplicate, IpDadStatePreferred,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::HostComputeNetwork::{
     HcnCloseEndpoint, HcnCloseNetwork, HcnCreateEndpoint, HcnCreateNetwork, HcnDeleteEndpoint,
@@ -105,6 +109,89 @@ impl Lease {
     pub fn retain_until_exit(self) {
         std::mem::forget(self);
     }
+
+    /// Wait for Windows to finish duplicate-address detection on the owned
+    /// HNS host vEthernet before an HCS guest can attach to its switch. The
+    /// host gateway is created while no guest exists; starting the VM inside
+    /// that tentative window lets guest ARP traffic make Windows latch the
+    /// gateway address as Duplicate, dropping every guest packet. A real
+    /// conflict with no guest attached remains a fail-closed error.
+    pub fn wait_until_ready(
+        &self,
+        deadline: Instant,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        wait_gateway_ready(&self.plan, deadline, check)
+    }
+}
+
+fn wait_gateway_ready(
+    plan: &Plan,
+    deadline: Instant,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    let gateway: Ipv4Addr = plan
+        .attachment
+        .gateway
+        .parse()
+        .map_err(|_| Error("invalid_hcn_attachment"))?;
+    loop {
+        check()?;
+        match gateway_dad_state(gateway)? {
+            Some(state) if state == IpDadStatePreferred => return Ok(()),
+            Some(state) if state == IpDadStateDuplicate => {
+                return Err(Error("hcn_gateway_address_conflict"))
+            }
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(Error("hcn_gateway_address_not_ready"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+struct UnicastTable(*mut MIB_UNICASTIPADDRESS_TABLE);
+impl Drop for UnicastTable {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { FreeMibTable(self.0.cast()) };
+        }
+    }
+}
+
+fn gateway_dad_state(gateway: Ipv4Addr) -> Result<Option<i32>> {
+    let mut table = UnicastTable(null_mut());
+    let result = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table.0) };
+    if result != 0 || table.0.is_null() {
+        return Err(Error("hcn_gateway_address_query_failed"));
+    }
+    let count = unsafe { (*table.0).NumEntries as usize };
+    if count > 65536 {
+        return Err(Error("hcn_gateway_address_query_failed"));
+    }
+    // Address the SDK field, not sizeof(NumEntries): the ABI has alignment
+    // padding before its flexible array of MIB_UNICASTIPADDRESS_ROW records.
+    let first = unsafe {
+        std::ptr::addr_of!((*table.0).Table).cast::<MIB_UNICASTIPADDRESS_ROW>()
+    };
+    let rows = unsafe { std::slice::from_raw_parts(first, count) };
+    let mut duplicate = false;
+    for row in rows {
+        let address = unsafe { row.Address.Ipv4.sin_addr.S_un.S_un_b };
+        let observed = Ipv4Addr::new(address.s_b1, address.s_b2, address.s_b3, address.s_b4);
+        if observed != gateway {
+            continue;
+        }
+        let state = unsafe { row.DadState };
+        if state == IpDadStatePreferred {
+            return Ok(Some(state));
+        }
+        if state == IpDadStateDuplicate {
+            duplicate = true;
+        }
+    }
+    Ok(duplicate.then_some(IpDadStateDuplicate))
 }
 
 /// Only a durable, privileged receipt plus the caller's confirmed HCS
@@ -514,6 +601,20 @@ mod tests {
         );
         assert_eq!(
             Lease::acquire(plan, &denied).err(),
+            Some(Error("supervisor_lifetime_lost"))
+        );
+        assert_eq!(
+            super::wait_gateway_ready(
+                &Plan::new(
+                    "0123456789abcdef0123456789abcdef",
+                    "abcdef0123456789abcdef0123456789",
+                    &[],
+                )
+                .unwrap(),
+                std::time::Instant::now(),
+                &denied,
+            )
+            .err(),
             Some(Error("supervisor_lifetime_lost"))
         );
     }

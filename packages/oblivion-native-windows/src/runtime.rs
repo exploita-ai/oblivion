@@ -332,6 +332,12 @@ fn run_with_data(
     let owner = config.owner(resources.generation())?;
     let mut stopped = true;
     let result = (|| {
+        if let Some(network) = network.as_ref() {
+            // Finish host DAD before the guest can attach to this switch.
+            network.wait_until_ready(Instant::now() + Duration::from_secs(10), &|| {
+                lifetime.check()
+            })?;
+        }
         let configuration = config.hcs(
             &bootstrap_name,
             &hvsock.sddl(),
