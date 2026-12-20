@@ -131,11 +131,11 @@ runtime backing disks or boot media.
 
 ## Remaining product work
 
-The current release gates are the installed Mac flow, provider authentication
-and native resume, network failure/privacy checks, child-Safe tasks and family
-recovery, backup/Share between independent installations, and platform/resource
-qualification. OnionShare still needs a current CLI/manager flow and its
-corresponding acceptance checks. Maintain the detailed state in the
-[roadmap](oblivion1.0-roadmap.md#9-lavoro-rimanente) instead of a second completion
-checklist here. Branch promotion and release publication are separate from
-source cleanup and passing component tests.
+The ongoing release gates are recorded in the [acceptance matrix](ACCEPTANCE.md)
+and the latest [qualification notes](qualification/), and the public summary is
+in [PREVIEW](PREVIEW.md). OnionShare still needs a current CLI/manager flow and
+its corresponding acceptance checks; it is documented as not available from the
+1.0 user interface. Maintain detailed status in the roadmap and qualification
+notes instead of a second completion checklist here. Branch promotion and
+release publication are separate from source cleanup and passing component
+tests.

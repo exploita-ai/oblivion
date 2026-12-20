@@ -1,19 +1,24 @@
 # Windows native backend
 
-Implementation checkpoint: 5 November 2026. **The Windows product is not complete
-or qualified.** An experimental HCS helper core and owned HCN ICS network are
-implemented. A same-user authenticated named-pipe client and shared CLI adapter
-are now present. The installed command entrypoint, bundle verification and
-resumable protected per-user setup and local Files payload endpoints are connected in source;
-ordinary-user admission uses a demand-start SCM broker and owned-resource
-recovery uses private receipts. Native UAC setup and reviewed Hyper-V preparation
-are connected in source. Pending disk recovery is connected in source; installed privilege and
-forced-interruption qualification remain open.
-Stopped-only update, software collection and uninstall are now connected in source.
-The manager has a Windows x64 build target; its PE
-execution and complete installed path still need qualification. This is development
-work for phase 8 of the [roadmap](oblivion1.0-roadmap.md), rather than an available product.
-No Windows VM has been booted to qualify this source increment.
+> **Update 20 December 2026.** Windows 11 x64 Pro/Enterprise is part of the
+> Oblivion 1.0 release profile as an HCS/Hyper-V backend. The installed clean
+> bundle was tested on Windows 11 build 26300 (i7-13700K, 32 GiB): seven cold
+> starts reached Tor ready and `IsTor: true`, and ten Safes were opened at the
+> same time with ten distinct Tor exit IPs and 5,256 MiB of controller memory
+> still available. The interactive UAC setup from a fresh download, Windows
+> Home/ARM64 and some provider-login flows remain outside this clean-ISO run;
+> see the [tested status and limits](PREVIEW.md) and
+> [qualification notes](qualification/SHARED-GATEWAY-DESIGN-20261219.md).
+
+Implementation checkpoint: 20 December 2026. The HCS helper core, owned HCN
+network, authenticated per-user broker, installed command entrypoint, bundle
+verification, resumable protected setup and local Files payload endpoints are
+implemented. Ordinary-user admission uses a demand-start SCM broker and
+owned-resource recovery uses private receipts. Native UAC setup and reviewed
+Hyper-V preparation are implemented. Stopped-only update, software collection
+and uninstall are implemented, and the manager has a Windows x64 build target.
+The details below record the privilege boundary and the remaining qualification
+checks in the installed profile.
 
 The source supervisor now elects one private runtime generation and gives each
 terminal a lease. It owns the helper process and lifetime pipe; control probes

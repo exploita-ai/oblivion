@@ -20,3 +20,5 @@ tsconfig.tsbuildinfo
 
 __pycache__/
 *.pyc
+
+.claude/

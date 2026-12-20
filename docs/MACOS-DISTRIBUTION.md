@@ -7,17 +7,18 @@ removes quarantine, changes Gatekeeper policy or grants itself privileges.
 
 ## Install
 
-The public preview is a release candidate, so the command names its exact tag:
+Oblivion 1.0 is published as a stable 1.x release. You can name the exact tag
+for a reproducible install:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0-rc.3/install.sh \
-  | bash -s -- --version v1.0.0-rc.3
+  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0/install.sh \
+  | bash -s -- --version v1.0.0
 ```
 
-Without `--version`, the bootstrap selects GitHub's latest stable release and
-accepts only 1.x tags. It reports an error until 1.0 is published. The 0.1 beta
-is intentionally rejected; there is no beta migration or compatibility path.
+Without `--version`, the bootstrap selects GitHub's latest published stable
+release and accepts only 1.x tags. The 0.1 beta is intentionally rejected; there
+is no beta migration or compatibility path.
 
 A draft or missing asset produces an error before installation. The script does
 not read GitHub credentials or attempt to access draft releases. To read it

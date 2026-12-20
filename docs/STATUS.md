@@ -1,5 +1,7 @@
 # Oblivion 1.0 status
 
+> **Nota 20 dicembre 2026.** Questo è il registro tecnico storico. Per lo stato pubblico aggiornato vedi [PREVIEW](PREVIEW.md); le prove recenti su ISO pulita, Windows, Debian e molte Safe sono in [`qualification/`](qualification/).
+
 > Engineering record. For a short summary, see [the 1.0 preview](PREVIEW.md).
 
 Updated 5 November 2026. The current source is a development refactor. Published

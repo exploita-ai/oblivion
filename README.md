@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/exploita-ai/oblivion/actions/workflows/oblivion-check.yml"><img alt="Source checks" src="https://github.com/exploita-ai/oblivion/actions/workflows/oblivion-check.yml/badge.svg?branch=dev"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/Oblivion-MIT-d32f2f.svg"></a>
-  <a href="docs/PREVIEW.md"><img alt="Status: 1.0 public preview" src="https://img.shields.io/badge/status-1.0%20public%20preview-d32f2f.svg"></a>
+  <a href="docs/PREVIEW.md"><img alt="Status: 1.0" src="https://img.shields.io/badge/status-1.0-d32f2f.svg"></a>
   <a href="https://github.com/exploita-ai/oblivion/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/exploita-ai/oblivion?color=d32f2f"></a>
 </p>
 
@@ -50,21 +50,23 @@ Each Safe runs in its own virtual machine, so the agent cannot read the files on
 your computer or step around these protections. Files enter and leave only when
 you copy them.
 
-## Install the preview
+## Install Oblivion 1.0
 
-Oblivion 1.0 is a **public preview for Apple Silicon Macs**. You need:
+Oblivion 1.0 runs on Apple Silicon Macs, Debian-based Linux desktops and
+Windows 11 x64 Pro/Enterprise. Hardware virtualization is required everywhere;
+there is no slower software fallback. You need about 10 GB of free disk space;
+the download is about 1.8 GB. 16 GB of memory or more is recommended, and
+24–32 GB hosts were used to test ten Safes open at the same time.
 
-- a Mac with an M3 chip or newer, on macOS 15 or newer (Oblivion runs virtual
-  machines inside a virtual machine, which older chips do not support);
-- 16 GB of memory or more: the virtual machine that holds your Safes can use half
-  of it, up to 12 GB. Two Safes can be online at the same time, each with as many
-  agents as you want;
-- about 10 GB of free disk space. The download is about 1.8 GB.
+### macOS (Apple Silicon)
+
+Requires a Mac with an M3 chip or newer and macOS 15 or newer (Oblivion runs
+virtual machines inside a virtual machine, which earlier chips do not support).
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL \
-  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0-rc.3/install.sh \
-  | bash -s -- --version v1.0.0-rc.3
+  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0/install.sh \
+  | bash -s -- --version v1.0.0
 ```
 
 The installer checks the SHA-256 of the download, does not ask for your
@@ -75,16 +77,44 @@ at `~/.local/bin/oblivion`. Then run:
 oblivion run codex
 ```
 
+### Linux desktop (Debian-based, amd64 or arm64)
+
+Requires a Debian-based system with APT, KVM and `vhost_vsock`; the installer
+uses `sudo` only for APT installation of the desktop package and its
+dependencies.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL \
+  https://raw.githubusercontent.com/exploita-ai/oblivion/v1.0.0/install.sh \
+  | bash -s -- --linux --version v1.0.0
+```
+
+APT asks for administrator approval. Then run `oblivion` as your normal user.
+
+### Windows 11 x64 (Pro or Enterprise)
+
+Requires Windows 11 x64 Pro or Enterprise with Hyper-V virtualization available
+and administrator approval for the one-time helper setup. Download
+`oblivion-1.0.0-windows-x86_64.zip` and its `.sha256` file from the
+[v1.0.0 release](https://github.com/exploita-ai/oblivion/releases/tag/v1.0.0),
+verify the checksum, extract the ZIP, and run `install.cmd` from a normal
+terminal in the extracted folder. Setup enables Hyper-V if needed and may ask
+for a restart; run `install.cmd` again after restarting. Then run `oblivion` in
+a normal terminal.
+
+Windows Home, Windows ARM64 and running Oblivion as an administrator account
+are outside the tested profile. See [Windows](docs/WINDOWS.md) for setup and
+maintenance details.
+
 The first launch creates your encrypted archive, asks you to choose its
 password and opens Codex. Sign in with your own provider account inside the
-Safe. To work without saving anything, use
-`oblivion run --ephemeral codex`.
+Safe. To work without saving anything, use `oblivion run --ephemeral codex`.
 
 To remove Oblivion and keep your encrypted Safes, run `oblivion runtime stop`
 and then `oblivion runtime uninstall`. `oblivion runtime atomic` instead of
 `uninstall` deletes the Safes too.
 
-**Before you rely on it**, read [what the preview does not guarantee yet](docs/PREVIEW.md).
+**Before you rely on it**, read [what has been tested and what has not](docs/PREVIEW.md).
 Oblivion has not received an independent security audit. A lost password cannot
 be recovered: keep your own copy of important work.
 
@@ -92,7 +122,8 @@ be recovered: keep your own copy of important work.
 
 A Safe is a separate Linux VM with its own encrypted disk, home, workspace,
 agent profiles and network gateway. Several agent sessions can use the same
-Safe and its files. Different Safes have separate filesystems and credential
+Safe and its files, and several Safes can be open at the same time within the
+memory available on your computer. Different Safes have separate filesystems and credential
 stores. Supported credential-only delegation to an agent-created child is an
 explicit exception; it does not share a filesystem or copy a whole agent profile.
 Closing a Safe stops its processes and locks its volume; it does not delete its
@@ -187,7 +218,10 @@ memory while it is open. Offline denies provider and tool traffic.
 
 Changing transport or rotating Tor interrupts the selected Safe's existing
 connections. The application route stays blocked until verification succeeds;
-an unconfirmed failure stays blocked. Other Safes have independent gateways.
+an unconfirmed failure stays blocked. Other Safes have independent gateways. By default each online Safe gets its own
+gateway VM; an explicit high-density controller configuration can host isolated
+gateway cells for several Safes in shared gateway VMs without sharing Tor,
+rules or proxy state.
 Dedicated telemetry collectors known for the pinned clients are blocked, and
 supported client telemetry settings are disabled. This cannot distinguish
 telemetry from model traffic sharing the same encrypted destination.
@@ -271,22 +305,23 @@ part of 1.0.
 
 | Platform | Status |
 | --- | --- |
-| **macOS, Apple Silicon (M3 or newer)** | Public preview |
-| **Linux desktop, x86_64 and ARM64** | Builds from source. Not tested enough to publish. |
-| **Windows** | Builds from source. Not tested enough to publish. See [Windows](docs/WINDOWS.md). |
-| **Oblivion Live, a bootable USB system** | Builds from source. The 0.1 beta images on the releases page are the previous product. |
+| **macOS, Apple Silicon (M3 or newer, macOS 15 or newer)** | Supported — CLI bootstrap and native bundle. |
+| **Linux desktop, Debian-based amd64 and arm64** | Supported — APT desktop package; x86_64 tested on Debian 13 with KVM. |
+| **Windows 11 x64 Pro/Enterprise** | Supported — ZIP bundle with `install.cmd` and HCS/Hyper-V; Home and ARM64 are not supported. See [Windows](docs/WINDOWS.md). |
+| **Oblivion Live, a bootable USB system (amd64 and arm64)** | Tagged ISO builds are published for testing; physical-hardware qualification is ongoing. See [Live](docs/LIVE.md). |
 
-Each platform is published when it passes its own tests. Hardware virtualization
-is required everywhere; there is no slower software fallback.
+Hardware virtualization is required everywhere; there is no slower software
+fallback. The 0.1 beta images on the releases page are the previous product and
+are not compatible with Oblivion 1.0.
 
 ## Documentation
 
-- [Preview status and known limits](docs/PREVIEW.md)
+- [Tested status and known limits](docs/PREVIEW.md)
 - [Command reference](docs/CLI.md)
 - [Agents and providers](docs/PROVIDERS.md)
 - [Copying files](docs/FILES.md), [Share](docs/SHARING.md), [backups](docs/BACKUPS.md) and [passwords](docs/PASSWORDS.md)
 - [Architecture](docs/ARCHITECTURE.md) and [security policy](SECURITY.md)
-- [Mac installation in detail](docs/MACOS-DISTRIBUTION.md)
+- [Mac installation](docs/MACOS-DISTRIBUTION.md), [Windows](docs/WINDOWS.md) and [Debian package](docs/DEBIAN.md) details
 
 ## Build and contribute
 

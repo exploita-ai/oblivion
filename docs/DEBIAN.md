@@ -12,9 +12,11 @@ starts the private controller VM. The controller package's installation marker
 is `controller-runtime`; the native launcher refuses it rather than adopting a
 local daemon. Controller startup also requires the private runtime boot flag.
 
-This is not a qualified public installer. Real KVM/hardware testing and review
-of every embedded client's redistribution terms remain release gates. Building
-an artifact does not establish permission to redistribute it.
+This package is the controller component used by the desktop and Live images;
+ordinary users install the desktop `.deb` built from it with `install.sh --linux`
+or `build-desktop-deb.sh`. The controller package itself is not a user-facing
+installer. Real KVM/hardware testing and review of every embedded client's
+redistribution terms remain release gates for each platform.
 
 ## Build
 
