@@ -133,8 +133,8 @@ pinned package from the official npm registry:
 
 - **On a Mac, on Linux and on Windows**, the installer downloads it (about
   130 MB) with the system curl, directly and not through Tor, and checks it
-  against the SHA-512 built into Oblivion. With the Debian package, the first
-  launch after APT installs or updates Oblivion does this for your account. On
+  against the SHA-512 built into Oblivion. With the Debian package, Oblivion does
+  this for your account when it starts, until a download succeeds. On
   Windows, `install.cmd` and `runtime update` download it as your normal user
   before the administrator prompt, each time they run. Oblivion keeps one copy
   under `~/Library/Application Support/Oblivion.noindex/clients/` on a Mac,

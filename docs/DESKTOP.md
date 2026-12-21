@@ -301,11 +301,14 @@ If the host has KVM but lacks `/dev/vhost-vsock`, an administrator can load
 the kernel module with `sudo modprobe vhost_vsock`. Missing nested
 virtualization cannot be fixed by reinstalling the package.
 
-APT cannot download for each account, so the first launch after the package is
-installed or updated also downloads Claude Code for the current user, as the
+APT cannot download for each account, so Oblivion downloads Claude Code for the
+current user when it starts, as the
 [standalone installer](#install-and-update-on-macos-and-linux) does. If that
-download fails, Oblivion still starts, Safes download Claude Code through their
-own network, and Oblivion tries again after the next package update.
+download fails or is interrupted, Oblivion still starts, Safes download Claude
+Code through their own network, and the next start tries again until a download
+succeeds. Without a network, a start waits at most 15 seconds to connect. A copy
+downloaded while the runtime is running reaches Safes after the runtime next
+starts.
 
 ### Swap and memory on Linux
 

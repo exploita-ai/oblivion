@@ -2145,30 +2145,36 @@ pub fn packaged_launcher(enroll: bool) -> Result<PathBuf> {
     // another terminal finish that short check without bypassing the lock or
     // waiting indefinitely for an installation or an interactive removal.
     let _installation = desktop.lock_installation(Duration::from_secs(2))?;
+    let launcher = packaged_release(&root, &desktop, enroll)?;
+    // APT cannot download for each account. Until this account has the pinned
+    // client, every start tries again, also after an activation that stopped
+    // before its download. The runtime attaches the image when it starts.
+    clients::ensure(&root, "Oblivion tries again the next time it starts.");
+    Ok(launcher)
+}
+
+/// The active release's launcher, after activating the package's release when
+/// it is new or finishing an interrupted activation.
+#[cfg(target_os = "linux")]
+fn packaged_release(root: &Path, desktop: &DesktopPaths, enroll: bool) -> Result<PathBuf> {
     let sockets = socket_directory()?;
     if enroll {
-        if let Some(launcher) = resume_packaged(&root, &sockets, &desktop)? {
+        if let Some(launcher) = resume_packaged(root, &sockets, desktop)? {
             return Ok(launcher);
         }
     }
     let bundle = Bundle::current()?;
-    if let Some(launcher) = packaged_current(&root, &desktop, bundle.id(), enroll)? {
+    if let Some(launcher) = packaged_current(root, desktop, bundle.id(), enroll)? {
         return Ok(launcher);
     }
     // The fixed, package-owned helper is verified before it can offer setup.
     // Its probe passes before publication can allocate any private backing.
     bundle.verify_native()?;
     preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
-    match publish_bundle(&root, &sockets, &desktop, &bundle) {
+    match publish_bundle(root, &sockets, desktop, &bundle) {
         Err(error) if error.is::<RuntimeBusy>() => {
             eprintln!("The desktop update will apply after the protected runtime stops.");
-            packaged_current(&root, &desktop, bundle.id(), false)?.ok_or_else(|| RuntimeBusy.into())
-        }
-        // The first start after the package is installed or updated is this
-        // account's installation; APT cannot download for each account.
-        Ok(launcher) => {
-            clients::ensure(&root, "Oblivion tries again after the next package update.");
-            Ok(launcher)
+            packaged_current(root, desktop, bundle.id(), false)?.ok_or_else(|| RuntimeBusy.into())
         }
         result => result,
     }

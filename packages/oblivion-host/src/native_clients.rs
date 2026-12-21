@@ -139,6 +139,8 @@ fn download(url: &str, output: &Path) -> Result<()> {
     let mut command = Command::new("/usr/bin/curl");
     // -q ignores ~/.curlrc. No redirect is followed; the SHA-512 decides.
     command.args(["-q", "--proto", "=https", "--tlsv1.2", "--fail", "--show-error"]);
+    // The Debian package tries at every start: a silent network must not hold it.
+    command.args(["--connect-timeout", "15"]);
     command.args(["--max-filesize", &LIMIT.to_string(), "--max-time", "1800", "--output"]);
     command.arg(output).arg(url);
     command.arg(if std::io::stderr().is_terminal() { "--progress-bar" } else { "--silent" });

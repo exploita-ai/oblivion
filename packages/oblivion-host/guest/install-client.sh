@@ -15,7 +15,7 @@ for serial in /sys/class/block/*/serial; do
     if [ "$(cat "$serial" 2>/dev/null)" = oblivion-clients ]; then local_copy=1; fi
 done
 if [ -z "$local_copy" ] && [ ! -r /run/oblivion-network/token ]; then
-    printf 'Claude Code is installed the first time a Safe uses it. This Safe is offline,\nand Oblivion could not download Claude Code when it was installed.\nOpen this Safe with a network connection, or install Oblivion again while online.\n' >&2
+    printf 'Claude Code is installed the first time a Safe uses it. This Safe is offline,\nand Oblivion has no downloaded copy of Claude Code.\nOpen this Safe with a network connection. With the Debian package, Oblivion\ndownloads Claude Code when it starts while online; other desktop installers\ndownload it when they run again.\n' >&2
     exit 69
 fi
 exec /usr/bin/sudo -n /usr/bin/python3 -I -B /usr/lib/oblivion/client-installer/install-agents.py first-use "$1" >&2
