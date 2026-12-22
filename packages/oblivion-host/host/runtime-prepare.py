@@ -18,6 +18,8 @@ RUNTIME = Path('/run/oblivion-runtime')
 BLKROSET = 0x125d
 BLKROGET = 0x125e
 BLKGETDISKSEQ = 0x80081280
+BLKGETSIZE64 = 0x80081272
+EXT4_IOC_RESIZE_FS = 0x40086610
 BACKING_COMMANDS = ('backing-status', 'backing-writable', 'backing-repair', 'backing-fence')
 
 
@@ -164,6 +166,33 @@ def make_filesystem(fd, identity):
     # mke2fs opens the pinned procfd with O_EXCL itself.
     run('/usr/sbin/mkfs.ext4', '-q', '-m', '0', '-L', 'OBLIVION-RUNTIME',
         '-U', str(identity), f'/proc/self/fd/{fd}', pass_fds=(fd,))
+
+
+def grow_filesystem(fd, destination):
+    """Extend the mounted runtime filesystem over a disk the host enlarged.
+
+    The kernel's online resize keeps the filesystem consistent if it stops
+    part way. A failure leaves the previous size, and the next writable
+    opening tries again, rather than keeping the archive closed.
+    https://docs.kernel.org/admin-guide/ext4.html (EXT4_IOC_RESIZE_FS)
+    https://docs.kernel.org/filesystems/ext4/super.html
+    """
+    superblock = os.pread(fd, 1024, 1024)
+    blocks, = struct.unpack_from('<I', superblock, 0x04)
+    log_block, = struct.unpack_from('<I', superblock, 0x18)
+    incompat, = struct.unpack_from('<I', superblock, 0x60)
+    if incompat & 0x80:
+        blocks |= struct.unpack_from('<I', superblock, 0x150)[0] << 32
+    device = struct.unpack('Q', fcntl.ioctl(fd, BLKGETSIZE64, bytes(8)))[0] // (1024 << log_block)
+    if device <= blocks:
+        return
+    directory = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.ioctl(directory, EXT4_IOC_RESIZE_FS, struct.pack('Q', device))
+    except OSError:
+        pass
+    finally:
+        os.close(directory)
 
 
 def check_filesystem(fd):
@@ -346,6 +375,7 @@ class Backing:
                 mount_disk(self.fd, self.destination)
                 if mount_mode(self.fd, self.destination) != 'writable':
                     raise RuntimeError('runtime_block_mode_mismatch')
+                grow_filesystem(self.fd, self.destination)
                 self.destination.chmod(0o700)
                 return self.remember('writable')
         except (OSError, RuntimeError, subprocess.CalledProcessError):
@@ -368,9 +398,14 @@ def runtime_config(config, size, destination):
     1 GiB volumes so ten fit the 16 GiB archive; a Safe can still be grown.
     Free-page reporting returns idle guest pages on every Safe and gateway, and
     Documents mode leaves a 1 GiB working set outside the balloon.
+
+    The archive's capacity leaves 512 MiB of the disk to its filesystem; past
+    16 GiB, an enlarged or larger filesystem also gives 1/64 of the further
+    space to inode tables. The controller then allocates only what fits.
     """
+    mib = size // (1024 * 1024)
     config.update(general_image=str(destination / 'general.luks'),
-                  general_mib=min(1024 * 1024, size // (1024 * 1024) - 512),
+                  general_mib=min(1024 * 1024, mib - 512 - max(0, mib - 16384) // 64),
                   session_mib=SESSION_MIB, ephemeral_mib=512)
     config['vm']['memory_mib'] = SAFE_MEMORY_MIB
     config['vm']['dynamic_memory'] = {'enabled': True, 'documents_keep_mib': DOCUMENTS_KEEP_MIB,
@@ -400,6 +435,7 @@ def prepare(fd, backend, identity, size, *, live):
                 set_block_readonly(fd, True)
         if live:
             mount_disk(fd, DESTINATION)
+            grow_filesystem(fd, DESTINATION)
             DESTINATION.chmod(0o700)
     if not live:
         Backing(fd, identity, DESTINATION, RUNTIME / 'backing-state').fence()

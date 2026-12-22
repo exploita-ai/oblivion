@@ -92,6 +92,17 @@ class NativeRuntime(unittest.TestCase):
                 "enabled": True, "free_page_reporting": True,
             })
 
+    def test_an_enlarged_disk_leaves_its_filesystem_the_inode_tables_of_the_new_space(self):
+        defaults = json.loads((HOST.parents[2] / "script/oblivion/live-controller.json").read_text())
+        for size, general in ((16 * 1024**3, 15872), (50 * 1024**3, 50144), (1024**4, 1031936)):
+            config = prepare.runtime_config(json.loads(json.dumps(defaults)), size, Path("/var/lib/oblivion"))
+            self.assertEqual(config["general_mib"], general)
+            # A 16 GiB filesystem made by mke2fs and grown online keeps 1/64
+            # of the added space for inode tables, beside its first 384 MiB.
+            if size > 16 * 1024**3:
+                grown = 384 + (size // 1024**2 - 16384) // 64
+                self.assertLessEqual(general, size // 1024**2 - grown)
+
     def test_unknown_or_ambiguous_backend_is_rejected(self):
         for arguments in [
             [], ["oblivion.runtime=1"],

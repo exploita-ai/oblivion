@@ -99,6 +99,9 @@ person would do them:
 - **Deleted space is reused inside the encrypted archive.** The host backing file
   does not shrink automatically; `oblivion runtime stop` and the maintenance
   commands return free space to the host.
+- **The encrypted archive starts at about 15.5 GiB.** Stop the runtime and run
+  [`oblivion runtime grow-storage GIB`](CLI.md#runtime-maintenance) for a larger
+  one; it cannot be made smaller again.
 - **Claude Code may wait after Ctrl+C on its first screens.** Press Ctrl+C again,
   or close the Safe.
 - **Windows needs Hyper-V.** Use Windows 11 x64 Pro or Enterprise with hardware

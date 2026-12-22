@@ -1925,7 +1925,12 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                 general_incomplete: !backing_recovery_required && !backing_unavailable
                     && config.pending_general().try_exists().map_err(|_| Error("image_check_failed"))?,
                 backing_recovery_required,
-                general_bytes: config.general_mib * MIB,
+                // An archive reports its own size; before it exists, the
+                // capacity a new one gets on this disk.
+                general_bytes: match fs::metadata(&config.general_image) {
+                    Ok(archive) if archive.is_file() && archive.len() > 0 => archive.len(),
+                    _ => config.general_mib * MIB,
+                },
                 general_open: mapping_open("oblivion-general")?,
                 general_mounted: matches!(mode, MountMode::ReadOnly | MountMode::ReadWrite),
                 general_readonly: mode == MountMode::ReadOnly,
@@ -2575,7 +2580,10 @@ impl Config {
         )?;
         self.backing_write(|| {
             let path = self.pending_general();
-            create_image(&path, self.general_mib)?;
+            // The capacity is an estimate from the disk size; the runtime
+            // filesystem's own metadata decides what actually fits.
+            let free = free_bytes(self.general_image.parent().ok_or(Error("invalid_path"))?)?;
+            create_image(&path, oblivion_host::volume::general_target(0, free, self.general_mib * MIB) / MIB)?;
             self.format(&path, secret)?;
             crypt_open(&path, "oblivion-general", secret, false)?;
             let formatted = run(
@@ -2627,9 +2635,16 @@ impl Config {
         }
         let result = (|| {
             if !readonly { self.promote_backing()?; }
+            // The archive takes the space the host added to the runtime disk.
+            // A failure leaves it as it was, and the next unlock tries again.
+            let extended = !readonly && extend_general(&self.general_image, self.general_mib * MIB).is_ok();
             self.mount_general(secret, readonly)?;
             if !readonly {
                 discard_stale_growth();
+            }
+            if extended {
+                // Online: resize2fs finds the archive mounted and asks the kernel.
+                let _ = run("/usr/sbin/resize2fs", &[GENERAL], None);
             }
             crate::idle_controller::clear_temporary()?;
             clear_key_file("proxy-profiles.json")?;
@@ -4892,6 +4907,16 @@ fn extend_volume(file: &File, current: u64, target: u64) -> Result<()> {
     file.sync_all().map_err(|_| Error("sync_failed"))
 }
 
+/// Extend the archive file into the free space of the runtime filesystem
+/// before its mapping opens, so that the mapping covers the new tail. Ok only
+/// when the whole file is allocated: its filesystem may then grow into it.
+fn extend_general(path: &Path, limit: u64) -> Result<()> {
+    let file = trusted_volume(path)?;
+    let current = file.metadata().map_err(|_| Error("metadata_failed"))?.len();
+    let free = free_bytes(path.parent().ok_or(Error("invalid_path"))?)?;
+    extend_volume(&file, current, oblivion_host::volume::general_target(current, free, limit))
+}
+
 fn crypt_resize(name: &str, secret: &[u8]) -> Result<()> {
     let scoped = if name == "oblivion-session" {
         scope::current().mapping(name)
@@ -5238,7 +5263,11 @@ fn erase_pending(path: &Path) -> Result<()> {
 }
 
 fn available_bytes() -> Result<u64> {
-    let file = File::open(MOUNT).map_err(|_| Error("space_check_failed"))?;
+    free_bytes(Path::new(MOUNT))
+}
+
+fn free_bytes(directory: &Path) -> Result<u64> {
+    let file = File::open(directory).map_err(|_| Error("space_check_failed"))?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     require(
         unsafe { libc::fstatvfs(file.as_raw_fd(), stats.as_mut_ptr()) } == 0,

@@ -340,6 +340,23 @@ code 2 without reporting that the completed software operation was rolled back.
 Windows receives an environment-change notification, but the calling terminal's
 inherited PATH cannot be changed: open a new terminal after installation/update.
 
+## Enlarging the runtime disk
+
+`data.vhdx` starts as a dynamic 16 GiB VHDX. Run `oblivion lock`, then
+`oblivion runtime stop`, then `oblivion runtime grow-storage GIB` with the new
+size in whole GiB, up to 1024. Windows asks for UAC consent, because only
+Administrators and SYSTEM can change the disk. Under the same stopped guard as
+the other maintenance commands, the elevated helper checks the disk's file
+identity and runtime UUID, enlarges its virtual size in place with
+`ResizeVirtualDisk`, reads the new size back and records it. A size that is not
+larger than the disk is refused with the disk's current size; shrinking is not
+supported. Nothing inside the disk changes on Windows: the controller grows its
+filesystem and the encrypted archive the next time Oblivion unlocks for writing.
+The file stays dynamic, so Windows gives it space only as the archive fills. If
+the helper stops after the resize, running the same command again records the
+size. Reinstalling with `install.cmd` keeps the enlarged disk.
+[ResizeVirtualDisk](https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/nf-virtdisk-resizevirtualdisk).
+
 ## Claude Code image
 
 Claude Code is not part of the download. `install.cmd` and `runtime update

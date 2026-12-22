@@ -104,6 +104,8 @@ impl Record {
     }
 }
 
+/// `data` is the data disk's file identity. Its capacity is not compared:
+/// runtime grow-storage enlarges a stopped disk after its last receipt.
 #[cfg(any(windows, test))]
 pub(crate) fn verify_retired_receipt(
     bytes: &[u8],
@@ -111,7 +113,7 @@ pub(crate) fn verify_retired_receipt(
     config_sha256: &str,
     client: &str,
     storage: &str,
-    data: FileEvidence,
+    data: (u64, [u8; 16]),
 ) -> Result<()> {
     let record = Record::decode(bytes)?;
     let binding = &record.binding;
@@ -120,7 +122,7 @@ pub(crate) fn verify_retired_receipt(
         || binding.config_sha256 != config_sha256
         || binding.client_sid != client
         || binding.storage_sid != storage
-        || record.files.get(3) != Some(&data)
+        || record.files.get(3).map(|file| (file.volume, file.file)) != Some(data)
     {
         return Err(Error("runtime_resources_require_recovery"));
     }
@@ -692,7 +694,7 @@ mod tests {
     #[test]
     fn atomic_accepts_only_clean_receipts_for_the_reviewed_disk() {
         let mut record = record();
-        let disk = record.files[3];
+        let disk = (record.files[3].volume, record.files[3].file);
         let verify = |record: &Record, disk| {
             verify_retired_receipt(
                 &serde_json::to_vec(record).unwrap(),
@@ -706,7 +708,8 @@ mod tests {
         assert!(verify(&record, disk).is_err());
         record.clean = true;
         verify(&record, disk).unwrap();
-        assert!(verify(&record, record.files[0]).is_err());
+        assert!(verify(&record, (record.files[0].volume, record.files[0].file)).is_err());
+        assert!(verify(&record, (2, record.files[3].file)).is_err());
         // The data disk stays the fourth file when the image follows it.
         record.files.push(FileEvidence {
             volume: 1,
@@ -714,6 +717,10 @@ mod tests {
             bytes: 2048,
         });
         verify(&record, disk).unwrap();
-        assert!(verify(&record, record.files[4]).is_err());
+        assert!(verify(&record, (record.files[4].volume, record.files[4].file)).is_err());
+        // A disk grown after its last start keeps the capacity of that start
+        // in the receipt; it is still the same disk.
+        record.files[3].bytes *= 4;
+        verify(&record, disk).unwrap();
     }
 }

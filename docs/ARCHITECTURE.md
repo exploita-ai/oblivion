@@ -27,6 +27,13 @@ catalog, application settings and separate Safe LUKS2 containers. A Safe volume
 has its own encryption key and is mounted only by its Safe VM. There are no
 shared folders or host mounts of Safe filesystems.
 
+A desktop launcher can enlarge the stopped runtime's backing disk; the host
+changes only its length. At the next writable unlock, after the password check,
+the controller grows the runtime filesystem online, extends the archive file
+into the new space before its mapping opens, and grows the archive filesystem
+online. A step that fails leaves the previous size and runs again at the next
+unlock. Nothing shrinks the archive.
+
 A Safe owns its workspace, imports, native agent histories and profiles, and
 sudo-installed system overlay. Multiple agents in that Safe deliberately share
 those files. Different Safes have separate VMs, disks, users at the hypervisor

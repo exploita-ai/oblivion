@@ -449,6 +449,25 @@ manager unelevated. Maintenance stops that broker while holding the same
 observed-Stopped guard. Actual Windows lifecycle is still unqualified; see
 [Windows maintenance](WINDOWS.md#stopped-only-software-maintenance).
 
+## Enlarge the encrypted archive
+
+A new installation keeps its encrypted archive on a 16 GiB runtime disk:
+`storage.raw` on macOS and Linux, including the Debian package, and `data.vhdx`
+on Windows. To make room for more Safes, lock Oblivion, stop the runtime and
+give the disk its new size in GiB:
+
+```sh
+oblivion lock
+oblivion runtime stop
+oblivion runtime grow-storage 50
+```
+
+The command only lengthens the disk, up to 1024 GiB; Windows asks for
+administrator approval. The next unlock extends the archive into the new space,
+keeping every Safe and file. The disk cannot be made smaller again, and it
+stays sparse: the computer gives it space only as the archive fills. See
+[runtime maintenance](CLI.md#runtime-maintenance).
+
 ## Remove old software or uninstall on macOS and Linux
 
 First close your Safes and stop the protected runtime:

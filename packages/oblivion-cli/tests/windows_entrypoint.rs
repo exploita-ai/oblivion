@@ -100,6 +100,10 @@ fn syntax_and_unimplemented_endpoints_fail_before_hyperv_or_installation_discove
         ),
         (vec!["share", "import"], "Choose an encrypted Share file"),
         (
+            vec!["runtime", "grow-storage", "0"],
+            "Use oblivion runtime grow-storage GIB, with the new size as a whole number of GiB up to 1024",
+        ),
+        (
             vec!["runtime", "deploy", "unopened"],
             "This runtime command is not available on Windows. Run oblivion --help to see the commands you can use. (windows_runtime_operation_not_implemented)",
         ),

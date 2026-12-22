@@ -40,8 +40,10 @@ use windows_sys::Win32::Storage::Vhd::{
     GET_VIRTUAL_DISK_INFO_SIZE, GET_VIRTUAL_DISK_INFO_VIRTUAL_DISK_ID, GetVirtualDiskInformation,
     OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, OPEN_VIRTUAL_DISK_PARAMETERS,
     OPEN_VIRTUAL_DISK_PARAMETERS_0, OPEN_VIRTUAL_DISK_PARAMETERS_0_1, OPEN_VIRTUAL_DISK_VERSION_2,
-    OpenVirtualDisk, VIRTUAL_DISK_ACCESS_NONE, VIRTUAL_STORAGE_TYPE,
-    VIRTUAL_STORAGE_TYPE_DEVICE_VHD, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+    OpenVirtualDisk, RESIZE_VIRTUAL_DISK_FLAG_NONE, RESIZE_VIRTUAL_DISK_PARAMETERS,
+    RESIZE_VIRTUAL_DISK_PARAMETERS_0, RESIZE_VIRTUAL_DISK_PARAMETERS_0_0,
+    RESIZE_VIRTUAL_DISK_VERSION_1, ResizeVirtualDisk, VIRTUAL_DISK_ACCESS_NONE,
+    VIRTUAL_STORAGE_TYPE, VIRTUAL_STORAGE_TYPE_DEVICE_VHD, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
     VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
 use windows_sys::Win32::System::HostComputeSystem::{HcsGrantVmAccess, HcsRevokeVmAccess};
@@ -477,6 +479,87 @@ impl CreatedDiskLeaf {
         parent.verify()?;
         verify_parents(&parents)?;
         Ok(published)
+    }
+}
+
+/// The data disk of an installed runtime, pinned while the supervisor's
+/// Stopped guard fences every start, so no VM has it open.
+pub(crate) struct DataDisk(Pinned);
+
+impl DataDisk {
+    pub(crate) fn open(path: &str, expected: (u64, [u8; 16]), identity: &Identity) -> Result<Self> {
+        let disk = Self(Pinned::open(path, Role::Data, identity)?);
+        if (disk.0.id.volume, disk.0.id.file) != expected {
+            return Err(Error("installed_data_identity_changed"));
+        }
+        Ok(disk)
+    }
+
+    /// The virtual size the controller sees.
+    pub(crate) fn bytes(&self, runtime_id: &str) -> Result<u64> {
+        virtual_disk(&self.0, runtime_id)
+    }
+
+    /// Enlarge the virtual size in place to `bytes`, larger than it is now:
+    /// the file keeps its identity and the blocks the controller wrote.
+    /// https://learn.microsoft.com/windows/win32/api/virtdisk/nf-virtdisk-resizevirtualdisk
+    /// takes a handle to an open virtual disk and names no access mask. A
+    /// version 2 open with neither GetInfoOnly nor ReadOnly opens the backing
+    /// store for writing, with VIRTUAL_DISK_ACCESS_NONE as for the version 2
+    /// create in disk.rs.
+    /// https://learn.microsoft.com/windows/win32/api/virtdisk/ns-virtdisk-open_virtual_disk_parameters
+    pub(crate) fn grow(&self, runtime_id: &str, bytes: u64) -> Result<()> {
+        self.0.verify()?;
+        let storage = VIRTUAL_STORAGE_TYPE {
+            DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+            VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+        };
+        let parameters = OPEN_VIRTUAL_DISK_PARAMETERS {
+            Version: OPEN_VIRTUAL_DISK_VERSION_2,
+            Anonymous: OPEN_VIRTUAL_DISK_PARAMETERS_0 {
+                Version2: OPEN_VIRTUAL_DISK_PARAMETERS_0_1 {
+                    GetInfoOnly: 0,
+                    ReadOnly: 0,
+                    ResiliencyGuid: Default::default(),
+                },
+            },
+        };
+        let mut handle = null_mut();
+        if unsafe {
+            OpenVirtualDisk(
+                &storage,
+                wide(&self.0.path).as_ptr(),
+                VIRTUAL_DISK_ACCESS_NONE,
+                OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS,
+                &parameters,
+                &mut handle,
+            )
+        } != 0
+            || handle.is_null()
+        {
+            return Err(Error("runtime_disk_grow_failed"));
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let resize = RESIZE_VIRTUAL_DISK_PARAMETERS {
+            Version: RESIZE_VIRTUAL_DISK_VERSION_1,
+            Anonymous: RESIZE_VIRTUAL_DISK_PARAMETERS_0 {
+                Version1: RESIZE_VIRTUAL_DISK_PARAMETERS_0_0 { NewSize: bytes },
+            },
+        };
+        // Without an OVERLAPPED the call returns once the resize is done.
+        let resized = unsafe {
+            ResizeVirtualDisk(
+                handle.as_raw_handle(),
+                RESIZE_VIRTUAL_DISK_FLAG_NONE,
+                &resize,
+                null(),
+            )
+        };
+        drop(handle);
+        if resized != 0 || self.bytes(runtime_id)? != bytes {
+            return Err(Error("runtime_disk_grow_failed"));
+        }
+        Ok(())
     }
 }
 

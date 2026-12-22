@@ -132,7 +132,13 @@ pub enum RuntimeCommand {
     Gc,
     Uninstall,
     Atomic,
+    /// The size in GiB that the stopped runtime's disk, the one holding the
+    /// encrypted archive, grows to.
+    GrowStorage(u64),
 }
+
+/// The largest runtime disk: the controller accepts up to 1 TiB.
+pub const STORAGE_GIB_LIMIT: u64 = 1024;
 
 pub fn parse<F, S>(
     args: &[String],
@@ -293,8 +299,8 @@ impl<F, S> Command<F, S> {
 
 fn runtime(args: &[String]) -> Result<RuntimeCommand> {
     use RuntimeCommand::{
-        Atomic, ChooseStorage, Deploy, Gc, Install, InstallBundle, LiveMedia, Recover, Start, Stop,
-        Supervise, Uninstall, Update,
+        Atomic, ChooseStorage, Deploy, Gc, GrowStorage, Install, InstallBundle, LiveMedia, Recover,
+        Start, Stop, Supervise, Uninstall, Update,
     };
     Ok(match args.first().map(String::as_str) {
         Some("install-bundle") if args.len() == 2 => InstallBundle(args[1].clone()),
@@ -322,6 +328,22 @@ fn runtime(args: &[String]) -> Result<RuntimeCommand> {
         Some("uninstall") if args.len() == 1 => Uninstall,
         Some("atomic") if args.len() == 1 => Atomic,
         Some("atomic") => return Err("Use oblivion runtime atomic for an interactive review".into()),
+        Some("grow-storage")
+            if args.len() == 2
+                && !args[1].is_empty()
+                && args[1].bytes().all(|byte| byte.is_ascii_digit())
+                && args[1]
+                    .parse::<u64>()
+                    .is_ok_and(|gib| (1..=STORAGE_GIB_LIMIT).contains(&gib)) =>
+        {
+            GrowStorage(args[1].parse()?)
+        }
+        Some("grow-storage") => {
+            return Err(format!(
+                "Use oblivion runtime grow-storage GIB, with the new size as a whole number of GiB up to {STORAGE_GIB_LIMIT}"
+            )
+            .into())
+        }
         Some(name @ ("install-bundle" | "deploy" | "install" | "update")) => {
             return Err(format!(
                 "Use oblivion runtime {name} FOLDER, with the folder where you extracted Oblivion"
@@ -399,6 +421,7 @@ Desktop runtime
   oblivion runtime deploy BUNDLE
   oblivion runtime start|stop|recover
   oblivion runtime gc              Remove stopped, verified old software
+  oblivion runtime grow-storage GIB  Enlarge the disk of the encrypted archive
   oblivion runtime uninstall       Remove desktop software; keep encrypted data
   oblivion runtime atomic          Review and permanently remove this installation and its Safes
 ";
@@ -408,6 +431,7 @@ Desktop runtime (APT)
   oblivion repair-backing          Review and repair the runtime storage filesystem
   oblivion runtime start|stop|recover
   oblivion runtime gc              Remove stopped, verified old software
+  oblivion runtime grow-storage GIB  Enlarge the disk of the encrypted archive
   oblivion runtime uninstall       Remove your copy of the software; keep encrypted data
   Install, update and remove the package itself through APT.
 ";
@@ -419,6 +443,7 @@ Desktop runtime
   oblivion runtime update BUNDLE
   oblivion runtime start|stop|recover
   oblivion runtime gc              Remove stopped, verified old software
+  oblivion runtime grow-storage GIB  Enlarge the disk of the encrypted archive
   oblivion runtime uninstall       Remove desktop software; keep encrypted data
   oblivion runtime atomic          Review and permanently remove this installation and its Safes
 ";

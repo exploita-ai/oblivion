@@ -1,6 +1,6 @@
 use oblivion_host::volume::{
-    MAX_MIB, MIB, Request, Usage, automatic_growth, growth, online_growth, online_target,
-    resized, size,
+    MAX_MIB, MIB, Request, Usage, automatic_growth, general_target, growth, online_growth,
+    online_target, resized, size,
 };
 
 #[test]
@@ -22,6 +22,24 @@ fn open_growth_needs_only_the_new_tail_and_allows_completion_retry() {
     assert!(online_growth(512 * MIB, 256, 10_000 * MIB).is_err());
     assert_eq!(online_target(600 * MIB, 640 * MIB, 104 * MIB).unwrap(), 640 * MIB);
     assert!(online_target(600 * MIB, 640 * MIB, 103 * MIB).is_err());
+}
+
+#[test]
+fn the_archive_takes_the_free_runtime_space_up_to_its_capacity_and_never_shrinks() {
+    let archive = 15_872 * MIB;
+    // A 16 GiB runtime disk grown to 50 GiB: the filesystem has its new space
+    // free, and the controller's capacity for 50 GiB is the bound.
+    assert_eq!(general_target(archive, 34_348 * MIB, 50_144 * MIB), 50_144 * MIB);
+    // A capacity estimate larger than the free space never overfills the disk.
+    assert_eq!(general_target(archive, 34_000 * MIB, 50_144 * MIB), 49_808 * MIB);
+    // Partial MiB of free space are left out.
+    assert_eq!(general_target(archive, 100 * MIB + 5, 50_144 * MIB), archive + 36 * MIB);
+    // Nothing to take, or less than the reserve: the archive stays as it is.
+    assert_eq!(general_target(archive, 0, 50_144 * MIB), archive);
+    assert_eq!(general_target(archive, 63 * MIB, 50_144 * MIB), archive);
+    assert_eq!(general_target(archive, 34_000 * MIB, archive - MIB), archive);
+    // A new archive on an ample disk gets its capacity.
+    assert_eq!(general_target(0, 16_000 * MIB, 15_872 * MIB), 15_872 * MIB);
 }
 
 #[test]

@@ -65,6 +65,19 @@ pub fn automatic_growth(current: u64, needed: u64, free: Option<u64>) -> Result<
     Ok(target)
 }
 
+/// Free space the runtime filesystem keeps beside the archive, for the extent
+/// records of the archive file itself.
+pub const GENERAL_RESERVE_BYTES: u64 = 64 * MIB;
+
+/// What the archive file grows to on a runtime disk the host enlarged: the
+/// space its filesystem has free, less a reserve, whole MiB, up to `limit`,
+/// the capacity the controller derived from the disk. Never smaller than
+/// the archive already is.
+pub fn general_target(current: u64, free: u64, limit: u64) -> u64 {
+    let room = current.saturating_add(free.saturating_sub(GENERAL_RESERVE_BYTES)) / MIB * MIB;
+    room.min(limit).max(current)
+}
+
 pub fn resized(target: u64, device: u64, filesystem: u64) -> bool {
     // LUKS2 reserves its header. resize2fs leaves out a last block group too
     // small for its own tables: resize.py accepts exactly that gap, which

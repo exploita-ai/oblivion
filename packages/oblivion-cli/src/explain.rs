@@ -431,6 +431,9 @@ pub fn windows(error: &str) -> String {
         "runtime_vhdx_information_unavailable" => {
             "Windows is still using Oblivion's encrypted disk, so Oblivion could not check it yet. Nothing was changed. Wait a minute, then run the same command again."
         }
+        "runtime_disk_grow_failed" => {
+            "Windows could not enlarge the runtime disk. The encrypted archive in it was not changed. Run the same command again; if it fails again, restart Windows and retry."
+        }
         "broker_service_maintenance" => {
             "An Oblivion installation, update or removal did not finish, so Oblivion cannot start. Run the same install.cmd, update or removal again to finish it."
         }
@@ -648,6 +651,8 @@ mod tests {
         );
         assert!(windows("runtime_recovery_required").contains("oblivion runtime recover"));
         assert!(windows("runtime_vhdx_information_unavailable").contains("Wait a minute, then run the same command again."));
+        assert!(windows("runtime_disk_grow_failed").contains("Run the same command again"));
+        assert!(windows("runtime_disk_grow_failed").ends_with("(runtime_disk_grow_failed)"));
         assert!(explain("runtime_not_installed").starts_with("Oblivion is not set up"));
         assert!(windows("destination_not_controlled").ends_with("(destination_not_controlled)"));
         assert!(explain("destination_not_controlled").contains("Nothing was written."));

@@ -379,6 +379,17 @@ discard TRANSACTION` to remove incomplete staging. [Share selection and recovery
   your copy of the software while preserving encrypted data. Stop the runtime
   first. With the Debian package, run `runtime uninstall` before `apt remove`
   if you also want that copy gone.
+- On desktop installations, including the Debian package and Windows,
+  `oblivion runtime grow-storage GIB` enlarges the disk that holds your
+  encrypted archive to `GIB` GiB, up to 1024. A new installation starts with
+  16 GiB, which gives an archive of about 15.5 GiB. Lock Oblivion and run
+  `oblivion runtime stop` first; on Windows the command asks for administrator
+  approval. The disk only gets longer here: the next time you unlock Oblivion,
+  it extends the archive to about 98% of the new size, while your Safes and
+  files stay as they are. `oblivion status --json` then reports the new size as
+  `general_bytes`. The disk cannot be made smaller again. The host gives the
+  disk space only as the archive fills, so a size larger than your free space
+  is accepted with a warning, but the archive can only store what fits there.
 - On Live, `oblivion runtime choose-storage` lets you select a different
   storage mode after closing active work and stopping the controller.
 - `oblivion repair-backing` checks the disk that holds your encrypted archive

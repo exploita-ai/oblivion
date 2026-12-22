@@ -19,6 +19,8 @@ struct Record {
     runtime_id: String,
     bundle: Binding,
     config_sha256: String,
+    /// The capacity setup creates while Pending; once Ready, the one runtime
+    /// grow-storage last recorded. Only Pending compares it with the disk.
     data_bytes: u64,
     phase: Phase,
 }
@@ -572,7 +574,9 @@ mod native {
                     return update_bundle(root, incoming, clients, stop, deadline)
                         .map(Install::Installed);
                 }
-                if !same_binding(&record.bundle, &requested)? || record.data_bytes != bytes {
+                // A Pending record of another size was superseded above; a
+                // Ready disk may have grown since setup created it.
+                if !same_binding(&record.bundle, &requested)? {
                     return Err(Error("installation_resume_requires_matching_bundle"));
                 }
                 match record.phase {
@@ -1308,6 +1312,59 @@ mod native {
         cleanup(root, true, stop, deadline)
     }
 
+    pub enum Grow {
+        Grown,
+        /// The disk already holds `bytes`, at least the size asked for, and
+        /// nothing changed.
+        NotLarger {
+            bytes: u64,
+        },
+    }
+
+    /// Enlarge the stopped runtime's data disk to `bytes`. Nothing inside it
+    /// changes here: its controller grows the filesystem and the encrypted
+    /// archive the next time Oblivion unlocks for writing. The record follows
+    /// the disk, so asking again for the same size finishes a grow that
+    /// stopped after the resize. The resource receipt keeps the capacity of
+    /// the last start until the next start replaces it; nothing compares that
+    /// with the record.
+    pub(crate) fn grow_storage(
+        root: &Root,
+        bytes: u64,
+        stop: Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Grow> {
+        let identity = root.storage.clone();
+        let _root = root.guard()?;
+        let mut record = read_record(root, &identity)?;
+        let Phase::Ready { data } = &record.phase else {
+            return Err(phase_error(&record.phase));
+        };
+        let data = (data.volume, data.file);
+        verify_config(root, &record, &identity)?;
+        // The election and journal writer fence every start, the broker's
+        // too, while the disk changes. No software changes, so the broker
+        // service is left as it is.
+        let _stopped = supervisor::stopped(
+            &maintenance(root, &record, &record.bundle)?,
+            Arc::clone(&stop),
+            deadline,
+        )?;
+        let mut registry = locked_registry(root, &record, &identity)?;
+        let disk = files::DataDisk::open(&root.file("data.vhdx")?, data, &identity)?;
+        let current = disk.bytes(&record.runtime_id)?;
+        if bytes < current || bytes == current && record.data_bytes == current {
+            return Ok(Grow::NotLarger { bytes: current });
+        }
+        if bytes > current {
+            check(&stop, deadline)?;
+            disk.grow(&record.runtime_id, bytes)?;
+        }
+        record.data_bytes = bytes;
+        registry.save(&record)?;
+        Ok(Grow::Grown)
+    }
+
     pub fn atomic_review(root: &Root) -> Result<AtomicReview> {
         let _root = root.guard()?;
         let (registry, record) = registry(root, &root.storage)?;
@@ -1543,11 +1600,7 @@ mod native {
             &record.config_sha256,
             root.client.sid(),
             root.storage.sid(),
-            crate::resources::FileEvidence {
-                volume: data.volume,
-                file: data.file,
-                bytes: record.data_bytes,
-            },
+            (data.volume, data.file),
         )?;
         let (volume, file) = asset.identity();
         Ok(Some(FileIdentity { volume, file }))
@@ -2119,12 +2172,12 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::{
-            AtomicReview, AtomicStage, FileIdentity, PendingDisk, Phase, Record, Root, atomic,
-            atomic_file_identity, atomic_review, boot_asset, boot_leaf, collect, collect_software,
-            checked_directory, configuration, control_id, copy_boot, create_private, create_record,
-            empty_setup,
-            ensure_directory, maintenance, prepare_disk, random_id, read_record, registry,
-            setup_lock, uninstall, update_bundle, verified_bundle,
+            AtomicReview, AtomicStage, FileIdentity, Grow, PendingDisk, Phase, Record, Root,
+            atomic, atomic_file_identity, atomic_review, boot_asset, boot_leaf, checked_directory,
+            collect, collect_software, configuration, control_id, copy_boot, create_private,
+            create_record, empty_setup, ensure_directory, grow_storage, maintenance, prepare_disk,
+            random_id, read_record, registry, setup_lock, uninstall, update_bundle,
+            verified_bundle,
         };
         use crate::bundle::tests::Fixture;
         use crate::files::{self, Directory, Executable};
@@ -2519,6 +2572,69 @@ mod native {
         }
 
         #[test]
+        fn grow_storage_enlarges_the_stopped_disk_and_finishes_an_unrecorded_resize() {
+            const GIB: u64 = 1024 * 1024 * 1024;
+            let area = Area::new();
+            let root = &area.0;
+            let source = Fixture::version("grow");
+            let mut record = prepared(&area, &source);
+            let identity = &root.storage;
+            // The fixture's data file is not a VHDX; this test needs a real one.
+            std::fs::remove_file(root.path().join("data.vhdx")).unwrap();
+            let created = crate::disk::create(
+                &root.file("data.vhdx").unwrap(),
+                &record.runtime_id,
+                4 * GIB,
+                identity,
+            )
+            .unwrap();
+            let data = created.evidence().unwrap().file_identity();
+            drop(created);
+            record.data_bytes = 4 * GIB;
+            record.phase = Phase::Ready {
+                data: FileIdentity {
+                    volume: data.0,
+                    file: data.1,
+                },
+            };
+            let (mut registry, _) = registry(root, identity).unwrap();
+            registry.save(&record).unwrap();
+            drop(registry);
+            let grow = |bytes| {
+                grow_storage(
+                    root,
+                    bytes,
+                    Arc::new(AtomicBool::new(false)),
+                    Instant::now() + Duration::from_secs(30),
+                )
+                .unwrap()
+            };
+            let size = || {
+                files::DataDisk::open(&root.file("data.vhdx").unwrap(), data, identity)
+                    .unwrap()
+                    .bytes(&record.runtime_id)
+                    .unwrap()
+            };
+            assert!(matches!(grow(4 * GIB), Grow::NotLarger { bytes } if bytes == 4 * GIB));
+            assert!(matches!(grow(8 * GIB), Grow::Grown));
+            assert_eq!(size(), 8 * GIB);
+            assert_eq!(read_record(root, identity).unwrap().data_bytes, 8 * GIB);
+            assert!(matches!(grow(6 * GIB), Grow::NotLarger { bytes } if bytes == 8 * GIB));
+            // A resize whose record was never saved finishes when asked again.
+            files::DataDisk::open(&root.file("data.vhdx").unwrap(), data, identity)
+                .unwrap()
+                .grow(&record.runtime_id, 12 * GIB)
+                .unwrap();
+            assert_eq!(read_record(root, identity).unwrap().data_bytes, 8 * GIB);
+            assert!(matches!(grow(12 * GIB), Grow::Grown));
+            assert_eq!(size(), 12 * GIB);
+            let grown = read_record(root, identity).unwrap();
+            assert_eq!(grown.data_bytes, 12 * GIB);
+            assert!(grown.data() == record.data());
+            assert!(matches!(grow(12 * GIB), Grow::NotLarger { bytes } if bytes == 12 * GIB));
+        }
+
+        #[test]
         fn atomic_resumes_after_disk_deletion_and_refuses_replaced_metadata() {
             let area = Area::new();
             let root = &area.0;
@@ -2845,11 +2961,11 @@ mod native {
 }
 #[cfg(windows)]
 pub use native::{
-    Install, Installed, Root, atomic, atomic_review, collect, control_binding, control_id, discard,
-    discover, owned_settings, preflight, unfinished, uninstall,
+    Grow, Install, Installed, Root, atomic, atomic_review, collect, control_binding, control_id,
+    discard, discover, owned_settings, preflight, unfinished, uninstall,
 };
 #[cfg(windows)]
-pub(crate) use native::{install_bundle, update_bundle};
+pub(crate) use native::{grow_storage, install_bundle, update_bundle};
 
 #[cfg(test)]
 mod tests {

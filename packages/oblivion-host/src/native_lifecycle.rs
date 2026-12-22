@@ -28,6 +28,8 @@ extern "C" fn terminated(_: libc::c_int) {
 
 /// A status request that found the runtime still stopping after its wait.
 const STILL_STOPPING: &str = "Oblivion is stopping. Run oblivion status again in a moment.";
+/// Maintenance of a running runtime, the same words Windows gives.
+const RUNNING: &str = "Oblivion is running. Run oblivion lock, then oblivion runtime stop, and try again.";
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -439,6 +441,26 @@ pub(super) fn found_stopped(
         return Ok(None);
     }
     Ok(Some(registry.fenced_without_supervisor()? || left()))
+}
+
+/// Runs `change` on a stopped runtime under the lock every start takes, so
+/// that no start begins before it returns. A runtime that runs, or that needs
+/// oblivion runtime recover first, is left as it is.
+pub(super) fn change_stopped<T>(
+    settings: &Settings,
+    left: impl FnOnce() -> bool,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let registry = Registry::new(settings)?;
+    let _lock = registry.lock()?;
+    let helper = private_lock(&sidecar(&settings.control_socket, ".lock"))?;
+    if registry.running()? || !try_lock(&helper)? {
+        return Err(RUNNING.into());
+    }
+    if registry.fenced_without_supervisor()? || left() {
+        return Err(oblivion_cli::controller::RECOVER_RUNTIME.into());
+    }
+    change()
 }
 
 /// Returns false, and records nothing, when a look finds the runtime stopped.
@@ -1831,6 +1853,62 @@ mod tests {
             );
             assert_ne!(fixture.registry.active().unwrap().id, fixture.generation.id);
         }
+    }
+
+    /// Maintenance such as enlarging the disk changes only a runtime that is
+    /// stopped and needs no recovery, and holds off every start meanwhile.
+    #[test]
+    fn a_stopped_runtime_alone_is_changed_and_no_start_begins_meanwhile() {
+        let fixture = Fixture::new(Phase::Ready);
+        let refused = |left: bool| {
+            change_stopped(&fixture.settings(), move || left, || -> Result<()> { unreachable!() })
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(refused(false), RUNNING);
+        let mut supervisor = Client::new();
+        let identity = supervisor.identity();
+        supervisor.close();
+        {
+            let _lock = fixture.registry.lock().unwrap();
+            let mut generation = fixture.registry.generation().unwrap().unwrap();
+            generation.supervisor = Some(identity);
+            fixture.registry.save(&generation).unwrap();
+        }
+        assert_eq!(refused(true), oblivion_cli::controller::RECOVER_RUNTIME);
+        // A helper that still holds its lock is a backend still running.
+        let helper = private_lock(&sidecar(&fixture.settings().control_socket, ".lock")).unwrap();
+        assert!(try_lock(&helper).unwrap());
+        assert_eq!(refused(false), RUNNING);
+        drop(helper);
+        let changed = change_stopped(&fixture.settings(), || false, || {
+            // The lock every start takes is held while the change runs.
+            let start = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(fixture.registry.root.join("lock"))
+                .unwrap();
+            let free = unsafe { libc::flock(start.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            Ok(free)
+        })
+        .unwrap();
+        assert_eq!(changed, -1);
+        let fenced = Fixture::new(Phase::StopRequested);
+        let mut supervisor = Client::new();
+        let identity = supervisor.identity();
+        supervisor.close();
+        {
+            let _lock = fenced.registry.lock().unwrap();
+            let mut generation = fenced.registry.generation().unwrap().unwrap();
+            generation.supervisor = Some(identity);
+            fenced.registry.save(&generation).unwrap();
+        }
+        assert_eq!(
+            change_stopped(&fenced.settings(), || false, || -> Result<()> { unreachable!() })
+                .unwrap_err()
+                .to_string(),
+            oblivion_cli::controller::RECOVER_RUNTIME
+        );
     }
 
     #[test]

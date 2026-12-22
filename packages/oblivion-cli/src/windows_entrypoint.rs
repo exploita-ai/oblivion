@@ -24,7 +24,8 @@ const STARTUP: Duration = Duration::from_secs(400);
 /// Longer than the elevated helper's own 600 s limit, which then governs:
 /// a first start that fails is reconciled and retried within that limit.
 const SETUP: Duration = Duration::from_secs(900);
-const DATA_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * 1024 * 1024;
+const DATA_BYTES: u64 = 16 * GIB;
 
 pub fn run() -> Result<i32> {
     // W-501: a controller VM ended from outside Oblivion, as by hcsdiag kill,
@@ -93,6 +94,7 @@ fn dispatch() -> Result<i32> {
                     | RuntimeCommand::Gc
                     | RuntimeCommand::Uninstall
                     | RuntimeCommand::Atomic
+                    | RuntimeCommand::GrowStorage(_)
             ) =>
         {
             return Err("windows_runtime_operation_not_implemented".into());
@@ -337,9 +339,10 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
             )
             .map_err(setup_error)?,
         ),
-        RuntimeCommand::Gc | RuntimeCommand::Uninstall => {
-            // Both remove stopped software. A running runtime then looked like
-            // one that stopped unexpectedly and sent the user to recovery.
+        RuntimeCommand::Gc | RuntimeCommand::Uninstall | RuntimeCommand::GrowStorage(_) => {
+            // Each changes a stopped runtime's software or disk. A running
+            // runtime then looked like one that stopped unexpectedly and sent
+            // the user to recovery.
             if control_id()
                 .ok()
                 .and_then(|id| Client::new(&id).ok())
@@ -347,18 +350,20 @@ fn runtime_command(command: RuntimeCommand) -> Result<i32> {
             {
                 return Err("Oblivion is running. Run oblivion lock, then oblivion runtime stop, and try again.".into());
             }
-            let operation = if command == RuntimeCommand::Gc {
-                oblivion_native_windows::setup::Operation::Gc {}
-            } else {
-                oblivion_native_windows::setup::Operation::Uninstall {}
+            let (operation, name) = match command {
+                RuntimeCommand::GrowStorage(gib) => (
+                    oblivion_native_windows::setup::Operation::GrowStorage { bytes: gib * GIB },
+                    "grow-storage",
+                ),
+                RuntimeCommand::Gc => (oblivion_native_windows::setup::Operation::Gc {}, "gc"),
+                _ => (
+                    oblivion_native_windows::setup::Operation::Uninstall {},
+                    "uninstall",
+                ),
             };
             maintenance_outcome(
                 oblivion_native_windows::setup::execute(
-                    launcher_bundle(if command == RuntimeCommand::Gc {
-                        "gc"
-                    } else {
-                        "uninstall"
-                    })?,
+                    launcher_bundle(name)?,
                     operation,
                     stop,
                     Instant::now() + SETUP,
@@ -519,6 +524,18 @@ fn maintenance_outcome(outcome: oblivion_native_windows::setup::Outcome) -> Resu
                 "Reopen your terminal to refresh its PATH.",
             ))
         }
+        Outcome::Grown { bytes } => {
+            println!(
+                "The runtime disk is now {} GiB. Oblivion enlarges the encrypted archive the next time you unlock it.",
+                bytes / GIB
+            );
+            Ok(0)
+        }
+        Outcome::NotLarger { bytes } => Err(format!(
+            "The runtime disk is already {} GiB. Choose a larger size.",
+            bytes / GIB
+        )
+        .into()),
         Outcome::RebootRequired => {
             println!(
                 "Windows needs a restart before setup can continue. Restart Windows, then run this installer again."

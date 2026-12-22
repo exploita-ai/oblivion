@@ -16,19 +16,24 @@ pub enum Operation {
     Gc {},
     Uninstall {},
     Atomic {},
+    GrowStorage { bytes: u64 },
 }
 
 impl Operation {
     fn validate(self) -> Result<()> {
-        if let Self::Install { bytes } = self {
-            oblivion_wire::runtime_auth::Data::NewDisk {
-                runtime_id: "1".repeat(32),
-                bytes,
-            }
-            .validate()
-            .map_err(|_| Error("invalid_setup_request"))?;
+        let bytes = match self {
+            Self::Install { bytes } => bytes,
+            // Every runtime disk holds at least 4 GiB, so a smaller size is
+            // answered like any other that is not larger: with the disk's.
+            Self::GrowStorage { bytes } => bytes.max(4 * 1024 * 1024 * 1024),
+            _ => return Ok(()),
+        };
+        oblivion_wire::runtime_auth::Data::NewDisk {
+            runtime_id: "1".repeat(32),
+            bytes,
         }
-        Ok(())
+        .validate()
+        .map_err(|_| Error("invalid_setup_request"))
     }
 }
 
@@ -104,6 +109,14 @@ fn setup_failure(operation: Operation, code: &str) -> Error {
         "atomic_path_cleanup_pending" if matches!(operation, Operation::Install { .. }) => {
             "atomic_path_cleanup_pending"
         }
+        "runtime_disk_grow_failed" if matches!(operation, Operation::GrowStorage { .. }) => {
+            "runtime_disk_grow_failed"
+        }
+        "runtime_vhdx_information_unavailable"
+            if matches!(operation, Operation::GrowStorage { .. }) =>
+        {
+            "runtime_vhdx_information_unavailable"
+        }
         "runtime_busy" => "runtime_busy",
         "runtime_recovery_required" => "runtime_recovery_required",
         "installation_discard_incomplete" => "installation_discard_incomplete",
@@ -167,6 +180,14 @@ enum Event {
         review_id: String,
         cleanup: crate::installation::Cleanup,
     },
+    /// The data disk now holds `bytes`, the size asked for.
+    Grown {
+        bytes: u64,
+    },
+    /// The data disk already holds `bytes`, at least the size asked for.
+    NotLarger {
+        bytes: u64,
+    },
     Declined,
     Failed {
         code: String,
@@ -185,6 +206,13 @@ impl Response {
                     && runtime_id.bytes().any(|byte| byte != b'0')
             }
             Event::StartFailed { cause, .. } => crate::failure::known(cause).is_some(),
+            Event::Grown { bytes } => {
+                matches!(operation, Operation::GrowStorage { bytes: requested } if requested == *bytes)
+            }
+            Event::NotLarger { bytes } => {
+                matches!(operation, Operation::GrowStorage { bytes: requested } if requested <= *bytes)
+                    && *bytes <= 1 << 40
+            }
             Event::AtomicReview { review } => review.validate().is_ok(),
             Event::Atomic {
                 runtime_id,
@@ -224,6 +252,10 @@ impl Response {
                 | (
                     Operation::Atomic {},
                     Event::AtomicReview { .. } | Event::Atomic { .. } | Event::Declined
+                )
+                | (
+                    Operation::GrowStorage { .. },
+                    Event::Grown { .. } | Event::NotLarger { .. }
                 )
                 | (_, Event::Failed { .. })
         );
@@ -281,6 +313,14 @@ pub enum Outcome {
     Atomic {
         runtime_id: String,
         cleanup: crate::installation::Cleanup,
+    },
+    /// The data disk now holds `bytes`.
+    Grown {
+        bytes: u64,
+    },
+    /// The data disk already holds `bytes`, at least the size asked for.
+    NotLarger {
+        bytes: u64,
     },
     RebootRequired,
     Declined,
@@ -543,6 +583,8 @@ mod native {
                         | Event::Updated { .. }
                         | Event::Cleaned { .. }
                         | Event::Discarded { .. }
+                        | Event::Grown { .. }
+                        | Event::NotLarger { .. }
                         | Event::Declined) => return Ok(event),
                         Event::Failed { code } => return Err(setup_failure(operation, &code)),
                         Event::AtomicReview { .. } => return Err(Error("invalid_setup_response")),
@@ -667,6 +709,18 @@ mod native {
                     cleanup,
                 })
             }
+            Operation::GrowStorage { bytes } => {
+                let (_, source) = installation::control_binding(&root)?;
+                if source != bundle.source() {
+                    return Err(Error("installed_runtime_source_mismatch"));
+                }
+                Ok(
+                    match installation::grow_storage(&root, bytes, stop, deadline)? {
+                        installation::Grow::Grown => Event::Grown { bytes },
+                        installation::Grow::NotLarger { bytes } => Event::NotLarger { bytes },
+                    },
+                )
+            }
             Operation::Atomic {} => {
                 let details = installation::atomic_review(&root)?;
                 require_atomic_bundle(&details, bundle.id(), bundle.source())?;
@@ -765,6 +819,8 @@ mod native {
                 runtime_id,
                 cleanup,
             }),
+            Event::Grown { bytes } => Ok(Outcome::Grown { bytes }),
+            Event::NotLarger { bytes } => Ok(Outcome::NotLarger { bytes }),
             Event::Requirements {
                 outcome: prerequisites::Outcome::RebootRequired,
             } => Ok(Outcome::RebootRequired),
@@ -1159,6 +1215,7 @@ mod tests {
             Operation::Update {},
             Operation::Gc {},
             Operation::Uninstall {},
+            Operation::GrowStorage { bytes: 64 << 30 },
         ] {
             let request = Request {
                 version: 1,
@@ -1192,6 +1249,81 @@ mod tests {
             .is_err()
         );
         assert!(Request::decode(br#"{"version":1,"source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","operation":{"kind":"gc","bytes":17179869184}}"#).is_err());
+    }
+
+    #[test]
+    fn grow_storage_admits_only_a_bounded_size_and_reports_the_disk_it_left() {
+        const GIB: u64 = 1 << 30;
+        let manifest = "b".repeat(64);
+        let request = |bytes: u64| {
+            Request::decode(&serde_json::to_vec(&json!({"version":1,"source_sha256":"a".repeat(64),"manifest_sha256":manifest,"operation":{"kind":"grow-storage","bytes":bytes}})).unwrap())
+        };
+        assert_eq!(
+            request(64 * GIB).unwrap().operation,
+            Operation::GrowStorage { bytes: 64 * GIB }
+        );
+        // A size below any disk's 4 GiB reaches the helper, which answers
+        // with the disk's own size.
+        request(GIB).unwrap();
+        for invalid in [1024 * GIB + (1 << 20), 64 * GIB + 512] {
+            assert!(request(invalid).is_err());
+        }
+        assert!(Request::decode(br#"{"version":1,"source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","manifest_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","operation":{"kind":"grow-storage"}}"#).is_err());
+
+        let grow = Operation::GrowStorage { bytes: 64 * GIB };
+        let response = |event: serde_json::Value, operation| {
+            Response::decode(
+                &serde_json::to_vec(&json!({"version":1,"manifest_sha256":manifest,"operation":{"kind":"grow-storage","bytes":64 * GIB},"event":event})).unwrap(),
+                &manifest,
+                operation,
+            )
+        };
+        assert!(matches!(
+            response(json!({"kind":"grown","bytes":64 * GIB}), grow).unwrap().event,
+            Event::Grown { bytes } if bytes == 64 * GIB
+        ));
+        assert!(matches!(
+            response(json!({"kind":"not-larger","bytes":64 * GIB}), grow).unwrap().event,
+            Event::NotLarger { bytes } if bytes == 64 * GIB
+        ));
+        response(json!({"kind":"not-larger","bytes":1024 * GIB}), grow).unwrap();
+        for invalid in [
+            json!({"kind":"grown","bytes":128 * GIB}),
+            json!({"kind":"not-larger","bytes":16 * GIB}),
+            json!({"kind":"not-larger","bytes":2048 * GIB}),
+            json!({"kind":"not-larger"}),
+            json!({"kind":"grown","bytes":64 * GIB,"path":r"C:\Foreign"}),
+            json!({"kind":"cleaned","runtime_id":"1".repeat(32),"cleanup":{"releases_removed":0,"boot_files_removed":0,"retained":0,"in_use":0,"software_removed":false}}),
+            json!({"kind":"declined"}),
+        ] {
+            assert!(response(invalid, grow).is_err());
+        }
+        // The size is the one reviewed: another request does not match.
+        assert!(
+            response(
+                json!({"kind":"grown","bytes":64 * GIB}),
+                Operation::GrowStorage { bytes: 32 * GIB }
+            )
+            .is_err()
+        );
+        assert!(response(json!({"kind":"grown","bytes":64 * GIB}), Operation::Gc {}).is_err());
+        assert_eq!(
+            setup_failure(grow, "runtime_disk_grow_failed").0,
+            "runtime_disk_grow_failed"
+        );
+        assert_eq!(
+            setup_failure(grow, "runtime_vhdx_information_unavailable").0,
+            "runtime_vhdx_information_unavailable"
+        );
+        assert_eq!(setup_failure(grow, "runtime_busy").0, "runtime_busy");
+        assert_eq!(
+            setup_failure(grow, r"C:\Foreign secret").0,
+            "setup_installation_failed"
+        );
+        assert_eq!(
+            setup_failure(Operation::Gc {}, "runtime_disk_grow_failed").0,
+            "setup_installation_failed"
+        );
     }
 
     #[test]

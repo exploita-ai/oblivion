@@ -1918,6 +1918,82 @@ pub fn gc() -> Result<()> {
     collect(false)
 }
 
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// Enlarge the stopped runtime's disk to `gib` GiB. Only its length changes
+/// here: the controller grows its filesystem and the encrypted archive the
+/// next time Oblivion unlocks for writing. The file stays sparse, so the host
+/// gives it space only as the archive fills.
+pub fn grow_storage(gib: u64) -> Result<()> {
+    require_desktop()?;
+    let desktop = DesktopPaths::current()?;
+    let root = directory()?;
+    let _desktop = desktop.lock_installation(Duration::ZERO)?;
+    private_directory(&root)?;
+    let installation = private_lock(&root.join("installation.lock"))?;
+    if !try_lock(&installation)? {
+        return Err("runtime_installation_busy".into());
+    }
+    if atomic_intent(&root)?.is_some() {
+        return Err("Complete the pending Atomic removal first".into());
+    }
+    let settings = installed_settings(&root)?.ok_or("runtime_not_installed")?;
+    let disk = &settings.disks[1].path;
+    if *disk != boot_directory(&root, disk)?.join("storage.raw") {
+        return Err("runtime_storage_identity_changed".into());
+    }
+    let free = lifecycle::change_stopped(
+        &settings,
+        || sockets_left(&settings.control_socket),
+        || enlarge_disk(disk, gib * GIB),
+    )?;
+    println!(
+        "The runtime disk is now {gib} GiB. Oblivion enlarges the encrypted archive the next time you unlock it."
+    );
+    if let Some(free) = free {
+        eprintln!(
+            "This computer has {} GiB free where the disk is kept. The archive can store only what fits there.",
+            free / GIB
+        );
+    }
+    Ok(())
+}
+
+/// Set the length of the runtime's own disk file, never shorter. Returns the
+/// host's free space where the file is kept when it is less than the space
+/// the file may still take.
+fn enlarge_disk(disk: &Path, bytes: u64) -> Result<Option<u64>> {
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(disk)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err("runtime_storage_identity_changed".into());
+    }
+    if bytes <= metadata.len() {
+        return Err(format!(
+            "The runtime disk is already {} GiB. Choose a larger size.",
+            metadata.len() / GIB
+        )
+        .into());
+    }
+    file.set_len(bytes)?;
+    file.sync_all()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), stats.as_mut_ptr()) } != 0 {
+        return Ok(None);
+    }
+    let stats = unsafe { stats.assume_init() };
+    let unallocated = bytes.saturating_sub(metadata.blocks() * 512);
+    let free = u64::from(stats.f_bavail).saturating_mul(u64::from(stats.f_frsize));
+    Ok((free < unallocated).then_some(free))
+}
+
 /// Install a development bundle for this account. App release publication and
 /// boot activation are retryable; the encrypted persistence file is never copied
 /// into a release, replaced, or removed by this operation.
@@ -2883,6 +2959,45 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn the_runtime_disk_only_grows_and_stays_sparse() {
+        use std::os::unix::fs::FileExt;
+        let root = std::env::temp_dir().join(format!("ob-grow-{}", random_id().unwrap()));
+        private_directory(&root).unwrap();
+        let disk = root.join("storage.raw");
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&disk).unwrap();
+        file.set_len(16 * GIB).unwrap();
+        file.write_all_at(b"OBLIVION-RUNTIME-1\n", 0).unwrap();
+        drop(file);
+        for (gib, current) in [(16, 16), (8, 16)] {
+            assert_eq!(
+                enlarge_disk(&disk, gib * GIB).unwrap_err().to_string(),
+                format!("The runtime disk is already {current} GiB. Choose a larger size.")
+            );
+        }
+        enlarge_disk(&disk, 50 * GIB).unwrap();
+        let metadata = fs::metadata(&disk).unwrap();
+        assert_eq!(metadata.len(), 50 * GIB);
+        assert!(metadata.blocks() * 512 < GIB, "the new length is not written");
+        let mut head = [0u8; 19];
+        fs::File::open(&disk).unwrap().read_exact_at(&mut head, 0).unwrap();
+        assert_eq!(&head, b"OBLIVION-RUNTIME-1\n");
+        // A disk the host can never hold says how much it has.
+        let free = enlarge_disk(&disk, 15 * 1024 * GIB).unwrap();
+        assert!(free.is_some_and(|free| free < 15 * 1024 * GIB));
+        // Another person's file, a link or a readable file is not the disk.
+        fs::set_permissions(&disk, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            enlarge_disk(&disk, 16 * 1024 * GIB).unwrap_err().to_string(),
+            "runtime_storage_identity_changed"
+        );
+        let link = root.join("link.raw");
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        assert!(enlarge_disk(&link, 16 * 1024 * GIB).is_err());
+        assert_eq!(fs::metadata(&disk).unwrap().len(), 15 * 1024 * GIB);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     pub(super) fn settings(root: &Path) -> Settings {
         let identity = "00112233445566778899aabbccddeeff";
         Settings {

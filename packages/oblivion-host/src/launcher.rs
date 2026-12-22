@@ -268,6 +268,9 @@ fn run(
                 RuntimeCommand::Gc => oblivion_host::native_runtime::gc()?,
                 RuntimeCommand::Uninstall => oblivion_host::native_runtime::uninstall()?,
                 RuntimeCommand::Atomic => oblivion_host::native_runtime::atomic()?,
+                RuntimeCommand::GrowStorage(gib) => {
+                    oblivion_host::native_runtime::grow_storage(*gib)?
+                }
             }
             return Ok(0);
         }

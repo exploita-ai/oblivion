@@ -121,6 +121,40 @@ fn every_desktop_help_lists_the_software_cleanup_the_launcher_accepts() {
 }
 
 #[test]
+fn the_runtime_disk_grows_to_a_whole_number_of_gib_on_desktops_only() {
+    use command::HelpProfile;
+
+    for profile in [HelpProfile::Desktop, HelpProfile::PackagedLinux, HelpProfile::Windows] {
+        assert!(command::help(profile).contains("oblivion runtime grow-storage GIB "));
+    }
+    assert!(!command::help(HelpProfile::Live).contains("grow-storage"));
+    assert!(matches!(
+        parse(&["runtime", "grow-storage", "50"]).unwrap(),
+        Command::Runtime(RuntimeCommand::GrowStorage(50))
+    ));
+    assert!(matches!(
+        parse(&["runtime", "grow-storage", "1024"]).unwrap(),
+        Command::Runtime(RuntimeCommand::GrowStorage(command::STORAGE_GIB_LIMIT))
+    ));
+    for words in [
+        &["runtime", "grow-storage"][..],
+        &["runtime", "grow-storage", "0"],
+        &["runtime", "grow-storage", "1025"],
+        &["runtime", "grow-storage", "+50"],
+        &["runtime", "grow-storage", "50GB"],
+        &["runtime", "grow-storage", "49.5"],
+        &["runtime", "grow-storage", ""],
+        &["runtime", "grow-storage", "50", "60"],
+    ] {
+        assert_eq!(
+            parse(words).err().unwrap().to_string(),
+            "Use oblivion runtime grow-storage GIB, with the new size as a whole number of GiB up to 1024",
+            "{words:?}"
+        );
+    }
+}
+
+#[test]
 fn usb_transfer_grammar_accepts_only_a_device_identity_and_relative_sources() {
     let device = "a".repeat(64);
     let opening = "b".repeat(32);
