@@ -471,10 +471,20 @@ impl oblivion_cli::run::Runtime for UnixRuntime {
         agent: &str,
         argv: &[String],
     ) -> control::Result<i32> {
-        scope::within(slot, || attach_agent(id, name, agent, argv, self.terminal.as_deref()))
+        scope::within(slot, || {
+            let ended = attach_agent(id, name, agent, argv, self.terminal.as_deref())?;
+            // Opened from the manager, an agent that its person closes, as
+            // with Ctrl+C, leaves them in the Safe's Workspace; F6 there
+            // returns to the manager. A failed agent returns at once, so
+            // the manager can say why.
+            if self.terminal.is_none() || ended.left || !matches!(ended.status, 0 | 130) {
+                return Ok(ended.status);
+            }
+            attach_workspace(id, name).map(|ended| ended.status)
+        })
     }
     fn attach_workspace(&mut self, slot: scope::Slot, id: &str, name: &str) -> control::Result<i32> {
-        scope::within(slot, || attach_workspace(id, name))
+        scope::within(slot, || attach_workspace(id, name).map(|ended| ended.status))
     }
 }
 
@@ -577,7 +587,7 @@ fn new_password(label: &str) -> control::Result<Zeroizing<Vec<u8>>> {
     }
 }
 
-fn attach_agent(id: &str, shown: &str, agent: &str, argv: &[String], terminal: Option<&ManagerTerminal>) -> control::Result<i32> {
+fn attach_agent(id: &str, shown: &str, agent: &str, argv: &[String], terminal: Option<&ManagerTerminal>) -> control::Result<native_overlay::Ended> {
     let viewport = (unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }).then(size);
     let launch = agent::Launch {
         agent: agent.to_owned(),
@@ -594,7 +604,7 @@ fn only_reads<F>(command: &command::Command<F, oblivion_cli::share::Command>) ->
     command.only_reads() || matches!(command, command::Command::Share(share) if share.only_reads())
 }
 
-fn attach_workspace(id: &str, shown: &str) -> control::Result<i32> {
+fn attach_workspace(id: &str, shown: &str) -> control::Result<native_overlay::Ended> {
     if unsafe { libc::isatty(0) != 1 || libc::isatty(1) != 1 } {
         return Err("Workspace requires an interactive terminal".into());
     }
@@ -603,7 +613,7 @@ fn attach_workspace(id: &str, shown: &str) -> control::Result<i32> {
     attach_command(id, Some(shown), agent::Command::Workspace { terminal }, Some(viewport), None)
 }
 
-fn attach_command(id: &str, shown: Option<&str>, command: agent::Command<'_>, viewport: Option<agent::Size>, terminal: Option<&ManagerTerminal>) -> control::Result<i32> {
+fn attach_command(id: &str, shown: Option<&str>, command: agent::Command<'_>, viewport: Option<agent::Size>, terminal: Option<&ManagerTerminal>) -> control::Result<native_overlay::Ended> {
     let (mut stream, lease, client) = control::attach_client("agent-attach", id)?;
     let tty = viewport.is_some();
     let name = match &command {
@@ -642,6 +652,7 @@ fn attach_command(id: &str, shown: Option<&str>, command: agent::Command<'_>, vi
         .map(|value| unsafe { libc::signal(*value, signal as *const () as libc::sighandler_t) })
         .collect();
     let result = native_overlay::bridge(&mut stream, viewport, id, shown, name, saved, activity);
+    let left = result.as_ref().is_ok_and(|ended| ended.left);
     for (value, handler) in signals.iter().zip(handlers) {
         unsafe {
             libc::signal(*value, handler);
@@ -655,13 +666,14 @@ fn attach_command(id: &str, shown: Option<&str>, command: agent::Command<'_>, vi
     // Closing the lease is observable even if the launcher is SIGKILLed.
     let released = control::release_agent(&client, id);
     drop(lease);
-    agent_outcome(result, released, Duration::from_millis(500), || {
+    agent_outcome(result.map(|ended| ended.status), released, Duration::from_millis(500), || {
         tty && controller::status(&mut control::Client::new()).is_ok_and(|state| {
             !state.recovery_required && state.open_sessions.iter().all(|entry| {
                 entry.slot != scope::current() && entry.id.as_deref() != Some(id)
             })
         })
     })
+    .map(|status| native_overlay::Ended { status, left })
 }
 
 fn agent_outcome(
@@ -754,6 +766,7 @@ mod tests {
             }
             guest.shutdown(std::net::Shutdown::Write).unwrap();
             native_overlay::bridge(&mut stream, None, "test-safe", None, "opencode2", unsafe { std::mem::zeroed() }, None)
+                .map(|ended| ended.status)
         }
 
         let stale_release = || Err(oblivion_wire::control_client::Error::Rejected("session_changed".into()).into());

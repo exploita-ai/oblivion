@@ -31,9 +31,17 @@ pub struct Chrome {
     active: bool,
     dirty: bool,
     painted_at: Option<Instant>,
+    /// The platform reads F6 as the key that leaves the Safe.
+    leave: bool,
 }
 
 impl Chrome {
+    /// Name F6 in the key bar, where the platform keeps it to leave the Safe.
+    pub fn leaving(mut self) -> Self {
+        self.leave = true;
+        self
+    }
+
     /// Name the Safe as commands show it, instead of its ID: in the heading
     /// (L-302) and in what is said after the agent exits.
     pub fn named(mut self, name: Option<&str>) -> Self {
@@ -78,6 +86,7 @@ impl Chrome {
             active: false,
             dirty: true,
             painted_at: None,
+            leave: false,
         }
     }
 
@@ -153,7 +162,11 @@ impl Chrome {
                     &mut frame,
                     self.physical.rows,
                     self.physical.cols,
-                    " F7 Files  |  F9 Network",
+                    if self.leave {
+                        " F6 Leave Safe  |  F7 Files  |  F9 Network"
+                    } else {
+                        " F7 Files  |  F9 Network"
+                    },
                     "\x1b[37;48;2;42;44;52m",
                 );
             }
@@ -414,6 +427,21 @@ mod tests {
             NonZeroU16::new(cols).unwrap(),
             0,
         )
+    }
+
+    #[test]
+    fn the_key_bar_names_f6_only_where_it_leaves_the_safe() {
+        for (chrome, bar) in [
+            (Chrome::new(Size { rows: 6, cols: 60 }, "test", "codex"), " F7 Files  |  F9 Network"),
+            (Chrome::new(Size { rows: 6, cols: 60 }, "test", "codex").leaving(), " F6 Leave Safe  |  F7 Files  |  F9 Network"),
+        ] {
+            let mut chrome = chrome;
+            let mut output = Vec::new();
+            chrome.paint(&mut output, Instant::now()).unwrap();
+            let mut host = terminal(6, 60);
+            host.process(&output);
+            assert_eq!(host.screen().rows(0, 60).nth(5).unwrap().trim_end(), bar);
+        }
     }
 
     #[test]

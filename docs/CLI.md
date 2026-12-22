@@ -73,7 +73,13 @@ in `/proc` on Linux. Other users of the computer cannot.
 `shell` opens the Safe's tmux Workspace. Use `--policy offline` to set the
 Safe's policy to Offline before opening the Workspace. In an interactive agent
 or Workspace, **F7** opens Files and **F9** opens Network. **Esc** returns to the
-running client. The manager's **Ctrl+Q** locks Oblivion, and **Esc** offers
+running client. On macOS and Linux, **F6** leaves the Safe: the agent or the
+Workspace gets the hangup of a closed terminal window, and you return to the
+manager or to the shell where you ran the command. In the manager, choose
+**Terminal** for an existing Safe to open its Workspace without an agent. An
+agent started from the manager that you close yourself, for example with
+Ctrl+C, leaves you in its Safe's Workspace; F6 or `exit` there returns to the
+manager. The manager's **Ctrl+Q** locks Oblivion, and **Esc** offers
 **Lock and exit**. A lock closes every Safe, also those whose agent you started
 with `oblivion run` in another terminal. Leaving a locked manager stops nothing;
 the runtime stops by itself once no Safe is open and no command uses it. In

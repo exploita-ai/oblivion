@@ -1,6 +1,6 @@
 //! Desktop overlays own the TTY while the parent keeps draining the Safe.
 
-use oblivion_cli::terminal_overlay::{self, Chrome, Keys, Page};
+use oblivion_cli::terminal_overlay::{self, Chrome, Keys, Page, Shortcut};
 use oblivion_host::{agent, control, terminal_guard::Guard};
 use oblivion_wire::agent::RELAY_FAILURE_KIND;
 use std::io::{self, Read, Write};
@@ -162,6 +162,17 @@ fn agent_channel<T>(result: control::Result<T>) -> control::Result<T> {
     })
 }
 
+/// How an attachment ended.
+pub struct Ended {
+    pub status: i32,
+    /// The person pressed F6 to leave the Safe. The status is then 0.
+    pub left: bool,
+}
+
+/// After F6, how long the agent gets to close after its hangup before the
+/// attachment ends anyway; the Safe then stops what remains.
+const LEAVE_GRACE: Duration = Duration::from_secs(5);
+
 pub fn bridge(
     stream: &mut std::os::unix::net::UnixStream,
     viewport: Option<agent::Size>,
@@ -170,11 +181,11 @@ pub fn bridge(
     name: &str,
     saved: libc::termios,
     activity: Option<oblivion_host::activity::Reporter>,
-) -> control::Result<i32> {
-    let mut chrome = viewport.map(|size| Chrome::new(size, safe, name).named(shown));
+) -> control::Result<Ended> {
+    let mut chrome = viewport.map(|size| Chrome::new(size, safe, name).named(shown).leaving());
     let result = forward(stream, viewport, safe, saved, activity, chrome.as_mut());
     if let Some(chrome) = chrome.as_mut() {
-        chrome.finish(&mut std::io::stdout(), result.as_ref().ok().copied())?;
+        chrome.finish(&mut std::io::stdout(), result.as_ref().ok().map(|ended| ended.status))?;
     }
     result
 }
@@ -186,16 +197,21 @@ fn forward(
     saved: libc::termios,
     mut activity: Option<oblivion_host::activity::Reporter>,
     mut chrome: Option<&mut Chrome>,
-) -> control::Result<i32> {
+) -> control::Result<Ended> {
     let interactive = viewport.is_some();
     let mut input = true;
     let mut keys = Keys::default();
     keys.set_viewport(viewport);
+    keys.allow_leave();
+    let mut leaving: Option<Instant> = None;
     let mut human = oblivion_host::activity::HumanInput::default();
     let mut overlay: Option<Overlay> = None;
     let mut output_guard = Guard::default();
     let mut error_guard = Guard::default();
     loop {
+        if leaving.is_some_and(|since| since.elapsed() >= LEAVE_GRACE) {
+            return Ok(Ended { status: 0, left: true });
+        }
         if let Some(child) = overlay.as_mut() {
             if child.poll()?.is_some() {
                 overlay.take();
@@ -284,7 +300,9 @@ fn forward(
                 }
                 4 if bytes.len() == 4 => {
                     let code = i32::from_be_bytes(bytes.try_into().unwrap());
-                    return Ok(if code < 0 { 128 - code } else { code });
+                    // A hangup the person asked for with F6 is not a failure.
+                    let status = if leaving.is_some() { 0 } else if code < 0 { 128 - code } else { code };
+                    return Ok(Ended { status, left: leaving.is_some() });
                 }
                 _ => return Err("Invalid agent response".into()),
             }
@@ -298,7 +316,7 @@ fn forward(
                     libc::ioctl(0, libc::FIONREAD, &mut available);
                 }
                 let mut outgoing = Vec::new();
-                let mut page = None;
+                let mut shortcut = None;
                 let mut eof = false;
                 let mut touched = false;
                 for _ in 0..available.clamp(1, 8192) {
@@ -318,8 +336,8 @@ fn forward(
                         break;
                     }
                     touched |= human.feed(byte[0], Instant::now());
-                    page = keys.feed(byte[0], &mut outgoing, Instant::now());
-                    if page.is_some() {
+                    shortcut = keys.feed(byte[0], &mut outgoing, Instant::now());
+                    if shortcut.is_some() {
                         break;
                     }
                 }
@@ -339,17 +357,28 @@ fn forward(
                     input = false;
                     agent_channel(agent::write_frame(stream, 5, &[]))?;
                 }
-                if let Some(page) = page {
-                    if let Some(chrome) = chrome.as_deref_mut() {
-                        chrome.suspend(&mut std::io::stdout())?;
-                    }
-                    match Overlay::start(page, safe, saved) {
-                        Ok(child) => overlay = Some(child),
-                        Err(error) => {
-                            flush_panel_input()?;
-                            eprintln!("\r\nOblivion overlay could not open: {error}");
+                match shortcut {
+                    Some(Shortcut::Panel(page)) => {
+                        if let Some(chrome) = chrome.as_deref_mut() {
+                            chrome.suspend(&mut std::io::stdout())?;
+                        }
+                        match Overlay::start(page, safe, saved) {
+                            Ok(child) => overlay = Some(child),
+                            Err(error) => {
+                                flush_panel_input()?;
+                                eprintln!("\r\nOblivion overlay could not open: {error}");
+                            }
                         }
                     }
+                    // Hang up as a closed terminal window does, then wait for
+                    // the agent's own exit. Keys typed after F6 stay here.
+                    Some(Shortcut::Leave) => {
+                        input = false;
+                        leaving = Some(Instant::now());
+                        flush_panel_input()?;
+                        agent_channel(agent::write_frame(stream, 6, &libc::SIGHUP.to_be_bytes()))?;
+                    }
+                    None => {}
                 }
             } else {
                 let mut bytes = [0; 8192];

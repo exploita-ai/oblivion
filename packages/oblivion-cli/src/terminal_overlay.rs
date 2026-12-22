@@ -21,6 +21,14 @@ impl Page {
     }
 }
 
+/// A host key that the terminal keeps instead of sending to the guest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shortcut {
+    Panel(Page),
+    /// Leave the Safe and return to where it was opened.
+    Leave,
+}
+
 mod mouse;
 
 #[derive(Default)]
@@ -30,6 +38,7 @@ pub struct Keys {
     since: Option<Instant>,
     viewport: Option<oblivion_wire::agent::Size>,
     mouse_utf8: bool,
+    leave: bool,
 }
 
 impl Keys {
@@ -41,7 +50,14 @@ impl Keys {
         self.mouse_utf8 = enabled;
     }
 
-    pub fn feed(&mut self, byte: u8, output: &mut Vec<u8>, now: Instant) -> Option<Page> {
+    /// Keep F6 as the key that leaves the Safe. Without this, F6 reaches the
+    /// guest like any other key.
+    pub fn allow_leave(&mut self) {
+        self.leave = true;
+    }
+
+    pub fn feed(&mut self, byte: u8, output: &mut Vec<u8>, now: Instant) -> Option<Shortcut> {
+        const LEAVE: [&[u8]; 3] = [b"\x1b[17~", b"\x1b[17;1~", b"\x1b[57369u"];
         const FILES: [&[u8]; 3] = [b"\x1b[18~", b"\x1b[18;1~", b"\x1b[57370u"];
         const NETWORK: [&[u8]; 3] = [b"\x1b[20~", b"\x1b[20;1~", b"\x1b[57372u"];
         const PASTE_START: &[u8] = b"\x1b[200~";
@@ -60,9 +76,11 @@ impl Keys {
                 }
             } else {
                 let action = if FILES.contains(&self.pending.as_slice()) {
-                    Some(Page::Files)
+                    Some(Shortcut::Panel(Page::Files))
                 } else if NETWORK.contains(&self.pending.as_slice()) {
-                    Some(Page::Network)
+                    Some(Shortcut::Panel(Page::Network))
+                } else if self.leave && LEAVE.contains(&self.pending.as_slice()) {
+                    Some(Shortcut::Leave)
                 } else {
                     None
                 };
@@ -88,6 +106,7 @@ impl Keys {
                 if FILES
                     .iter()
                     .chain(NETWORK.iter())
+                    .chain(LEAVE.iter().filter(|_| self.leave))
                     .any(|key| key.starts_with(&self.pending))
                     || PASTE_START.starts_with(&self.pending)
                 {
@@ -259,7 +278,7 @@ pub fn repaint(parser: &Screen, output: &mut impl Write) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keys, Page};
+    use super::{Keys, Page, Shortcut};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -273,8 +292,27 @@ mod tests {
                 actions.push(page);
             }
         }
-        assert_eq!(actions, [Page::Files, Page::Network, Page::Files]);
+        assert_eq!(actions, [Page::Files, Page::Network, Page::Files].map(Shortcut::Panel));
         assert_eq!(output, b"normal\x1b[20;2~\x1b[A\xc3\xa8");
+    }
+
+    #[test]
+    fn f6_leaves_only_where_the_platform_keeps_it() {
+        let now = Instant::now();
+        let keys = |leave: bool| {
+            let mut keys = Keys::default();
+            if leave {
+                keys.allow_leave();
+            }
+            let mut output = Vec::new();
+            let actions: Vec<_> = b"a\x1b[17~\x1b[17;1~\x1b[57369u\x1b[17;2~"
+                .iter()
+                .filter_map(|byte| keys.feed(*byte, &mut output, now))
+                .collect();
+            (actions, output)
+        };
+        assert_eq!(keys(true), (vec![Shortcut::Leave; 3], b"a\x1b[17;2~".to_vec()));
+        assert_eq!(keys(false), (vec![], b"a\x1b[17~\x1b[17;1~\x1b[57369u\x1b[17;2~".to_vec()));
     }
 
     #[test]
@@ -290,7 +328,7 @@ mod tests {
         let action = b"\x1b[20~"
             .iter()
             .find_map(|byte| keys.feed(*byte, &mut output, now));
-        assert_eq!(action, Some(Page::Network));
+        assert_eq!(action, Some(Shortcut::Panel(Page::Network)));
     }
 
     #[test]

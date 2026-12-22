@@ -83,7 +83,7 @@ impl Attachment {
                 let mut touched = false;
                 for &byte in bytes.iter() {
                     touched |= human.feed(byte, now);
-                    if let Some(page) = keys.feed(byte, &mut forwarded, now) {
+                    if let Some(terminal_overlay::Shortcut::Panel(page)) = keys.feed(byte, &mut forwarded, now) {
                         // Coalesced input after a panel key must not cross
                         // either boundary without a complete paste frame.
                         self.opening = Some(page);

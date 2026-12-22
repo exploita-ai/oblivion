@@ -518,14 +518,20 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         } },
       ]
     }
-    if (page() === "agents") return agents.map((agent) => ({
+    if (page() === "agents") return [...agents.map((agent) => ({
       name: agent.name,
       description: agent.description,
       action: "New conversation",
       // A name taken after the New Safe form checked it is refused here too.
       disabled: target() ? openingBlocked(target()!) : safeName() ? nameProblem(safeName()!) : undefined,
       run: () => { void execute(["run", ...(target() ? ["--safe", target()!] : safeName() ? ["--name", safeName()!] : []), ...(ephemeral() ? ["--ephemeral"] : []), agent.id]) },
-    }))
+    })), ...(target() ? [{
+      name: "Terminal",
+      description: "A shell in this Safe's Workspace, without an agent.",
+      action: "Open terminal",
+      disabled: openingBlocked(target()!),
+      run: () => { void execute(["shell", "--safe", target()!]) },
+    }] : [])]
     if (!state()?.app_open) return [
       ...(props.liveStorage === "ephemeral" ? [] : state()?.backing_recovery_required ? [{
         name: "Repair storage backing", badge: "Recovery required",
@@ -558,7 +564,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     })
   })
 
-  const toolbar = () => page() === "agents" && target() ? [{ title: "Continue latest", key: "C", disabled: !state()?.app_open || !!openingBlocked(target()!), run: continueLatest }] : state()?.app_open && page() === "safes" ? [
+  const toolbar = () => page() === "agents" && target() ? [{ title: "Continue latest", key: "C", disabled: !state()?.app_open || !!openingBlocked(target()!) || !agents[selected()], run: continueLatest }] : state()?.app_open && page() === "safes" ? [
     { title: "New Safe", key: "N", disabled: state()?.recovery_required || hostClosing(), run: () => newSafe() },
     { title: "Refresh", key: "R", run: () => { void refresh() } },
     { title: "Import Share", key: "I", disabled: state()?.app_mode !== "persistent" || state()?.recovery_required || hostClosing(), run: () => share("import") },

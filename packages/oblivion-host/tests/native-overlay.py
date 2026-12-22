@@ -77,7 +77,7 @@ fn main() {
         }
     }
     match result {
-        Ok(code) => std::process::exit(code),
+        Ok(ended) => std::process::exit(ended.status),
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(70)
@@ -329,6 +329,43 @@ try:
 finally:
     if (root / "manager-unavailable").exists():
         (root / "manager-unavailable").rename(root / "oblivion-manager")
+    if process.poll() is None:
+        process.kill()
+        process.wait()
+    peer.close()
+    os.close(master)
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+process = subprocess.Popen(
+    [str(root / "harness"), str(run / "s"), "tty"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    preexec_fn=controlling,
+)
+os.close(slave)
+peer, _ = listener.accept()
+peer.settimeout(8)
+try:
+    frame(peer, 1, b"\x1b[?1049h\x1b[2J\x1b[HAGENT_VISIBLE")
+    screen = waittty(master, b"AGENT_VISIBLE")
+    assert b"F6 Leave Safe" in screen, "the key bar must name F6"
+    # F6 hangs up as a closed window does; keys typed after it stay on the host.
+    os.write(master, b"\x1b[17~q")
+    kind, payload = receive(peer)
+    assert kind == 6 and struct.unpack(">i", payload)[0] == signal.SIGHUP, (kind, payload)
+    frame(peer, 1, b"\x1b[?1049l")
+    frame(peer, 4, struct.pack(">i", 128 + signal.SIGHUP))
+    # Leaving is not a failure, whatever status the hangup gave the agent.
+    assert process.wait(timeout=8) == 0
+    peer.settimeout(0.2)
+    try:
+        assert peer.recv(5) == b"", "no key typed after F6 may reach the agent"
+    except socket.timeout:
+        pass
+    print("F6 leaves with a hangup, keeps later keys and exits 0: PASS")
+finally:
     if process.poll() is None:
         process.kill()
         process.wait()

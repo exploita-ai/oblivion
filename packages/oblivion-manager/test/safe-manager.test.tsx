@@ -33,6 +33,32 @@ test.each([[80, 24], [160, 50]])("existing Safe agents distinguish New conversat
   } finally { await app.dispose() }
 })
 
+test.each([[80, 24], [160, 50]])("an existing Safe offers its terminal after the agents, and a new Safe only agents, at %ix%i", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressEnter()
+    for (let row = 0; row < 3; row++) await app.mockInput.pressArrow("down")
+    await shown(app, "Open terminal")
+    // A terminal has no conversation to continue.
+    await app.mockInput.pressKey("c")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands).toEqual([["shell", "--safe", initial.sessions[0]]])
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    await app.mockInput.typeText("Work")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    expect(app.captureCharFrame()).not.toContain("Open terminal")
+  } finally { await app.dispose() }
+})
+
 test.each([[80, 24], [160, 50]])("native manager opens the chosen agent in the selected Safe at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {})
   await fixture.run(["unlock"])
