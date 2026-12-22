@@ -8,6 +8,8 @@ mod identity;
 mod lifecycle;
 #[path = "native_clients.rs"]
 mod clients;
+#[path = "native_progress.rs"]
+mod progress;
 use crate::control::Result;
 use crate::desktop_bundle::{self, Binding, Bundle};
 use serde::{Deserialize, Serialize};
@@ -2013,6 +2015,7 @@ fn resume_packaged(root: &Path, sockets: &Path, desktop: &DesktopPaths) -> Resul
     let candidate = Bundle::stored(&release, identity, desktop.platform)?;
     // The package may already contain a different release. Complete only the
     // retained candidate recorded by the original activation.
+    let _progress = progress::Progress::start("Finishing the interrupted setup…", Instant::now());
     activate_bundle(root, sockets, desktop, &candidate, None).map(Some)
 }
 
@@ -2171,7 +2174,11 @@ fn packaged_release(root: &Path, desktop: &DesktopPaths, enroll: bool) -> Result
     // Its probe passes before publication can allocate any private backing.
     bundle.verify_native()?;
     preflight_with(&bundle.root.join("bin/oblivion-vm"))?;
-    match publish_bundle(root, &sockets, desktop, &bundle) {
+    let published = {
+        let _progress = progress::Progress::start("Setting up Oblivion for this account…", Instant::now());
+        publish_bundle(root, &sockets, desktop, &bundle)
+    };
+    match published {
         Err(error) if error.is::<RuntimeBusy>() => {
             eprintln!("The desktop update will apply after the protected runtime stops.");
             packaged_current(root, desktop, bundle.id(), false)?.ok_or_else(|| RuntimeBusy.into())
@@ -2563,6 +2570,8 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
             }
         );
     }
+    let waiting_since = Instant::now();
+    let mut spinner = None;
     loop {
         if looking && !lifecycle::running(&settings)? {
             return Ok(false);
@@ -2577,6 +2586,8 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
             owns_startup = try_lock(&startup_lock)?;
         }
         if owns_startup && child.is_none() {
+            // Its checks can ask for KVM access or warn about swap.
+            spinner = None;
             child = lifecycle::launch(&settings, || {
                 preflight()?;
                 bundle.verify_native()?;
@@ -2589,13 +2600,21 @@ fn ensure_as(kind: lifecycle::Kind, show_progress: bool) -> Result<bool> {
                 write_projection(&root, &settings)
             })?;
         }
-        let (limit, late) = if was_running && child.is_none() {
+        let busy = was_running && child.is_none();
+        if show_progress && spinner.is_none() {
+            spinner = Some(progress::Progress::start(
+                if busy { "Waiting for an answer…" } else { "Starting the virtual machine…" },
+                waiting_since,
+            ));
+        }
+        let (limit, late) = if busy {
             (busy_deadline, "runtime_not_answering")
         } else {
             (deadline, "Runtime is still starting. Retry after its controller becomes ready.")
         };
         let remaining = limit.checked_duration_since(Instant::now()).ok_or(late)?;
         if crate::remote_control::probe(socket, remaining.min(Duration::from_secs(2))).is_ok() {
+            drop(spinner);
             return ready(&settings).map(|()| true);
         }
         let Some(remaining) = limit.checked_duration_since(Instant::now()) else {
