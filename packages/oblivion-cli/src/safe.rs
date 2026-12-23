@@ -241,9 +241,9 @@ pub fn execute<R: run::Runtime>(
             if memory_mib.is_none() && cpus.is_none() {
                 writeln!(
                     diagnostics,
-                    "Safe {shown}: {} MiB of RAM and {} CPUs{}. This computer can give one Safe up to {} MiB and {} CPUs.",
+                    "Safe {shown}: {} MiB of RAM and {}{}. This computer can give one Safe up to {} MiB and {} CPUs.",
                     current.memory_mib,
-                    current.cpus,
+                    processors(current.cpus),
                     if own.is_some() { "" } else { ", the default" },
                     limits.maximum.memory_mib,
                     limits.maximum.cpus
@@ -274,9 +274,9 @@ pub fn execute<R: run::Runtime>(
             })?;
             writeln!(
                 diagnostics,
-                "Safe {shown} gets {} MiB of RAM and {} CPUs from the next time it opens.{}",
+                "Safe {shown} gets {} MiB of RAM and {} from the next time it opens.{}",
                 resources.memory_mib,
-                resources.cpus,
+                processors(resources.cpus),
                 if active.is_some() {
                     format!(" It is open now: close it with oblivion close {shown} and open it again.")
                 } else {
@@ -444,4 +444,11 @@ pub fn execute<R: run::Runtime>(
             Ok(0)
         }
     }
+}
+
+fn processors(count: u8) -> String {
+    if count == 1 {
+        return "1 CPU".into();
+    }
+    format!("{count} CPUs")
 }
