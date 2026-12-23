@@ -262,14 +262,17 @@ fn large_copies_leave_the_cache_window_by_window_and_arrive_intact() {
     }
 }
 
-/// Cached pages of a file's first bytes. A RAM filesystem never drops them.
+/// Cached pages of a file's first bytes, on a disk filesystem written
+/// directly, as a Safe's is. tmpfs keeps them in RAM, and overlayfs, as in a
+/// container build, writes out only the file under it.
 #[cfg(target_os = "linux")]
 fn resident(path: &std::path::Path, bytes: usize) -> Option<usize> {
     use std::os::fd::AsRawFd;
     let file = fs::File::open(path).unwrap();
     let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
     assert_eq!(unsafe { libc::fstatfs(file.as_raw_fd(), filesystem.as_mut_ptr()) }, 0);
-    if unsafe { filesystem.assume_init() }.f_type == libc::TMPFS_MAGIC {
+    let kind = unsafe { filesystem.assume_init() }.f_type;
+    if ![libc::EXT4_SUPER_MAGIC, libc::XFS_SUPER_MAGIC, libc::BTRFS_SUPER_MAGIC].contains(&kind) {
         return None;
     }
     let map = unsafe {
