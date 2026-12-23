@@ -4,11 +4,16 @@ Run in an isolated container with the guest files staged at their production
 paths, UID1000, tmpfs /vault and synthetic native executables. A real VM remains
 necessary to qualify systemd/cgroup shutdown and the attachment lifetime.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
+import select
+import struct
 import subprocess
 import sys
+import termios
 import time
 import unittest
 
@@ -69,6 +74,66 @@ class Workspace(unittest.TestCase):
         self.server.wait(timeout=5)
         self.assertNotEqual(subprocess.run([*command, "list-sessions"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
         self.server = None
+
+
+    def test_tabs_and_buttons_answer_clicks_and_alt_keys_without_ctrl_b(self):
+        self.server = subprocess.Popen(["/usr/lib/oblivion/guest/workspace-server.sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        endpoint = "/run/oblivion-workspace/tmux.sock"
+        self.wait_socket(endpoint, self.server)
+        command = ["/usr/bin/tmux", "-N", "-S", endpoint]
+        environment = {"PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "HOME": "/vault/home"}
+        # An earlier test's server leaves its socket file: wait for this one.
+        deadline = time.monotonic() + 5
+        while subprocess.run([*command, "display-message", "-p", "#{pid}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            self.assertLess(time.monotonic(), deadline, "workspace server did not answer")
+            time.sleep(0.05)
+        subprocess.run([*command, "new-session", "-d", "-s", "workspace", "-x", "80", "-y", "24", "-c", "/vault/workspace", "/bin/sh"], check=True)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(command[0], [*command, "attach", "-t", "workspace"], environment)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+
+        def pump(seconds):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.05)[0]:
+                    os.read(fd, 65536)
+
+        def press(data):
+            os.write(fd, data)
+            pump(0.5)
+
+        def click(column):
+            press(f"\x1b[<0;{column};24M\x1b[<0;{column};24m".encode())
+
+        def windows():
+            return subprocess.check_output([*command, "list-windows", "-t", "workspace", "-F", "#{window_index}:#{window_active}:#{window_panes}"], text=True).split()
+
+        try:
+            pump(1)
+            self.assertEqual(windows(), ["1:1:1"])
+            # The 25 columns of buttons end the status line: + New, Split, x Close.
+            click(58)
+            self.assertEqual(windows(), ["1:0:1", "2:1:1"])
+            # Tab 1 follows the 11 columns of WORKSPACE.
+            click(14)
+            self.assertEqual(windows(), ["1:1:1", "2:0:1"])
+            press(b"\x1bn")
+            self.assertEqual(windows(), ["1:0:1", "2:0:1", "3:1:1"])
+            press(b"\x1b[1;3D")
+            self.assertEqual(windows(), ["1:0:1", "2:1:1", "3:0:1"])
+            click(66)
+            self.assertEqual(windows(), ["1:0:1", "2:1:2", "3:0:1"])
+            click(75)
+            press(b"n")
+            self.assertEqual(windows(), ["1:0:1", "2:1:2", "3:0:1"])
+            click(75)
+            press(b"y")
+            self.assertEqual(windows(), ["1:0:1", "2:1:1", "3:0:1"])
+            self.assertEqual(subprocess.check_output([*command, "display-message", "-p", "-t", "workspace", "#{pane_current_path}"], text=True).strip(), "/vault/workspace")
+        finally:
+            os.close(fd)
+            os.waitpid(pid, 0)
 
 
 if __name__ == "__main__":

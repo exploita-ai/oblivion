@@ -92,8 +92,15 @@ Ctrl+C, leaves you in its Safe's Workspace; F6 or `exit` there returns to the
 manager. The manager's **Ctrl+Q** locks Oblivion, and **Esc** offers
 **Lock and exit**. A lock closes every Safe, also those whose agent you started
 with `oblivion run` in another terminal. Leaving a locked manager stops nothing;
-the runtime stops by itself once no Safe is open and no command uses it. In
-tmux, **Ctrl+B** then **?** lists its native shortcuts.
+the runtime stops by itself once no Safe is open and no command uses it.
+
+The Workspace keeps several terminals as tabs on its bottom line, as a desktop
+terminal does. Click a tab to switch to it, **+ New** to open a terminal,
+**Split** to divide the current one side by side and **x Close** to close it,
+after a confirmation. **Alt+N** opens a terminal and **Alt+Left** and
+**Alt+Right** switch, without Ctrl+B. Type `codex`, `claude` or `opencode2` in
+any tab to start an agent there. **Ctrl+B** then **?** still lists tmux's
+native shortcuts.
 
 ## Network and automatic lock
 
