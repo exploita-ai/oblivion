@@ -9,6 +9,9 @@ pub struct Options<T> {
     pub transport: Option<T>,
     pub proxy_profile: Option<String>,
     pub policy: Option<&'static str>,
+    /// A new Safe's own RAM in MiB and processors; the default when unset.
+    pub memory_mib: Option<u32>,
+    pub cpus: Option<u8>,
     pub agent: String,
     pub argv: Vec<String>,
 }
@@ -20,6 +23,8 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
         transport: None,
         proxy_profile: None,
         policy: None,
+        memory_mib: None,
+        cpus: None,
         agent: String::new(),
         argv: vec![],
     };
@@ -77,6 +82,26 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
                     _ => return Err("Policy must be open-internet, strict or offline"),
                 });
             }
+            "--memory" => {
+                if result.memory_mib.is_some() {
+                    return Err("Duplicate --memory");
+                }
+                result.memory_mib = Some(
+                    args.next()
+                        .and_then(|value| value.parse().ok())
+                        .ok_or("--memory takes the Safe's RAM in MiB, such as 4096")?,
+                );
+            }
+            "--cpus" => {
+                if result.cpus.is_some() {
+                    return Err("Duplicate --cpus");
+                }
+                result.cpus = Some(
+                    args.next()
+                        .and_then(|value| value.parse().ok())
+                        .ok_or("--cpus takes the Safe's number of CPUs, such as 4")?,
+                );
+            }
             "codex" | "claude" | "opencode2" => {
                 result.agent = arg.clone();
                 result.argv = args.cloned().collect();
@@ -106,6 +131,17 @@ pub fn parse(args: &[String]) -> Result<Options<proxy::Request>, &'static str> {
     if result.ephemeral && (result.safe.is_some() || result.name.is_some()) {
         return Err("A named Safe and --ephemeral cannot be combined");
     }
+    if (result.memory_mib.is_some() || result.cpus.is_some()) && result.name.is_none() {
+        return Err("--memory and --cpus choose the RAM and CPUs of a new Safe with --name. Use oblivion safe resources SAFE to change an existing one.");
+    }
+    if result.memory_mib.is_some_and(|mib| {
+        !(oblivion_wire::safe_resources::MIN_MEMORY_MIB..=oblivion_wire::safe_resources::MAX_MEMORY_MIB).contains(&mib)
+    }) {
+        return Err("Choose the Safe's RAM in MiB, from 1024 to 32768");
+    }
+    if result.cpus.is_some_and(|cpus| !(1..=oblivion_wire::safe_resources::MAX_CPUS).contains(&cpus)) {
+        return Err("Choose from 1 to 16 CPUs for the Safe");
+    }
     for name in result.safe.iter().chain(result.name.iter()) { oblivion_wire::session_title::validate(name)?; }
     if let Some(name) = &result.proxy_profile { oblivion_transport::proxy_profiles::valid_name(name)?; }
     Ok(result)
@@ -125,6 +161,8 @@ impl<T> Options<T> {
             transport: self.transport.map(resolve).transpose()?,
             proxy_profile: self.proxy_profile,
             policy: self.policy,
+            memory_mib: self.memory_mib,
+            cpus: self.cpus,
             agent: self.agent,
             argv: self.argv,
         })

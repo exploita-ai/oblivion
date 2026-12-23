@@ -80,8 +80,9 @@ person would do them:
 - **A crash or a power cut can lose the last minute of work.** Locking, closing
   and shutting down cleanly save first; after a crash Oblivion asks for
   [`oblivion repair-backing`](CLI.md#runtime-maintenance).
-- **Many Safes are limited by memory.** Each Safe has a 2,048 MiB memory ceiling
-  with dynamic memory and a 512 MiB working-set floor; the controller admits a
+- **Many Safes are limited by memory.** Each Safe has a 2,048 MiB memory ceiling,
+  unless you give it another with `safe resources`, with dynamic memory and a
+  512 MiB working-set floor; the controller admits a
   new online Safe only when `MemAvailable` has room. New persistent Safes
   reserve 512 MiB and can be grown with `safe grow`. A 16 GB machine holds fewer
   online Safes than a 24–32 GB machine; admission refuses the next Safe rather

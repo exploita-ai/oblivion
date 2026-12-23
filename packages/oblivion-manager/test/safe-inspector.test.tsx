@@ -164,3 +164,22 @@ test("the status boundary requires current agent metadata without synthesizing u
   expect(agent_safes).toEqual([])
   expect(nativeStatus.safeParse(missing).success).toBe(false)
 })
+
+test("Details shows the RAM and CPUs of the Safe's VM and marks the default", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const app = await testRender(() => <SafeManager runtime={fixture} />, { width: 80, height: 24, kittyKeyboard: true })
+  try {
+    await visible(app, "Your Safes")
+    await app.mockInput.pressKey("d")
+    await visible(app, "Review Safe · Research")
+    expect(app.captureCharFrame()).toContain("VM · 2.0 GiB RAM · 2 CPUs (default)")
+    await app.mockInput.pressEscape()
+    await visible(app, "Your Safes")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressKey("d")
+    await visible(app, "Review Safe · Development")
+    expect(app.captureCharFrame()).toContain("VM · 4.0 GiB RAM · 4 CPUs")
+    expect(app.captureCharFrame()).not.toContain("(default)")
+  } finally { await app.dispose() }
+})

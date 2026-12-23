@@ -12,9 +12,7 @@ test.each([[80, 24], [160, 50]])("automatic-lock settings apply encrypted policy
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("F2")
-    await app.mockInput.pressArrow("down")
-    await app.mockInput.pressArrow("down")
-    await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 4; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Automatic lock")
@@ -116,7 +114,7 @@ test("each automatic-lock list marks its saved value, also when another field ha
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("F2")
-    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 4; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await app.renderOnce()
     // Safe timer 15 minutes (focused), Oblivion timer 30 minutes (not focused).

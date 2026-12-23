@@ -183,7 +183,7 @@ test("manager Settings exposes personal recovery separately from Share", async (
     await app.renderOnce()
     await app.mockInput.pressKey("\x1bOQ")
     await app.renderOnce()
-    for (let index = 0; index < 4; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 5; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "Create personal backup")
     expect(app.captureCharFrame()).toContain("Use Share to exclude saved provider login")

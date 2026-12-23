@@ -209,3 +209,40 @@ fn safe_syntax_and_capacity_are_checked_by_the_compiled_launcher_before_startup(
         );
     }
 }
+
+#[test]
+fn resources_reach_the_catalog_without_a_slot_or_password_even_when_slots_are_full() {
+    let (fixture, listener) = Fixture::new();
+    let server = std::thread::spawn(move || {
+        loop {
+            let mut stream = accept(&listener);
+            let (request, secret) = receive(&mut stream);
+            match request.operation {
+                Operation::Status => {
+                    let mut source = state();
+                    source["open_sessions"] = serde_json::json!((0..scope::LIMIT).map(|index| serde_json::json!({"slot":index,"id":format!("{index:032x}"),"mode":"agent","recovery_required":false})).collect::<Vec<_>>());
+                    source["safe_resources"] = serde_json::json!({"default":{"memory_mib":2048,"cpus":2},"maximum":{"memory_mib":13824,"cpus":16}});
+                    reply(&mut stream, &source.to_string(), None);
+                }
+                Operation::SafeResources => {
+                    assert_eq!(request.slot.index(), 0);
+                    assert!(request.session.is_none() && request.expected_session.is_none());
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&secret).unwrap(),
+                        serde_json::json!({"id":SAFE,"resources":{"memory_mib":8192,"cpus":4}})
+                    );
+                    reply(&mut stream, "", None);
+                    break;
+                }
+                operation => panic!("Unexpected resources operation: {operation:?}"),
+            }
+        }
+    });
+    let mut terminal = RunTerminal::new(&fixture.path);
+    let command = safe::parse(&["resources", "GB", "--memory", "8192", "--cpus", "4"].map(String::from)).unwrap();
+    let mut output = Vec::new();
+    assert_eq!(safe::execute(&mut terminal, command, &mut output).unwrap(), 0);
+    assert!(terminal.prompts.is_empty() && terminal.attached.is_empty());
+    assert!(String::from_utf8(output).unwrap().contains("8192 MiB of RAM and 4 CPUs from the next time it opens"));
+    server.join().unwrap();
+}

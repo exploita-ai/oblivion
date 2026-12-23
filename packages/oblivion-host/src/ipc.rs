@@ -1228,6 +1228,7 @@ fn worker_operation(operation: &Operation) -> Option<&'static str> {
         Operation::EnterRam => "enter-ram",
         Operation::Create => "create",
         Operation::RenameSession => "rename-session",
+        Operation::SafeResources => "safe-resources",
         Operation::SessionStorage => "session-storage",
         Operation::Close => "leave",
         Operation::CloseIdle => "close-idle",
@@ -1323,6 +1324,7 @@ fn handle(stream: &mut UnixStream, config: &Path, uid: u32, families: &Families,
             | Operation::Create
             | Operation::CreatePrepareAgent
             | Operation::RenameSession
+            | Operation::SafeResources
             | Operation::SessionStorage
             | Operation::OpenDocuments
             | Operation::PrepareAgent

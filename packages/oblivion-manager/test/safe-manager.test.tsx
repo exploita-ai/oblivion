@@ -5,7 +5,7 @@ import path from "node:path"
 import { testRender } from "@opentui/solid"
 import { ManualClock } from "@opentui/core/testing"
 import { SafeManager } from "../src/safe-manager"
-import { leaveManager, nativePreview, readNativeStatus, RuntimeStopped, type StoppedNeed } from "../src/native-control"
+import { leaveManager, nativePreview, nativeStatus, readNativeStatus, RuntimeStopped, type StoppedNeed } from "../src/native-control"
 
 test.each([[80, 24], [160, 50]])("existing Safe agents distinguish New conversation and native Continue latest at %ix%i", async (width, height) => {
   const fixture = nativePreview(() => {})
@@ -52,8 +52,7 @@ test.each([[80, 24], [160, 50]])("an existing Safe offers its terminal after the
     await app.mockInput.pressKey("n")
     await shown(app, "Safe name")
     await app.mockInput.typeText("Work")
-    await app.mockInput.pressEnter()
-    await app.mockInput.pressEnter()
+    for (let enter = 0; enter < 4; enter++) await app.mockInput.pressEnter()
     await shown(app, "Choose an agent")
     expect(app.captureCharFrame()).not.toContain("Open terminal")
   } finally { await app.dispose() }
@@ -185,8 +184,7 @@ test("new named Safe and confirmed global lock stay distinct from agent argument
     await app.mockInput.pressKey("n")
     await app.renderOnce()
     await app.mockInput.typeText("Research notes")
-    await app.mockInput.pressEnter()
-    await app.mockInput.pressEnter()
+    for (let enter = 0; enter < 4; enter++) await app.mockInput.pressEnter()
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Choose an agent")
     expect(app.captureCharFrame()).toContain("Sign in with Device Code")
@@ -406,7 +404,7 @@ test("settings delete one closed Safe and report a cancelled deletion", async ()
   const remove = async () => {
     await app.mockInput.pressKey("F2")
     await app.renderOnce()
-    for (let index = 0; index < 8; index += 1) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 9; index += 1) await app.mockInput.pressArrow("down")
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Remove this Safe")
     await app.mockInput.pressEnter()
@@ -611,7 +609,7 @@ test("a result line goes when the person moves to another page", async () => {
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("F2")
-    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 4; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await shown(app, "Apply automatic lock")
     await app.mockInput.pressTab()
@@ -669,7 +667,7 @@ test("a Safe closed by the automatic lock is named under the list", async () => 
 // W-225: six Safes do not fit the list of a small terminal.
 async function sixSafes() {
   const ids = Array.from({ length: 6 }, (_, index) => String(index + 1).repeat(32))
-  const fixture = nativePreview(() => {}, { sessions: ids, session_titles: Object.fromEntries(ids.map((id, index) => [id, `Safe number ${index + 1}`])), session_sizes: {} })
+  const fixture = nativePreview(() => {}, { sessions: ids, session_titles: Object.fromEntries(ids.map((id, index) => [id, `Safe number ${index + 1}`])), session_sizes: {}, safe_resources: null })
   await fixture.run(["unlock"])
   return { fixture, initial: await fixture.status() }
 }
@@ -778,8 +776,7 @@ test.each([["existing", 20], ["new", 20], ["existing", 18]] as const)("Choose an
       await app.mockInput.pressKey("n")
       await shown(app, "Safe name")
       await app.mockInput.typeText("Work")
-      await app.mockInput.pressEnter()
-      await app.mockInput.pressEnter()
+      for (let enter = 0; enter < 4; enter++) await app.mockInput.pressEnter()
     }
     await shown(app, "Choose an agent")
     for (const [index, start] of ["Official Codex.", "Open the official Claude", "Open the official OpenCode"].entries()) {
@@ -858,8 +855,7 @@ test.each([[60, 20], [80, 24]])("New Safe refuses a name in use in its form, bef
     expect(commands).toEqual([])
     // Case counts: the launcher creates "development" next to "Development".
     await app.mockInput.typeText("development")
-    await app.mockInput.pressEnter()
-    await app.mockInput.pressEnter()
+    for (let enter = 0; enter < 4; enter++) await app.mockInput.pressEnter()
     await shown(app, "Choose an agent")
     await app.mockInput.pressEnter()
     expect(commands).toEqual([["run", "--name", "development", "codex"]])
@@ -883,8 +879,7 @@ test("a name taken after the New Safe form is refused before the command, and th
     await app.mockInput.pressKey("n")
     await shown(app, "Safe name")
     await app.mockInput.typeText("Fresh")
-    await app.mockInput.pressEnter()
-    await app.mockInput.pressEnter()
+    for (let enter = 0; enter < 4; enter++) await app.mockInput.pressEnter()
     await shown(app, "Choose an agent")
     // Another terminal names a Safe "Fresh" while the agents are listed.
     current = { ...initial, session_titles: { ...initial.session_titles, [initial.sessions[1]!]: "Fresh" } }
@@ -965,5 +960,219 @@ test("a lock made elsewhere clears the result line of an earlier command", async
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Unlock Oblivion")
     expect(app.captureCharFrame()).not.toContain("(insufficient_space)")
+  } finally { await app.dispose() }
+})
+
+test("the status boundary accepts Safe RAM and CPUs, null while the archive is closed, and refuses invalid values", async () => {
+  const state = await nativePreview(() => {}).status()
+  const own = { memory_mib: 4096, cpus: 4 }
+  for (const accepted of [state, { ...state, safe_resources: null }, { ...state, safe_resources: undefined, session_resources: undefined }, { ...state, session_resources: { [state.sessions[0]!]: own } }]) {
+    expect(nativeStatus.safeParse(accepted).success).toBe(true)
+  }
+  for (const refused of [
+    { ...state, safe_resources: { default: { memory_mib: 0, cpus: 2 }, maximum: own } },
+    { ...state, safe_resources: { default: { memory_mib: 2048, cpus: 1.5 }, maximum: own } },
+    { ...state, safe_resources: { default: own } },
+    { ...state, session_resources: { [state.sessions[0]!]: { memory_mib: 4096, cpus: -1 } } },
+    { ...state, session_resources: { Research: own } },
+  ]) expect(nativeStatus.safeParse(refused).success).toBe(false)
+})
+
+// Replaces the text of the focused field, then presses Enter.
+async function retype(app: Awaited<ReturnType<typeof testRender>>, before: string, after: string) {
+  for (const _ of before) await app.mockInput.pressBackspace()
+  await app.mockInput.typeText(after)
+  await app.mockInput.pressEnter()
+}
+
+test.each([[80, 24], [160, 50]])("a new Safe sends --memory and --cpus only when its form changed them, and never for an existing Safe, at %ix%i", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    await app.mockInput.typeText("Work")
+    await app.mockInput.pressEnter()
+    await shown(app, "› RAM (MiB)")
+    await shown(app, "1024 to 13824 MiB · default 2048 MiB")
+    expect(app.captureCharFrame()).toContain("2048")
+    await app.mockInput.pressEnter()
+    await shown(app, "› CPUs")
+    await shown(app, "1 to 16 · default 2")
+    await app.mockInput.pressEnter()
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands).toEqual([["run", "--name", "Work", "codex"]])
+    // A value out of range keeps the form open and says what is allowed.
+    await app.mockInput.pressKey("n")
+    await shown(app, "Safe name")
+    await app.mockInput.typeText("Lab")
+    await app.mockInput.pressEnter()
+    await retype(app, "2048", "512")
+    await shown(app, "! Enter a RAM size from 1024 to 13824 MiB.")
+    await retype(app, "512", "2048")
+    await retype(app, "2", "17")
+    await shown(app, "! Enter a number of CPUs from 1 to 16.")
+    expect(app.captureCharFrame()).toContain("New Safe")
+    expect(commands).toHaveLength(1)
+    // Only CPUs changed: both values go, so the Safe has its own setting.
+    await retype(app, "17", "3")
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands.at(-1)).toEqual(["run", "--name", "Lab", "--memory", "2048", "--cpus", "3", "claude"])
+    await app.mockInput.pressEnter()
+    await shown(app, "Choose an agent")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands.at(-1)).toEqual(["run", "--safe", initial.sessions[0], "codex"])
+  } finally { await app.dispose() }
+})
+
+test("a RAM-only Safe, and an archive that reports no RAM and CPUs, offer no RAM and CPUs", async () => {
+  const ram = nativePreview(() => {})
+  await ram.run(["ephemeral"])
+  const commands: string[][] = []
+  const locked = await ram.status()
+  const app = await testRender(() => <SafeManager initial={locked} runtime={{ ...ram, run: async (args) => { commands.push(args); return ram.run(args) } }} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("n")
+    await shown(app, "Choose an agent")
+    expect(app.captureCharFrame()).not.toContain("RAM (MiB)")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands).toEqual([["run", "--ephemeral", "codex"]])
+  } finally { await app.dispose() }
+  const fixture = nativePreview(() => {}, { safe_resources: null })
+  await fixture.run(["unlock"])
+  const unlocked = await fixture.status()
+  const other = await testRender(() => <SafeManager initial={unlocked} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width: 80, height: 24, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await shown(other, "01234567 · 3.0 GiB · Unlock this Safe")
+    expect(other.captureCharFrame()).not.toContain("RAM")
+    await other.mockInput.pressKey("F2")
+    await shown(other, "Increase storage")
+    expect(other.captureCharFrame()).not.toContain("RAM and CPUs")
+    await other.mockInput.pressKey("F1")
+    await other.mockInput.pressKey("n")
+    await shown(other, "Safe name")
+    expect(other.captureCharFrame()).not.toContain("RAM (MiB)")
+    await other.mockInput.typeText("Work")
+    await other.mockInput.pressEnter()
+    await other.mockInput.pressEnter()
+    await shown(other, "Choose an agent")
+    await other.mockInput.pressEnter()
+    await shown(other, "Your Safes")
+    expect(commands.at(-1)).toEqual(["run", "--name", "Work", "codex"])
+  } finally { await other.dispose() }
+})
+
+test.each([[80, 24], [160, 50]])("RAM and CPUs in Settings saves the Safe's values and says when they apply at %ix%i", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const [research, development] = initial.sessions
+  await fixture.run(["safe", "open", development!])
+  const opened = await fixture.status()
+  const commands: string[][] = []
+  const app = await testRender(() => <SafeManager initial={opened} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  const open = async () => {
+    await app.mockInput.pressKey("F2")
+    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    await shown(app, "Choose how much memory and how many processors this Safe's VM gets. Changes apply the next time it opens.")
+    await app.mockInput.pressEnter()
+  }
+  try {
+    await shown(app, "01234567 · 3.0 GiB · 2.0 GiB RAM · 2 CPUs ·")
+    await open()
+    await shown(app, "Research · The change applies the next time it opens.")
+    for (const [typed, refusal] of [["1023", "! Enter a RAM size from 1024 to 13824 MiB."], ["13825", "! Enter a RAM size from 1024 to 13824 MiB."], ["8 GiB", "! Enter a RAM size from 1024 to 13824 MiB."]]) {
+      await retype(app, "2048", typed!)
+      await shown(app, refusal!)
+      await retype(app, typed!, "2048")
+      await app.mockInput.pressTab({ shift: true })
+    }
+    await retype(app, "2048", "8192")
+    for (const typed of ["0", "17"]) {
+      await retype(app, "2", typed)
+      await shown(app, "! Enter a number of CPUs from 1 to 16.")
+      await retype(app, typed, "2")
+      await app.mockInput.pressTab({ shift: true })
+    }
+    expect(commands).toEqual([])
+    await retype(app, "2", "6")
+    await app.mockInput.pressEnter()
+    await shown(app, "RAM and CPUs saved. They apply the next time the Safe opens.")
+    expect(commands).toEqual([["safe", "resources", research, "--memory", "8192", "--cpus", "6"]])
+    await shown(app, "01234567 · 3.0 GiB · 8.0 GiB RAM · 6 CPUs ·")
+    // An open Safe starts from its own setting and keeps it until it reopens.
+    await app.mockInput.pressArrow("down")
+    await open()
+    await shown(app, "Development is open. The change applies after you close and reopen it.")
+    expect(app.captureCharFrame()).toContain("4096")
+    await app.mockInput.pressTab()
+    await app.mockInput.pressTab()
+    await app.mockInput.pressEnter()
+    await shown(app, "RAM and CPUs saved. Close and reopen the Safe to use them.")
+    expect(commands.at(-1)).toEqual(["safe", "resources", development, "--memory", "4096", "--cpus", "4"])
+  } finally { await app.dispose() }
+})
+
+test.each([[60, 20], [80, 24]])("New Safe and RAM and CPUs keep every field, their actions and keys at %ix%i (W-225)", async (width, height) => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={fixture} />, { width, height, kittyKeyboard: true, exitOnCtrlC: false })
+  try {
+    await app.renderOnce()
+    for (const [open, labels, action] of [
+      [async () => { await app.mockInput.pressKey("n") }, ["Safe name", "RAM (MiB)", "CPUs"], "Choose agent Enter"],
+      [async () => { await app.mockInput.pressKey("F2"); for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down"); await app.mockInput.pressEnter() }, ["RAM (MiB)", "CPUs"], "Save Enter"],
+    ] as const) {
+      await open()
+      for (const [index, label] of labels.entries()) {
+        if (index) await app.mockInput.pressTab()
+        await shown(app, `› ${label}`)
+        const frame = app.captureCharFrame()
+        expect(frame).toMatch(/┌─+┐/)
+        for (const text of [action, "Cancel Esc", "Tab next · Shift+Tab previous · Enter continue"]) expect(frame).toContain(text)
+        expect(footer(frame)).toEndWith("Lock Oblivion Ctrl+Q")
+      }
+      await app.mockInput.pressEscape()
+      await app.mockInput.pressKey("F1")
+      await shown(app, "Your Safes")
+    }
+  } finally { await app.dispose() }
+})
+
+test("RAM and CPUs of a Safe deleted elsewhere says so and never moves to another Safe", async () => {
+  const fixture = nativePreview(() => {})
+  await fixture.run(["unlock"])
+  const initial = await fixture.status()
+  const commands: string[][] = []
+  const clock = new ManualClock()
+  const app = await testRender(() => <SafeManager initial={initial} runtime={{ ...fixture, run: async (args) => { commands.push(args); return fixture.run(args) } }} />, { width: 80, height: 24, clock, kittyKeyboard: true })
+  try {
+    await app.renderOnce()
+    await app.mockInput.pressKey("F2")
+    for (let index = 0; index < 3; index++) await app.mockInput.pressArrow("down")
+    await app.mockInput.pressEnter()
+    await shown(app, "Research · The change applies the next time it opens.")
+    await fixture.run(["safe", "delete", initial.sessions[0]])
+    clock.advance(5000)
+    await shown(app, "Safe 01234567 is not available")
+    expect(app.captureCharFrame()).not.toContain("RAM (MiB)")
+    await app.mockInput.pressEnter()
+    await shown(app, "Your Safes")
+    expect(commands).toEqual([])
   } finally { await app.dispose() }
 })

@@ -140,7 +140,7 @@ test.each([[80, 24], [160, 50]])("Settings can recover a password-fenced Safe wi
     expect(app.captureCharFrame()).not.toContain("Choose an agent")
     expect(commands).toHaveLength(0)
     await app.mockInput.pressKey("\x1bOQ")
-    for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 8; index++) await app.mockInput.pressArrow("down")
     await app.renderOnce()
     expect(app.captureCharFrame()).toContain("Change password")
     await app.mockInput.pressEnter()
@@ -290,7 +290,7 @@ test("a Safe that shares the password and is open is named, and C says to close 
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("\x1bOQ")
-    for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 8; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "Close qa-m-fam-g2 first: Safes that share this password must be closed to change it.")
     expect(app.captureCharFrame()).toContain("Open · must close")
@@ -315,7 +315,7 @@ test("c and C both open the review, and a declined CHANGE says nothing was chang
   try {
     await app.renderOnce()
     await app.mockInput.pressKey("\x1bOQ")
-    for (let index = 0; index < 7; index++) await app.mockInput.pressArrow("down")
+    for (let index = 0; index < 8; index++) await app.mockInput.pressArrow("down")
     await app.mockInput.pressEnter()
     await visible(app, "listed here (1)")
     await app.mockInput.pressKey("C", { shift: true })

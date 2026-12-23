@@ -3,11 +3,11 @@
 use crate::controller::{self, AppMode, Call, Result};
 use crate::run;
 use oblivion_wire::control::{valid_id, Operation};
-use oblivion_wire::{session_title, volume};
+use oblivion_wire::{safe_resources, session_title, volume};
 use std::io::Write;
 use zeroize::Zeroizing;
 
-const HELP: &str = "Use safe open NAME [--already-open], safe rename NAME NEW_NAME, safe grow NAME MIB, safe delete NAME, safe password NAME, or safe task status|review|start|retry|cancel NAME";
+const HELP: &str = "Use safe open NAME [--already-open], safe rename NAME NEW_NAME, safe grow NAME MIB, safe resources NAME [--memory MIB] [--cpus N], safe delete NAME, safe password NAME, or safe task status|review|start|retry|cancel NAME";
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct Command {
@@ -34,6 +34,12 @@ enum Action {
     Open { name: String, already_open: bool },
     Rename { name: String, title: String },
     Grow { name: String, mib: u64 },
+    /// Without a value, says the Safe's RAM and CPUs.
+    Resources {
+        name: String,
+        memory_mib: Option<u32>,
+        cpus: Option<u8>,
+    },
     Delete { name: String },
 }
 
@@ -50,6 +56,17 @@ impl Action {
                 volume::size(*mib).map_err(|_| {
                     "Choose the new size in MiB, from 128 to 1048576."
                 })?;
+            }
+            Self::Resources { name, memory_mib, cpus } => {
+                session_title::validate(name)?;
+                if memory_mib.is_some_and(|mib| {
+                    !(safe_resources::MIN_MEMORY_MIB..=safe_resources::MAX_MEMORY_MIB).contains(&mib)
+                }) {
+                    return Err("Choose the Safe's RAM in MiB, from 1024 to 32768.".into());
+                }
+                if cpus.is_some_and(|cpus| !(1..=safe_resources::MAX_CPUS).contains(&cpus)) {
+                    return Err("Choose from 1 to 16 CPUs for the Safe.".into());
+                }
             }
         }
         Ok(())
@@ -77,6 +94,21 @@ pub fn parse(args: &[String]) -> Result<Command> {
                 .parse()
                 .map_err(|_| "Storage size must be a number in MiB")?,
         },
+        [action, name, options @ ..] if action == "resources" => {
+            let (mut memory_mib, mut cpus) = (None, None);
+            for pair in options.chunks(2) {
+                match pair {
+                    [flag, value] if flag == "--memory" && memory_mib.is_none() => {
+                        memory_mib = Some(value.parse().map_err(|_| "--memory takes the Safe's RAM in MiB, such as 4096")?);
+                    }
+                    [flag, value] if flag == "--cpus" && cpus.is_none() => {
+                        cpus = Some(value.parse().map_err(|_| "--cpus takes the Safe's number of CPUs, such as 4")?);
+                    }
+                    _ => return Err(HELP.into()),
+                }
+            }
+            Action::Resources { name: name.clone(), memory_mib, cpus }
+        }
         _ => return Err(HELP.into()),
     };
     command.validate()?;
@@ -117,13 +149,14 @@ pub fn execute<R: run::Runtime>(
         Action::Open { name, .. }
         | Action::Rename { name, .. }
         | Action::Grow { name, .. }
+        | Action::Resources { name, .. }
         | Action::Delete { name } => name,
     };
     let id = state.safe(name)?;
     if !valid_id(&id) {
         return Err("invalid_safe_id".into());
     }
-    if !matches!(command.action, Action::Rename { .. }) {
+    if !matches!(command.action, Action::Rename { .. } | Action::Resources { .. }) {
         state.require_no_password_recovery(&id)?;
     }
     let active = state
@@ -196,6 +229,60 @@ pub fn execute<R: run::Runtime>(
                 secret: &serde_json::to_vec(&rename)?,
             })?;
             writeln!(diagnostics, "Safe {before} renamed to {after}.")?;
+            Ok(0)
+        }
+        Action::Resources { memory_mib, cpus, .. } => {
+            let limits = state
+                .safe_resources
+                .ok_or("Unlock Oblivion before choosing a Safe's RAM and CPUs")?;
+            let own = state.session_resources.get(&id).copied();
+            let current = own.unwrap_or(limits.default);
+            let shown = state.shown_name(&id);
+            if memory_mib.is_none() && cpus.is_none() {
+                writeln!(
+                    diagnostics,
+                    "Safe {shown}: {} MiB of RAM and {} CPUs{}. This computer can give one Safe up to {} MiB and {} CPUs.",
+                    current.memory_mib,
+                    current.cpus,
+                    if own.is_some() { "" } else { ", the default" },
+                    limits.maximum.memory_mib,
+                    limits.maximum.cpus
+                )?;
+                return Ok(0);
+            }
+            if state.app_mode != AppMode::Persistent || !state.sessions.contains(&id) {
+                return Err("Only a saved Safe keeps its own RAM and CPUs, while Oblivion is unlocked normally. A RAM-only Safe gets the default. Nothing was changed.".into());
+            }
+            let resources = safe_resources::Resources {
+                memory_mib: memory_mib.unwrap_or(current.memory_mib),
+                cpus: cpus.unwrap_or(current.cpus),
+            };
+            if !resources.fits(&limits.maximum) {
+                return Err(format!(
+                    "This computer can give one Safe up to {} MiB of RAM and {} CPUs. Nothing was changed. (safe_resources_too_large)",
+                    limits.maximum.memory_mib, limits.maximum.cpus
+                )
+                .into());
+            }
+            let change = safe_resources::Change { id: id.clone(), resources };
+            runtime.request(Call {
+                operation: Operation::SafeResources,
+                slot: None,
+                session: None,
+                expected_session: None,
+                secret: &serde_json::to_vec(&change)?,
+            })?;
+            writeln!(
+                diagnostics,
+                "Safe {shown} gets {} MiB of RAM and {} CPUs from the next time it opens.{}",
+                resources.memory_mib,
+                resources.cpus,
+                if active.is_some() {
+                    format!(" It is open now: close it with oblivion close {shown} and open it again.")
+                } else {
+                    String::new()
+                }
+            )?;
             Ok(0)
         }
         Action::Delete { .. } => {

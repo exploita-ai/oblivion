@@ -858,3 +858,55 @@ fn a_new_safe_without_room_is_refused_before_its_password() {
     assert!(!runtime.events.iter().any(|event| event.starts_with("new-password")));
     assert!(runtime.sent.iter().all(|sent| sent.operation != Operation::CreatePrepareAgent));
 }
+
+#[test]
+fn a_new_safe_gets_its_own_resources_before_its_vm_starts_and_too_many_create_nothing() {
+    let mut opened = state("persistent");
+    opened["safe_resources"] = json!({
+        "default": {"memory_mib": 2048, "cpus": 2},
+        "maximum": {"memory_mib": 13824, "cpus": 16}
+    });
+    let mut runtime = Runtime::new(vec![
+        status(&opened),
+        status(&opened),
+        response(Operation::CreatePrepareAgent, format!("{CREATED}\n")),
+        response(Operation::RenameSession, ""),
+        response(Operation::SafeResources, ""),
+        response(Operation::StartAgent, ""),
+    ]);
+    run::execute(
+        &mut runtime,
+        options(&["--name", "Research", "--memory", "6144", "codex"]),
+        run::Context::default(),
+    )
+    .unwrap();
+    runtime.finished();
+    let sized = runtime
+        .sent
+        .iter()
+        .find(|sent| sent.operation == Operation::SafeResources)
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&sized.body).unwrap(),
+        json!({"id": CREATED, "resources": {"memory_mib": 6144, "cpus": 2}})
+    );
+    assert_eq!((sized.slot, sized.expected.as_deref()), (Some(0), Some(CREATED)));
+    let mut runtime = Runtime::new(vec![status(&opened), status(&opened)]);
+    assert_eq!(
+        run::execute(
+            &mut runtime,
+            options(&["--name", "Research", "--memory", "16384", "codex"]),
+            run::Context::default(),
+        )
+        .unwrap_err()
+        .to_string(),
+        "This computer can give one Safe up to 13824 MiB of RAM and 16 CPUs. Nothing was created. (safe_resources_too_large)"
+    );
+    runtime.finished();
+    assert!(runtime.events.is_empty(), "no password is asked: {:?}", runtime.events);
+    let parse = |values: &[&str]| run::parse(&values.iter().map(|value| (*value).into()).collect::<Vec<String>>()).err();
+    assert!(parse(&["--memory", "4096", "codex"]).is_some());
+    assert!(parse(&["--safe", "GB", "--cpus", "4", "codex"]).is_some());
+    assert!(parse(&["--name", "Research", "--cpus", "17", "codex"]).is_some());
+    assert!(parse(&["--name", "Research", "--memory", "512", "codex"]).is_some());
+}

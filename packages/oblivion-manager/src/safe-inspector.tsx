@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js"
 import { Menu } from "./menu"
-import { capacity, type NativeStatus } from "./native-control"
+import { capacity, resourceSummary, type NativeStatus } from "./native-control"
 
 export function requestedAgentName(agent: NativeStatus["agent_safes"][number]["agent"]) {
   return agent === "codex" ? "Codex" : agent === "claude" ? "Claude Code" : "OpenCode 2"
@@ -29,5 +29,6 @@ export function SafeInspector(props: { state: NativeStatus; id: string; blocked?
     `Parent · ${parent() ? `${title(parent()!)} (${parent()!.slice(0, 8)})` : "No parent recorded"}`,
     record() ? `Agent-created · Requested client: ${requestedAgentName(record()!.agent)}` : "Origin · No local agent-creation record",
     ...(record() ? [`Creation record · ${record()!.state} (not the current process state)`] : []),
+    ...(props.state.safe_resources ? [`VM · ${resourceSummary(props.state.session_resources?.[props.id] ?? props.state.safe_resources.default)}${props.state.session_resources?.[props.id] ? "" : " (default)"}`] : []),
   ].join("\n")} items={items()} selected={selected()} change={setSelected} focused choose={(index) => { const item = items()[index]; if (item && !item.disabled) item.run() }} back={props.back} />
 }

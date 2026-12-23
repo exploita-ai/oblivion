@@ -10,6 +10,7 @@ mod gateway;
 mod gateway_pool;
 #[cfg(target_os = "linux")]
 mod safe_access_store;
+mod safe_resources_store;
 #[cfg(target_os = "linux")]
 mod ipc;
 #[cfg(target_os = "linux")]

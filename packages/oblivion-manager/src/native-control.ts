@@ -6,6 +6,8 @@ import type { NativeUsbClient } from "./native-usb"
 import type { AgentEvent } from "./native-agent"
 import { launcherError } from "./launcher-error"
 
+// RAM in MiB and processors of a Safe's VM.
+const resources = z.object({ memory_mib: z.number().int().positive(), cpus: z.number().int().positive() })
 const opening = z.object({ slot: z.number().int().min(0).max(31), safe_id: z.string().regex(/^[a-f0-9]{32}$/), nonce: z.string().regex(/^[a-f0-9]{32}$/) })
 export const nativeActivity = z.object({ host: z.string().regex(/^[a-f0-9]{32}$/), safe: opening.nullable() })
 export const idleLock = z.object({
@@ -42,6 +44,11 @@ export const nativeStatus = z.object({
     recovery_required: z.boolean(),
   })),
   session_sizes: z.record(z.string(), z.number()).optional(),
+  // What a Safe's VM gets when it opens: the default and the most this
+  // computer allows. Null while the archive is closed.
+  safe_resources: z.object({ default: resources, maximum: resources }).nullable().optional(),
+  // Only the Safes with a setting of their own; any other uses the default.
+  session_resources: z.record(z.string().regex(/^[a-f0-9]{32}$/), resources).optional(),
   available_bytes: z.number().nullable().optional(),
   ephemeral_session_bytes: z.number().nonnegative().optional(),
   system: z.object({ os: z.string(), architecture: z.string(), cpu: z.string(), cores: z.number(), memory_total: z.number(), memory_available: z.number() }).optional(),
@@ -106,6 +113,10 @@ export function capacity(bytes: number) {
   return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GiB` : `${Math.floor(bytes / 1024 ** 2)} MiB`
 }
 
+export function resourceSummary(value: z.infer<typeof resources>) {
+  return `${capacity(value.memory_mib * 1024 ** 2)} RAM · ${value.cpus} ${value.cpus === 1 ? "CPU" : "CPUs"}`
+}
+
 export function nativeLauncher() {
   return process.env.OBLIVION_LAUNCHER ?? managerLauncherPath(process.execPath, systemManagerTarget())
 }
@@ -166,7 +177,7 @@ export function stoppedStatus(last: NativeStatus, needs?: StoppedNeed): NativeSt
     backing_recovery_required: last.backing_recovery_required || needs === "repair" || needs === "recover-then-repair",
     idle_lock: { ...last.idle_lock, host: null, safes: [] },
     family_password_pending: [], sessions: [], safe_parents: [], agent_safes: [], session_titles: {}, open_sessions: [],
-    session_sizes: undefined, network_status: undefined, egress: undefined, network_policy: undefined,
+    session_sizes: undefined, safe_resources: null, session_resources: undefined, network_status: undefined, egress: undefined, network_policy: undefined,
   }
 }
 
@@ -260,6 +271,8 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
     agent_safes: [],
     session_titles: { [ids[0]]: "Research", [ids[1]]: "Development" },
     open_sessions: [], session_sizes: { [ids[0]]: 3 * 1024 ** 3, [ids[1]]: 1024 ** 3 },
+    safe_resources: { default: { memory_mib: 2048, cpus: 2 }, maximum: { memory_mib: 13824, cpus: 16 } },
+    session_resources: { [ids[1]]: { memory_mib: 4096, cpus: 4 } },
     available_bytes: 12 * 1024 ** 3,
     ...initial,
   }
@@ -379,6 +392,8 @@ export function nativePreview(exit: () => void, initial: Partial<NativeStatus> =
       if (args[0] === "lock") current = { ...current, app_open: false, app_mode: "locked", general_open: false, general_readonly: false, open_sessions: [], idle_lock: { ...current.idle_lock, writable: false, host: null, safes: [] } }
       if (args[0] === "close") current = { ...current, open_sessions: current.open_sessions.filter((safe) => safe.id !== args[1]), idle_lock: { ...current.idle_lock, safes: current.idle_lock.safes.filter((safe) => safe.opening.safe_id !== args[1]) } }
       if (args[0] === "settings" && args[1] === "idle") current = { ...current, idle_lock: { ...current.idle_lock, storage: current.app_mode === "persistent" ? "saved-encrypted" : "ram-only", preferences: { version: 1, safe_minutes: Number(args[args.indexOf("--safe-minutes") + 1]), host_minutes: Number(args[args.indexOf("--host-minutes") + 1]) } } }
+      if (args[0] === "safe" && args[1] === "resources") current = { ...current, session_resources: { ...current.session_resources,
+        [args[2]]: { memory_mib: Number(args[args.indexOf("--memory") + 1]), cpus: Number(args[args.indexOf("--cpus") + 1]) } } }
       if (args[0] === "safe" && args[1] === "delete") current = { ...current, sessions: current.sessions.filter((id) => id !== args[2]) }
       if (args[0] === "safe" && args[1] === "open" && !current.open_sessions.some((opened) => opened.id === args[2])) current = { ...current, open_sessions: [...current.open_sessions, { slot: current.open_sessions.length, id: args[2], mode: "documents", recovery_required: false }], idle_lock: { ...current.idle_lock, safes: [...current.idle_lock.safes, { opening: { slot: current.open_sessions.length, safe_id: args[2], nonce: "d".repeat(32) }, remaining_seconds: 900, closing: false }] } }
       return 0

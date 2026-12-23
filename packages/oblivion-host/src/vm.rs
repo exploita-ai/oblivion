@@ -1,3 +1,4 @@
+use oblivion_host::safe_resources::Resources;
 use oblivion_host::scope;
 use crate::storage::{Error, Result, require};
 use oblivion_host::channel::{self, Channel};
@@ -205,6 +206,29 @@ pub struct Config {
 
 impl Config {
     pub fn reservation_mib(&self) -> u64 { u64::from(self.memory_mib) + 128 }
+
+    /// What a Safe gets without its own choice.
+    pub fn resources(&self) -> Resources {
+        Resources { memory_mib: self.memory_mib, cpus: self.cpus }
+    }
+
+    /// A saved Safe's own RAM and processors, up to what this controller can
+    /// give one Safe now. Every other VM, and every other Safe, gets the image's.
+    fn size(&self, role: Role) -> Result<Resources> {
+        let default = self.resources();
+        if !matches!(role, Role::Session) {
+            return Ok(default);
+        }
+        let Some(own) = crate::safe_resources_store::starting()? else {
+            return Ok(default);
+        };
+        let maximum = crate::safe_resources_store::limits(default)?.maximum;
+        Ok(Resources {
+            memory_mib: own.memory_mib.min(maximum.memory_mib),
+            cpus: own.cpus.min(maximum.cpus),
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         require(
             (256..=32768).contains(&self.memory_mib),
@@ -348,7 +372,7 @@ impl Config {
                 let target = if native {
                     0
                 } else {
-                    self.dynamic_memory.documents_target_mib(self.memory_mib)
+                    self.dynamic_memory.documents_target_mib(self.size(Role::Session)?.memory_mib)
                 };
                 self.apply_balloon(target);
                 Ok(())
@@ -404,6 +428,7 @@ impl Config {
     }
 
     fn launch(&self, role: Role, network: bool, documents: bool, resize: bool, native: bool, share: bool, live_export: bool) -> Result<()> {
+        let size = self.size(role)?;
         // A Safe that runs agents reads the desktop's copy of the clients that
         // Oblivion may not ship. It holds public packages only, so every Safe
         // may read it and none may write it. Each Safe checks the SHA-512.
@@ -498,7 +523,7 @@ impl Config {
             "SendSIGKILL=yes".to_owned(),
             "Restart=no".to_owned(),
             "TasksMax=256".to_owned(),
-            format!("MemoryMax={}M", self.memory_mib + 512),
+            format!("MemoryMax={}M", size.memory_mib + 512),
             "MemorySwapMax=0".to_owned(),
         ];
         args.extend(
@@ -641,7 +666,7 @@ impl Config {
         args.extend([
             binary.to_owned(), "-machine".to_owned(), format!("{machine},dump-guest-core=off,mem-merge=off"),
             "-accel".to_owned(), accelerator.to_owned(), "-cpu".to_owned(), cpu.to_owned(),
-            "-m".to_owned(), self.memory_mib.to_string(), "-smp".to_owned(), self.cpus.to_string(),
+            "-m".to_owned(), size.memory_mib.to_string(), "-smp".to_owned(), size.cpus.to_string(),
             "-nodefaults".to_owned(), "-no-reboot".to_owned(), "-display".to_owned(), "none".to_owned(),
             "-monitor".to_owned(), "none".to_owned(), "-nic".to_owned(), "none".to_owned(),
             "-object".to_owned(), "rng-random,filename=/dev/urandom,id=rng".to_owned(),

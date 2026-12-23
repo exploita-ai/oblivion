@@ -693,6 +693,9 @@ struct Status {
     session_bytes: u64,
     ephemeral_session_bytes: u64,
     session_sizes: std::collections::BTreeMap<String, u64>,
+    /// Absent while locked. A Safe missing from session_resources gets the default.
+    safe_resources: Option<oblivion_host::safe_resources::Limits>,
+    session_resources: std::collections::BTreeMap<String, oblivion_host::safe_resources::Resources>,
     pending_growth: Vec<String>,
     family_password_pending: Vec<String>,
     vm_state: Option<String>,
@@ -752,7 +755,7 @@ fn share_slot_allows_operation(op: &str, mode: MountMode) -> bool {
         | "idle-check" | "shutdown-idle" | "shutdown-runtime")
         // A persistent title is catalog metadata, not a write through this
         // slot's maintenance VM. Temporary titles still belong to its opening.
-        || op == "rename-session" && mode == MountMode::ReadWrite
+        || matches!(op, "rename-session" | "safe-resources") && mode == MountMode::ReadWrite
 }
 
 /// Operations whose only argument is the Safe, or the transaction, they act on.
@@ -903,7 +906,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
         crate::ipc::require_tool_owner()?;
     }
     if session_info()?.is_some_and(|entry| entry.1 == "share") {
-        let mode = if op == "rename-session" { mount_mode()? } else { MountMode::Closed };
+        let mode = if matches!(op, "rename-session" | "safe-resources") { mount_mode()? } else { MountMode::Closed };
         require(share_slot_allows_operation(op, mode), "safe_maintenance_active")?;
     }
     // A broken transfer record must not prevent teardown from revoking the
@@ -952,6 +955,7 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             | "create"
             | "safe-child-create"
             | "rename-session"
+            | "safe-resources"
             | "session-storage"
             | "delete-session"
             | "open"
@@ -1435,6 +1439,27 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
             }
             trusted_file(&persistent_safe_path(&command.id)?)?;
             write_session_title(&command.id, &command.title)
+        }
+        // Catalog metadata like a title: the Safe's VM reads it when it next
+        // starts, so an open Safe keeps running with what it started with.
+        "safe-resources" => {
+            let change: oblivion_host::safe_resources::Change =
+                serde_json::from_slice(&password(false)?)
+                    .map_err(|_| Error("invalid_safe_resources"))?;
+            validate_id(&change.id)?;
+            change.resources.validate().map_err(Error)?;
+            require(mount_mode()? == MountMode::ReadWrite, "general_not_writable")?;
+            trusted_file(&persistent_safe_path(&change.id)?)?;
+            let vm = config.vm.as_ref().ok_or(Error("vm_not_configured"))?;
+            require(
+                change.resources.fits(&crate::safe_resources_store::limits(vm.resources())?.maximum),
+                "safe_resources_too_large",
+            )?;
+            // The default itself is no choice: the Safe follows it again.
+            if change.resources == vm.resources() {
+                return crate::safe_resources_store::clear(&change.id);
+            }
+            crate::safe_resources_store::write(&change.id, change.resources)
         }
         "enter-documents" | "enter-documents-ephemeral" | "prepare-agent" | "prepare-agent-ephemeral" => {
             let vm = config.vm.as_ref().ok_or(Error("vm_not_configured"))?;
@@ -1964,6 +1989,24 @@ fn execute(args: Vec<String>, expected: Option<&str>) -> Result<()> {
                             .map_err(|_| Error("image_check_failed"))?
                             .len();
                             Ok((id, bytes))
+                        })
+                        .collect::<Result<_>>()?
+                } else {
+                    Default::default()
+                },
+                safe_resources: match &config.vm {
+                    Some(vm) if mode != MountMode::Closed => {
+                        Some(crate::safe_resources_store::limits(vm.resources())?)
+                    }
+                    _ => None,
+                },
+                session_resources: if mode == MountMode::ReadWrite {
+                    sessions(".luks")?
+                        .into_iter()
+                        .filter_map(|id| {
+                            crate::safe_resources_store::read(&id)
+                                .map(|own| own.map(|own| (id, own)))
+                                .transpose()
                         })
                         .collect::<Result<_>>()?
                 } else {
@@ -6227,10 +6270,12 @@ mod share_metadata_tests {
     use super::*;
 
     #[test]
-    fn share_maintenance_allows_only_persistent_catalog_rename_without_guest_access() {
+    fn share_maintenance_allows_only_persistent_catalog_changes_without_guest_access() {
         assert!(share_slot_allows_operation("rename-session", MountMode::ReadWrite));
+        assert!(share_slot_allows_operation("safe-resources", MountMode::ReadWrite));
         for mode in [MountMode::ReadOnly, MountMode::RamOnly, MountMode::Closed] {
             assert!(!share_slot_allows_operation("rename-session", mode));
+            assert!(!share_slot_allows_operation("safe-resources", mode));
             assert!(share_slot_allows_operation("close", mode));
             assert!(share_slot_allows_operation("status", mode));
         }

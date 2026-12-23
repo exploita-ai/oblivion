@@ -14,6 +14,7 @@ pub mod live_media;
 pub mod managed;
 pub mod runtime_auth;
 pub mod runtime_storage;
+pub mod safe_resources;
 pub mod session_title;
 pub mod slot;
 pub mod terminal_guard;

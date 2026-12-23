@@ -431,11 +431,15 @@ pub fn execute<R: Runtime>(
     }
     let slot = free_slot(runtime, &state)?;
     let created = existing.is_none() && !options.ephemeral && state.app_mode == AppMode::Persistent;
+    if !created && (options.memory_mib.is_some() || options.cpus.is_some()) {
+        return Err("A RAM-only Safe gets the default RAM and CPUs. Unlock Oblivion normally to create a saved Safe with its own. Nothing was created.".into());
+    }
     let (slot, id) = if let Some(id) = existing {
         (open_existing_for(runtime, &state, slot, &id, true)?, id)
     } else {
         let (operation, secret) = if created {
             state.require_room_for_new_safe()?;
+            new_safe_resources(&state, &options)?;
             (
                 Operation::CreatePrepareAgent,
                 runtime.new_password("New Safe password")?,
@@ -484,6 +488,10 @@ pub fn execute<R: Runtime>(
                 Operation::RenameSession,
                 &serde_json::to_vec(&rename)?,
             )?;
+            if let Some(resources) = new_safe_resources(&state, &options)? {
+                let change = oblivion_wire::safe_resources::Change { id: id.clone(), resources };
+                safe_call(runtime, slot, &id, Operation::SafeResources, &serde_json::to_vec(&change)?)?;
+            }
             runtime.notice(Notice::SafeCreated {
                 id: &id,
                 title: &rename.title,
@@ -648,6 +656,32 @@ fn safe_call<R: Runtime>(
         expected_session: Some(id),
         secret,
     })
+}
+
+/// A new Safe's own RAM and CPUs, the default for the one not chosen. Said
+/// before its password is asked: the controller checks the same limits.
+fn new_safe_resources<S, T>(
+    state: &State<S>,
+    options: &Options<T>,
+) -> Result<Option<oblivion_wire::safe_resources::Resources>> {
+    if options.memory_mib.is_none() && options.cpus.is_none() {
+        return Ok(None);
+    }
+    let limits = state
+        .safe_resources
+        .ok_or("Unlock Oblivion before choosing a new Safe's RAM and CPUs")?;
+    let resources = oblivion_wire::safe_resources::Resources {
+        memory_mib: options.memory_mib.unwrap_or(limits.default.memory_mib),
+        cpus: options.cpus.unwrap_or(limits.default.cpus),
+    };
+    if !resources.fits(&limits.maximum) {
+        return Err(format!(
+            "This computer can give one Safe up to {} MiB of RAM and {} CPUs. Nothing was created. (safe_resources_too_large)",
+            limits.maximum.memory_mib, limits.maximum.cpus
+        )
+        .into());
+    }
+    Ok(Some(resources))
 }
 
 fn require_id(id: &str) -> Result<()> {

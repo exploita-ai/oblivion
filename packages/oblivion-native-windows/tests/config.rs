@@ -403,3 +403,11 @@ fn controller_takes_half_of_free_memory_from_6_to_12_gib() {
     assert_eq!(start_memory(6144, 16384, 7000), 6144);
     assert_eq!(start_memory(6144, 8192, 1000), 6144);
 }
+
+#[test]
+fn controller_takes_every_processor_from_the_stored_count_to_16() {
+    use oblivion_native_windows::config::start_cpus;
+    assert_eq!(start_cpus(4, 2), 4);
+    assert_eq!(start_cpus(4, 12), 12);
+    assert_eq!(start_cpus(4, 64), 16);
+}

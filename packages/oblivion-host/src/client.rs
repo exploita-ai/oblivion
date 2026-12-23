@@ -51,6 +51,7 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
             | "unlock-read-only"
             | "create"
             | "rename-session"
+            | "safe-resources"
             | "debug"
             | "open"
             | "open-documents"

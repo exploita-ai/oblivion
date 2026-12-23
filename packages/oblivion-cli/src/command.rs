@@ -402,6 +402,8 @@ Safe management
   oblivion safe open SAFE --already-open  Keep an open Safe open without prompting
   oblivion safe rename SAFE NAME   Change its title
   oblivion safe grow SAFE MIB      Increase a Safe's capacity (open or closed)
+  oblivion safe resources SAFE [--memory MIB] [--cpus N]
+                                   Show or change a Safe's RAM and CPUs
   oblivion safe delete SAFE        Delete a closed Safe for good
   oblivion safe password SAFE [--confirmed-plan SHA]
   oblivion safe password preview SAFE --json
@@ -524,6 +526,7 @@ Saved SOCKS5 profiles
 Run options (before the agent)
   --safe NAME                      Open or reuse an existing Safe
   --name NAME                      Create a new named Safe
+  --memory MIB, --cpus N           Give a new Safe (--name) its own RAM and CPUs
   --ephemeral                      Create a RAM-only Safe
   --tor                            Route through Tor
   -x, --proxy socks5h://[USER@]HOST:PORT

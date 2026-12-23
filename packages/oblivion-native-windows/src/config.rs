@@ -53,6 +53,13 @@ pub fn start_memory(stored_mib: u64, total_mib: u64, available_mib: u64) -> u64 
         .max(stored_mib)
 }
 
+/// Processors for the controller at this start: every processor of this
+/// computer, from the stored count to 16, so that one Safe can be given as
+/// many. Unlike memory, Hyper-V reserves none of them for an idle VM.
+pub fn start_cpus(stored: u8, processors: usize) -> u8 {
+    u8::try_from(processors.min(16)).unwrap_or(16).max(stored)
+}
+
 impl RuntimeConfig {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > CONFIG_LIMIT {

@@ -282,6 +282,9 @@ fn run_with_data(
     config.memory_mi_b = host_memory()
         .map(|(total, available)| config::start_memory(config.memory_mi_b, total, available))
         .unwrap_or(config.memory_mi_b);
+    config.cpu_count = std::thread::available_parallelism()
+        .map(|processors| config::start_cpus(config.cpu_count, processors.get()))
+        .unwrap_or(config.cpu_count);
     if !available(&hcs::capabilities()?) {
         return Err(Error("hcs_nested_virtualization_required"));
     }

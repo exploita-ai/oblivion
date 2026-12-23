@@ -68,6 +68,12 @@ pub struct State<S> {
     /// The size of a new Safe.
     #[serde(default)]
     pub session_bytes: u64,
+    /// A Safe's default and largest RAM and CPUs, while Oblivion is open.
+    #[serde(default)]
+    pub safe_resources: Option<oblivion_wire::safe_resources::Limits>,
+    /// Saved Safes with their own RAM and CPUs; any other gets the default.
+    #[serde(default)]
+    pub session_resources: BTreeMap<String, oblivion_wire::safe_resources::Resources>,
 }
 
 impl<S> State<S> {

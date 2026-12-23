@@ -35,5 +35,5 @@ pub mod volume;
 pub mod remote_control;
 pub mod scope;
 pub mod safe_admin;
-pub use oblivion_wire::{managed, child_task};
+pub use oblivion_wire::{managed, child_task, safe_resources};
 pub mod delegation;

@@ -936,6 +936,7 @@ fn change_bundle(
             }
         };
         settings.memory_mi_b = runtime_memory(physical_memory()?);
+        settings.cpu_count = runtime_cpus(std::thread::available_parallelism()?.get());
         settings.kernel = assets.join("kernel");
         settings.initrd = assets.join("initrd");
         settings.disks[0].path = assets.join("controller.iso");
@@ -1023,6 +1024,12 @@ fn runtime_memory(physical_mib: u64) -> u64 {
     } else {
         (physical_mib / 2).clamp(6144, 12288)
     }
+}
+
+/// Every processor of the computer, from 4 to 16, so that one Safe can be
+/// given as many. A Safe gets the image's two unless it was given more.
+fn runtime_cpus(processors: usize) -> u8 {
+    processors.clamp(4, 16) as u8
 }
 
 fn physical_memory() -> Result<u64> {
@@ -3271,6 +3278,14 @@ mod tests {
         assert_eq!(runtime_memory(24 * 1024), 16384);
         assert_eq!(runtime_memory(128 * 1024), 16384);
         assert!(physical_memory().unwrap() > 1024);
+    }
+
+    #[test]
+    fn the_runtime_takes_every_processor_within_fixed_bounds() {
+        assert_eq!(runtime_cpus(2), 4);
+        assert_eq!(runtime_cpus(8), 8);
+        assert_eq!(runtime_cpus(16), 16);
+        assert_eq!(runtime_cpus(64), 16);
     }
 
     #[test]

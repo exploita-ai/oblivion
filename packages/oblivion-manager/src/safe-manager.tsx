@@ -6,7 +6,7 @@ import { BusyModal } from "./busy-modal"
 import { Menu, type MenuItem } from "./menu"
 import { FormView } from "./form"
 import { palette, theme } from "./theme"
-import { capacity, nativeStatus, RuntimeStopped, stoppedStatus, type NativeOverlay, type NativeRuntime, type NativeStatus, type StoppedNeed } from "./native-control"
+import { capacity, nativeStatus, resourceSummary, RuntimeStopped, stoppedStatus, type NativeOverlay, type NativeRuntime, type NativeStatus, type StoppedNeed } from "./native-control"
 import { NativeNetwork, NativeNetworkIndicator, NativeSystem, scopedNetworkObservation, type NetworkObservation } from "./native-network"
 import { NativeFiles } from "./native-files"
 import { createFileTransfers } from "./native-file-transfers"
@@ -74,7 +74,7 @@ const stoppedNeedingCommand: Record<StoppedNeed, string> = {
 }
 // Pages opened for one Safe. They keep that Safe by its ID: when it leaves the
 // catalog they say so, and never move to another Safe.
-const targetPages = ["inspect", "task", "network", "files", "rename", "grow", "password", "backups"]
+const targetPages = ["inspect", "task", "network", "files", "rename", "grow", "resources", "password", "backups"]
 
 export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeStatus; initialReceived?: number; initialError?: string; preview?: boolean; overlay?: NativeOverlay; liveStorage?: "persistent" | "ephemeral" }) {
   const size = useTerminalDimensions()
@@ -88,7 +88,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   const [agentStartup, setAgentStartup] = createSignal<AgentStartup>()
   const [selected, setSelected] = createSignal(0)
   const [area, setArea] = createSignal<"list" | "actions">("list")
-  const [page, setPage] = createSignal<"safes" | "name" | "agents" | "lock" | "settings" | "system" | "network" | "files" | "rename" | "grow" | "idle" | "storage" | "share" | "imports" | "backups" | "password" | "inspect" | "task">(props.overlay?.page ?? "safes")
+  const [page, setPage] = createSignal<"safes" | "name" | "agents" | "lock" | "settings" | "system" | "network" | "files" | "rename" | "grow" | "resources" | "idle" | "storage" | "share" | "imports" | "backups" | "password" | "inspect" | "task">(props.overlay?.page ?? "safes")
   const [sharing, setSharing] = createSignal<ShareSelection>()
   const [storageReview, setStorageReview] = createSignal<StorageReview>()
   const [context, setContext] = createSignal<string | undefined>(props.overlay?.safe)
@@ -97,6 +97,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   const [hostReceived, setHostReceived] = createSignal(props.initial ? props.initialReceived ?? performance.now() : 0)
   const [target, setTarget] = createSignal<string>()
   const [safeName, setSafeName] = createSignal<string>()
+  // The --memory and --cpus of a new named Safe, when its form changed them.
+  const [newResources, setNewResources] = createSignal<string[]>([])
   const [ephemeral, setEphemeral] = createSignal(false)
   const [quitAfterLock, setQuitAfterLock] = createSignal(false)
   // Why the last lock asked for on the lock page did not happen.
@@ -155,6 +157,19 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       : mib !== undefined && (opened ? Number(value) < mib : Number(value) <= mib)
         ? opened ? `Choose at least ${mib} MiB: a Safe can only grow.` : `Choose more than ${mib} MiB: a Safe can only grow.`
       : undefined
+  }
+  // The RAM and processors of a Safe's VM, from 1024 MiB and one processor
+  // to the most the controller allows on this computer. Called only while
+  // the archive reports them.
+  const resourceFields = (current: { memory_mib: number; cpus: number }) => {
+    const limits = state()!.safe_resources!
+    const within = (value: string, minimum: number, maximum: number) => /^\d+$/.test(value) && Number(value) >= minimum && Number(value) <= maximum
+    return [
+      { id: "memory", label: "RAM (MiB)", value: String(current.memory_mib), description: `1024 to ${limits.maximum.memory_mib} MiB · default ${limits.default.memory_mib} MiB`,
+        validate: (value: string) => within(value, 1024, limits.maximum.memory_mib) ? undefined : `Enter a RAM size from 1024 to ${limits.maximum.memory_mib} MiB.` },
+      { id: "cpus", label: "CPUs", value: String(current.cpus), description: `1 to ${limits.maximum.cpus} · default ${limits.default.cpus}`,
+        validate: (value: string) => within(value, 1, limits.maximum.cpus) ? undefined : `Enter a number of CPUs from 1 to ${limits.maximum.cpus}.` },
+    ]
   }
   const selectedOpen = () => active().find((opened) => opened.id === safe())
   const gone = () => state()?.app_mode === "persistent" ? "This Safe is no longer in the archive. It was deleted or replaced from another window."
@@ -313,10 +328,10 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     }
   }
 
-  function section(next: "safes" | "settings" | "system" | "network" | "files" | "rename" | "grow" | "idle" | "imports" | "backups" | "password") {
+  function section(next: "safes" | "settings" | "system" | "network" | "files" | "rename" | "grow" | "resources" | "idle" | "imports" | "backups" | "password") {
     if (attached() || busy()) return
     if (selectedId()) setContext(selectedId())
-    if (["network", "files", "rename", "grow"].includes(next) && !safe()) return
+    if (["network", "files", "rename", "grow", "resources"].includes(next) && !safe()) return
     // A result line belongs to the page that showed it.
     if (next !== page()) setNotice("")
     setPage(next)
@@ -324,10 +339,11 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     setArea("list")
   }
 
-  function chooseAgent(id?: string, temporary = false, name?: string) {
+  function chooseAgent(id?: string, temporary = false, name?: string, resources: string[] = []) {
     if (id ? openingBlocked(id) : state()?.recovery_required || hostClosing()) return
     setTarget(id)
     setSafeName(name)
+    setNewResources(resources)
     setEphemeral(temporary)
     setNotice("")
     setSelected(0)
@@ -489,6 +505,8 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       { name: "Network", description: `Change ${safeTitle()}'s gateway policy and inspect its verified route.`, action: "Open network settings", run: () => section("network") },
       { name: "Rename Safe", description: "Change this Safe's title while preserving its files and conversations.", action: "Rename", run: () => section("rename") },
       { name: "Increase storage", description: "Increase the encrypted capacity of a Safe. While it stays open, files and agents keep running. This requires its password.", action: "Increase storage", run: () => section("grow") },
+      ...(state()?.app_mode === "persistent" && state()?.safe_resources && state()?.sessions.includes(safe()!) ? [{ name: "RAM and CPUs",
+        description: "Choose how much memory and how many processors this Safe's VM gets. Changes apply the next time it opens.", action: "Choose RAM and CPUs", run: () => section("resources") }] : []),
     ] : []),
       { name: "Automatic lock", description: "Set inactivity timers for every Safe and Oblivion. Only human input keeps work open.", action: "Configure automatic lock", run: () => section("idle") },
       { name: "Personal backups", description: "Back up a complete closed Safe, including saved logins, or restore its original encrypted volume. Inspect interrupted transfers separately from Share.", disabled: state()?.app_mode !== "persistent" ? "Unlock writable encrypted storage first." : undefined,
@@ -524,7 +542,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       action: "New conversation",
       // A name taken after the New Safe form checked it is refused here too.
       disabled: target() ? openingBlocked(target()!) : safeName() ? nameProblem(safeName()!) : undefined,
-      run: () => { void execute(["run", ...(target() ? ["--safe", target()!] : safeName() ? ["--name", safeName()!] : []), ...(ephemeral() ? ["--ephemeral"] : []), agent.id]) },
+      run: () => { void execute(["run", ...(target() ? ["--safe", target()!] : safeName() ? ["--name", safeName()!, ...newResources()] : []), ...(ephemeral() ? ["--ephemeral"] : []), agent.id]) },
     })), ...(target() ? [{
       name: "Terminal",
       description: "A shell in this Safe's Workspace, without an agent.",
@@ -556,7 +574,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
       return {
         name: `${depth ? "  ".repeat(Math.min(depth - 1, 4)) + "└─ " : ""}${state()?.session_titles[id] ?? `Safe ${id.slice(0, 8)}`}`,
         badge: `${origin ? "Agent-created · " : ""}${safeClosing(id) || opened && hostClosing() ? "Closing" : state()?.family_password_pending.includes(id) ? "Password recovery" : opened ? opened.recovery_required ? "Recovery required" : "Open" : origin?.state === "failed" ? "Creation failed" : origin?.state === "recovery-required" ? "Recovery required" : "Locked"}`,
-        description: `${id.slice(0, 8)} · ${state()?.session_sizes?.[id] ? capacity(state()!.session_sizes![id]) + " · " : ""}${origin ? `Agent-created · requested ${requestedAgentName(origin.agent)}. Review its origin and creation record before opening.` : opened ? "Open another agent in this Safe's VM. All agents in this Safe share its files." : "Unlock this Safe and open an agent in it."}`,
+        description: `${id.slice(0, 8)} · ${state()?.session_sizes?.[id] ? capacity(state()!.session_sizes![id]) + " · " : ""}${state()?.safe_resources ? resourceSummary(state()!.session_resources?.[id] ?? state()!.safe_resources!.default) + " · " : ""}${origin ? `Agent-created · requested ${requestedAgentName(origin.agent)}. Review its origin and creation record before opening.` : opened ? "Open another agent in this Safe's VM. All agents in this Safe share its files." : "Unlock this Safe and open an agent in it."}`,
         action: origin ? "Review Safe" : "Choose agent",
         disabled: origin ? undefined : openingBlocked(id),
         run: () => origin ? inspect(id) : chooseAgent(id),
@@ -601,14 +619,14 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
     if (key.name === "f7" && state()?.app_open) { key.preventDefault(); section("files"); return }
     if (key.name === "f9" && state()?.app_open) { key.preventDefault(); section("network"); return }
     if (key.name === "escape") {
-      if (["files", "network", "rename", "grow", "idle", "storage", "share", "imports", "backups", "password", "task"].includes(page())) return
+      if (["files", "network", "rename", "grow", "resources", "idle", "storage", "share", "imports", "backups", "password", "task"].includes(page())) return
       key.preventDefault()
       if (page() === "agents") { backFromAgents(); return }
       if (page() !== "safes") { section("safes"); return }
       lock(true)
       return
     }
-    if (["name", "files", "network", "rename", "grow", "idle", "storage", "share", "imports", "backups", "password", "task"].includes(page())) return
+    if (["name", "files", "network", "rename", "grow", "resources", "idle", "storage", "share", "imports", "backups", "password", "task"].includes(page())) return
     // A terminal can report Shift+N as "N": letters work in either case.
     const letter = key.ctrl || key.meta ? undefined : key.name.toLowerCase()
     if (letter === "r" && ["safes", "inspect"].includes(page())) { key.preventDefault(); void refresh(); return }
@@ -627,7 +645,7 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={theme.background.base} onMouse={() => activity()}>
     <box flexShrink={0} flexDirection="row" justifyContent="space-between" columnGap={2} paddingLeft={2} paddingRight={2} paddingTop={spacious() ? 1 : 0} paddingBottom={compact() ? 0 : 1} border={["bottom"]} borderColor={theme.border.base}>
       <text flexShrink={0} fg={theme.text.brand}><b>OBLIVION</b></text>
-      <Show when={!props.overlay} fallback={<text flexShrink={0} fg={theme.text.base}>{header().title}</text>}><box flexShrink={0} flexDirection="row" gap={2}><For each={pages}>{(item, index) => <ActionItem theme={palette} modern flush variant={(page() === item.id || item.id === "settings" && ["network", "rename", "grow", "idle", "imports", "backups", "password"].includes(page()) || item.id === "safes" && ["name", "agents", "files", "share", "inspect", "task"].includes(page())) ? "primary" : "secondary"}
+      <Show when={!props.overlay} fallback={<text flexShrink={0} fg={theme.text.base}>{header().title}</text>}><box flexShrink={0} flexDirection="row" gap={2}><For each={pages}>{(item, index) => <ActionItem theme={palette} modern flush variant={(page() === item.id || item.id === "settings" && ["network", "rename", "grow", "resources", "idle", "imports", "backups", "password"].includes(page()) || item.id === "safes" && ["name", "agents", "files", "share", "inspect", "task"].includes(page())) ? "primary" : "secondary"}
         action={{ title: header().titles[index()]!, key: item.key, disabled: attached() || busy() || item.id === "settings" && !state()?.app_open, onTrigger: () => section(item.id) }} />}</For></box></Show>
       <Show when={header().label}>{(label) => <text flexShrink={0} fg={theme.text.muted}>{label()}</text>}</Show>
     </box>
@@ -663,7 +681,11 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
           return await execute(alreadyOpen ? [...args, "--already-open"] : args, undefined, false) === 0
         }} back={() => props.overlay ? void leave() : section("safes")} />}</Show>
       <Show when={(page() === "rename" || page() === "grow") && !vanished()}><FormView form={{ title: page() === "rename" ? "Rename Safe" : "Increase storage", description: page() === "grow" && selectedOpen() ? `${safeTitle()} · expands while the Safe stays open` : safeTitle(), fields: [{ id: "value", label: page() === "rename" ? "Safe name" : "New total capacity (MiB)", value: page() === "rename" ? safeTitle() : String(Math.max(2048, Math.ceil((state()?.session_sizes?.[safe()!] ?? 0) / 1024 ** 2) + 1024)), validate: (value) => page() === "rename" ? nameProblem(value, safe()) : growProblem(value) }], submit: page() === "rename" ? "Rename" : "Increase storage", run: async () => {} }} cancel={() => section("settings")} submit={(values) => { void execute(["safe", page() === "rename" ? "rename" : "grow", safe()!, values.value]) }} /></Show>
-      <Show when={vanished() && ["network", "files", "rename", "grow"].includes(page())}><FormView form={{ title: `Safe ${context()!.slice(0, 8)} is not available`, description: `${gone()}\nNothing on this page can act on another Safe.`, fields: [], submit: "Back to Safes", run: async () => {} }}
+      <Show when={page() === "resources" && !vanished()}><Show when={state()?.safe_resources} fallback={<FormView form={{ title: "RAM and CPUs", description: "RAM and CPUs can be changed while writable encrypted storage is unlocked.", fields: [], submit: "Back to Settings", run: async () => {} }}
+        cancel={() => section("settings")} submit={() => section("settings")} />}><FormView form={{ title: "RAM and CPUs", description: selectedOpen() ? `${safeTitle()} is open. The change applies after you close and reopen it.` : `${safeTitle()} · The change applies the next time it opens.`,
+          fields: resourceFields(state()?.session_resources?.[safe()!] ?? state()!.safe_resources!.default), submit: "Save", run: async () => {} }} cancel={() => section("settings")}
+          submit={(values) => { void execute(["safe", "resources", safe()!, "--memory", String(Number(values.memory)), "--cpus", String(Number(values.cpus))], selectedOpen() ? "RAM and CPUs saved. Close and reopen the Safe to use them." : "RAM and CPUs saved. They apply the next time the Safe opens.") }} /></Show></Show>
+      <Show when={vanished() && ["network", "files", "rename", "grow", "resources"].includes(page())}><FormView form={{ title: `Safe ${context()!.slice(0, 8)} is not available`, description: `${gone()}\nNothing on this page can act on another Safe.`, fields: [], submit: "Back to Safes", run: async () => {} }}
         cancel={() => section("safes")} submit={() => section("safes")} /></Show>
       <Show when={vanished() && ["password", "backups"].includes(page())}><text flexShrink={0} fg={theme.feedback.warning}>{gone()}</text></Show>
       <Show when={["safes", "settings", "name", "agents", "lock"].includes(page())}>
@@ -673,8 +695,14 @@ export function SafeManager(props: { runtime: NativeRuntime; initial?: NativeSta
         choose={(index) => { const item = items()[index]; if (item && !item.disabled) item.run() }}
         toolbar={toolbar()} actionsFocused={area() === "actions"} focusActions={() => setArea("actions")} focus={() => setArea("list")}
         empty="No Safes yet. Press N to create your first Safe." back={page() !== "safes" ? () => { if (page() === "agents") { backFromAgents(); return }; section("safes") } : undefined} />}>
-        <FormView form={{ title: "New Safe", description: "Files and logins in this Safe are encrypted with its own password. Choose a name now; the terminal then asks for the password.", submit: "Choose agent", fields: [{ id: "name", label: "Safe name", validate: (value) => nameProblem(value) }], run: async () => {} }}
-          cancel={() => { setPage("safes"); setSelected(0) }} submit={(values) => chooseAgent(undefined, false, values.name)} />
+        <FormView form={{ title: "New Safe", description: "Files and logins in this Safe are encrypted with its own password. Choose a name now; the terminal then asks for the password.", submit: "Choose agent",
+          fields: [{ id: "name", label: "Safe name", validate: (value) => nameProblem(value) }, ...(state()?.app_mode === "persistent" && state()?.safe_resources ? resourceFields(state()!.safe_resources!.default) : [])], run: async () => {} }}
+          cancel={() => { setPage("safes"); setSelected(0) }} submit={(values) => {
+            // Only a changed value is sent, so a Safe left at the default keeps following it.
+            const preset = state()?.app_mode === "persistent" ? state()?.safe_resources?.default : undefined
+            const changed = !!preset && (Number(values.memory) !== preset.memory_mib || Number(values.cpus) !== preset.cpus)
+            chooseAgent(undefined, false, values.name, changed ? ["--memory", String(Number(values.memory)), "--cpus", String(Number(values.cpus))] : [])
+          }} />
       </Show>
       </Show>
       <Show when={state()?.recovery_required}><text flexShrink={0} fg={theme.feedback.warning}>Recovery is required. Close and lock Oblivion before opening more Safes.</text></Show>

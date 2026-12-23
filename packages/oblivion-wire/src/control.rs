@@ -71,6 +71,8 @@ pub enum Operation {
     EnterRam,
     Create,
     RenameSession,
+    /// Sets one Safe's RAM and processors for its next opening.
+    SafeResources,
     SessionStorage,
     DeleteSession,
     Close,

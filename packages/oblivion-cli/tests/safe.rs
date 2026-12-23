@@ -671,3 +671,103 @@ fn growing_to_a_size_that_is_not_larger_is_refused_before_the_password() {
         assert!(runtime.events.is_empty() && output.is_empty());
     }
 }
+
+fn sized(value: &mut Value) {
+    value["safe_resources"] = json!({
+        "default": {"memory_mib": 2048, "cpus": 2},
+        "maximum": {"memory_mib": 13824, "cpus": 16}
+    });
+}
+
+#[test]
+fn resources_grammar_takes_each_bounded_value_once() {
+    for values in [
+        vec!["resources", "GB"],
+        vec!["resources", "GB", "--memory", "1024"],
+        vec!["resources", "GB", "--cpus", "16"],
+        vec!["resources", "GB", "--cpus", "4", "--memory", "32768"],
+    ] {
+        safe::parse(&args(&values)).unwrap();
+    }
+    for values in [
+        vec!["resources"],
+        vec!["resources", "GB", "--memory"],
+        vec!["resources", "GB", "--memory", "1023"],
+        vec!["resources", "GB", "--memory", "32769"],
+        vec!["resources", "GB", "--memory", "4 GiB"],
+        vec!["resources", "GB", "--cpus", "0"],
+        vec!["resources", "GB", "--cpus", "17"],
+        vec!["resources", "GB", "--cpus", "2", "--cpus", "4"],
+        vec!["resources", "GB", "--swap", "4"],
+    ] {
+        assert!(safe::parse(&args(&values)).is_err(), "{values:?}");
+    }
+}
+
+#[test]
+fn resources_are_said_with_the_default_and_the_computer_maximum() {
+    let mut value = closed();
+    sized(&mut value);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    let mut diagnostics = Vec::new();
+    safe::execute(&mut runtime, command(&["resources", "GB"]), &mut diagnostics).unwrap();
+    runtime.finished();
+    assert_eq!(
+        String::from_utf8(diagnostics).unwrap(),
+        "Safe \"GB\": 2048 MiB of RAM and 2 CPUs, the default. This computer can give one Safe up to 13824 MiB and 16 CPUs.\n"
+    );
+}
+
+#[test]
+fn a_saved_safe_keeps_the_value_not_given_and_an_open_one_is_told_to_reopen() {
+    let mut value = active();
+    sized(&mut value);
+    value["session_resources"] = json!({ID: {"memory_mib": 4096, "cpus": 4}});
+    let mut runtime = Runtime::new(vec![
+        status(&value),
+        status(&value),
+        response(Operation::SafeResources, ""),
+    ]);
+    let mut diagnostics = Vec::new();
+    safe::execute(
+        &mut runtime,
+        command(&["resources", "GB", "--cpus", "8"]),
+        &mut diagnostics,
+    )
+    .unwrap();
+    runtime.finished();
+    let request = &runtime.sent[2];
+    assert!(request.slot.is_none() && request.expected.is_none() && request.session.is_none());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!({"id": ID, "resources": {"memory_mib": 4096, "cpus": 8}})
+    );
+    assert_eq!(
+        String::from_utf8(diagnostics).unwrap(),
+        "Safe \"GB\" gets 4096 MiB of RAM and 8 CPUs from the next time it opens. It is open now: close it with oblivion close \"GB\" and open it again.\n"
+    );
+}
+
+#[test]
+fn resources_beyond_this_computer_or_for_a_ram_only_safe_change_nothing() {
+    let mut value = closed();
+    sized(&mut value);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    assert_eq!(
+        safe::execute(&mut runtime, command(&["resources", "GB", "--memory", "16384"]), &mut Vec::new())
+            .unwrap_err()
+            .to_string(),
+        "This computer can give one Safe up to 13824 MiB of RAM and 16 CPUs. Nothing was changed. (safe_resources_too_large)"
+    );
+    runtime.finished();
+    let mut value = active();
+    sized(&mut value);
+    value["app_mode"] = json!("ram-only");
+    value["sessions"] = json!([]);
+    let mut runtime = Runtime::new(vec![status(&value), status(&value)]);
+    assert!(safe::execute(&mut runtime, command(&["resources", "GB", "--cpus", "4"]), &mut Vec::new())
+        .unwrap_err()
+        .to_string()
+        .starts_with("Only a saved Safe keeps its own RAM and CPUs"));
+    runtime.finished();
+}
