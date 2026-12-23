@@ -230,6 +230,64 @@ fn real_stream_copies_selected_tree_with_hash_receipt_and_private_permissions() 
 }
 
 #[test]
+fn large_copies_leave_the_cache_window_by_window_and_arrive_intact() {
+    let source = Tree::new();
+    let target = Tree::new();
+    fs::create_dir(source.0.join("project")).unwrap();
+    let large: Vec<_> = (0..40 * 1024 * 1024 + 123).map(|n: u32| (n % 251) as u8).collect();
+    fs::write(source.0.join("project/large.zip"), &large).unwrap();
+    for n in 0..20 {
+        fs::write(source.0.join(format!("project/small-{n:02}")), format!("small {n}")).unwrap();
+    }
+    let limits = Limits {
+        entries: 64,
+        bytes: 64 * 1024 * 1024,
+    };
+    let mut selection = Selection::prepare(&source.0, &["project".into()], limits).unwrap();
+    let mut stream = Vec::new();
+    selection.send_data(&mut stream).unwrap();
+    let receipt = receive(&mut Cursor::new(stream), selection.manifest(), &target.0, ID).unwrap();
+    assert_eq!(receipt.entries, 22);
+    let copied = target.0.join(ID).join("files/project");
+    // The first 16 MiB went to the disk two windows before the copy ended.
+    if let Some(resident) = resident(&copied.join("large.zip"), 16 * 1024 * 1024) {
+        assert!(resident < 1024, "{resident} of 4096 pages are still cached");
+    }
+    assert_eq!(fs::read(copied.join("large.zip")).unwrap(), large);
+    for n in 0..20 {
+        assert_eq!(
+            fs::read(copied.join(format!("small-{n:02}"))).unwrap(),
+            format!("small {n}").as_bytes()
+        );
+    }
+}
+
+/// Cached pages of a file's first bytes. A RAM filesystem never drops them.
+#[cfg(target_os = "linux")]
+fn resident(path: &std::path::Path, bytes: usize) -> Option<usize> {
+    use std::os::fd::AsRawFd;
+    let file = fs::File::open(path).unwrap();
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    assert_eq!(unsafe { libc::fstatfs(file.as_raw_fd(), filesystem.as_mut_ptr()) }, 0);
+    if unsafe { filesystem.assume_init() }.f_type == libc::TMPFS_MAGIC {
+        return None;
+    }
+    let map = unsafe {
+        libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0)
+    };
+    assert_ne!(map, libc::MAP_FAILED);
+    let mut pages = vec![0u8; bytes / 4096];
+    assert_eq!(unsafe { libc::mincore(map, bytes, pages.as_mut_ptr()) }, 0);
+    assert_eq!(unsafe { libc::munmap(map, bytes) }, 0);
+    Some(pages.iter().filter(|page| **page & 1 != 0).count())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resident(_: &std::path::Path, _: usize) -> Option<usize> {
+    None
+}
+
+#[test]
 fn corruption_truncation_and_missing_commit_never_publish_partial_files() {
     let source = Tree::new();
     fs::write(source.0.join("a"), b"synthetic-document").unwrap();

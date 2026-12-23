@@ -682,6 +682,7 @@ fn receive_transaction(
     // of small files. Flushing the filesystem once can make a small copy wait
     // for everything else that is being written, so only a large one does it.
     let together = cfg!(target_os = "linux") && manifest.entries().len() > 256;
+    let mut writeback = Writeback::default();
     for entry in manifest.entries() {
         let mut components = entry.path().split('/').peekable();
         let mut parent = pending.clone()?;
@@ -695,11 +696,18 @@ fn receive_transaction(
                     parent.create_directory(name)?;
                 }
                 Entry::File { size, sha256, .. } => {
-                    let mut file = parent.create_file(name)?;
+                    let file = parent.create_file(name)?;
+                    let mut written = Written {
+                        writeback: &mut writeback,
+                        file: &file,
+                        start: 0,
+                        end: 0,
+                    };
                     require(
-                        &copy_hash(reader, &mut file, *size)? == sha256,
+                        &copy_hash(reader, &mut written, *size)? == sha256,
                         "digest_mismatch",
                     )?;
+                    written.finish()?;
                     if !together {
                         Directory::flush(&file)?;
                     }
@@ -725,6 +733,119 @@ fn receive_transaction(
     pending.settle(together)?;
     transaction.rename("pending", "files")?;
     transaction.sync()
+}
+
+/// Received bytes count toward the receiver's memory while they are cached.
+/// A Safe's copy service may use 128 MiB, so a copy that arrived faster than
+/// the Safe's disk took it filled that, and the kernel ended it partway
+/// (oom-kill). Each window of received bytes therefore goes to the disk while
+/// the next one arrives, and then leaves the cache.
+const WINDOW_BYTES: u64 = 16 * 1024 * 1024;
+/// Each range keeps its file open, and receivers run with few descriptors.
+const WINDOW_FILES: usize = 8;
+
+#[derive(Default)]
+struct Writeback {
+    /// Finished files' ranges written since the last window: file, start, end.
+    written: Vec<(File, u64, u64)>,
+    /// Ranges that began going to the disk at the last window.
+    sent: Vec<(File, u64, u64)>,
+    bytes: u64,
+}
+
+impl Writeback {
+    fn window(&mut self, current: Option<(&File, u64, u64)>) -> io::Result<()> {
+        let mut started = std::mem::take(&mut self.written);
+        if let Some((file, start, end)) = current {
+            started.push((file.try_clone()?, start, end));
+        }
+        for (file, start, end) in &started {
+            write_out(file, *start, *end, false)?;
+        }
+        for (file, start, end) in std::mem::replace(&mut self.sent, started) {
+            write_out(&file, start, end, true)?;
+        }
+        self.bytes = 0;
+        Ok(())
+    }
+}
+
+/// One received file, written through the shared window.
+struct Written<'a> {
+    writeback: &'a mut Writeback,
+    file: &'a File,
+    start: u64,
+    end: u64,
+}
+
+impl Written<'_> {
+    fn finish(self) -> io::Result<()> {
+        if self.writeback.written.len() == WINDOW_FILES {
+            self.writeback.window(None)?;
+        }
+        self.writeback
+            .written
+            .push((self.file.try_clone()?, self.start, self.end));
+        Ok(())
+    }
+}
+
+impl Write for Written<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = self.file.write(bytes)?;
+        self.end += count as u64;
+        self.writeback.bytes += count as u64;
+        if self.writeback.bytes >= WINDOW_BYTES {
+            self.writeback
+                .window(Some((self.file, self.start, self.end)))?;
+            self.start = self.end;
+        }
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Starts writing a range to the disk. With `wait`, returns once it is there
+/// and drops it from the cache.
+#[cfg(target_os = "linux")]
+fn write_out(file: &File, start: u64, end: u64, wait: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // A length of 0 would mean the rest of the file.
+    if start == end {
+        return Ok(());
+    }
+    let flags = if wait {
+        libc::SYNC_FILE_RANGE_WAIT_BEFORE
+            | libc::SYNC_FILE_RANGE_WRITE
+            | libc::SYNC_FILE_RANGE_WAIT_AFTER
+    } else {
+        libc::SYNC_FILE_RANGE_WRITE
+    };
+    let (offset, length) = (start as libc::off64_t, (end - start) as libc::off64_t);
+    if unsafe { libc::sync_file_range(file.as_raw_fd(), offset, length, flags) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if wait {
+        // Only a hint: the range is on the disk whether or not it is dropped.
+        unsafe {
+            libc::posix_fadvise(
+                file.as_raw_fd(),
+                offset as libc::off_t,
+                length as libc::off_t,
+                libc::POSIX_FADV_DONTNEED,
+            )
+        };
+    }
+    Ok(())
+}
+
+/// Elsewhere the copy is never in a small memory group.
+#[cfg(not(target_os = "linux"))]
+fn write_out(_: &File, _: u64, _: u64, _: bool) -> io::Result<()> {
+    Ok(())
 }
 
 /// `links` counts the symbolic links left out of a reviewed selection. Without
